@@ -227,10 +227,7 @@ impl LibraryRepository {
                 } else {
                     self.upsert_song(
                         &Song {
-                            song_key: hash_string(&format!(
-                                "source:{}/{}",
-                                path.source_id, path.relative_path
-                            )),
+                            song_key: deferred_song_key(path.source_id, &path.relative_path),
                             artist: "Unknown Artist".into(),
                             title: fallback_title(&path.name).into(),
                             album: "Unknown Album".into(),
@@ -357,7 +354,20 @@ impl LibraryRepository {
     }
 }
 
-fn extension(name: &str) -> Option<String> {
+fn deferred_song_key(source_id: i64, relative_path: &str) -> i64 {
+    hash_string(&format!("source:{source_id}/{relative_path}"))
+}
+
+impl Song {
+    /// A provider entry indexed before its audio could be opened, including already cached entries.
+    pub fn has_deferred_tags(&self) -> bool {
+        self.source_id
+            .zip(self.relative_path.as_deref())
+            .is_some_and(|(source, path)| self.song_key == deferred_song_key(source, path))
+    }
+}
+
+pub(crate) fn extension(name: &str) -> Option<String> {
     Path::new(name)
         .extension()?
         .to_str()

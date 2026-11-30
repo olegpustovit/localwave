@@ -3808,3 +3808,172 @@ fn queue_sheet_follows_swift_structure_order_and_actions() {
         assert_eq!(intent.take(), Some(expected), "{name}");
     }
 }
+
+#[test]
+fn import_status_banner_shows_app_wide_respects_safe_areas_and_stays_passive_and_zero_alloc() {
+    mem_sys::set_peer(pxui::library_counter);
+    let catalog = prepared(
+        (0..40)
+            .map(|id| lw_core::Song {
+                id: Some(id),
+                title: format!("Track {id:02}"),
+                artist: "Artist".into(),
+                album: "Album".into(),
+                ..Default::default()
+            })
+            .collect(),
+    );
+    let state = ShellState::default();
+    assert!(!state.files_visible());
+
+    let mut ui = crate::test_ui(Platform::Apple, Some(15), &[FONT, MONO]);
+    ui.verify_views(false);
+    ui.set_a11y(true);
+
+    let mut files = files::Snapshot {
+        revision: 1,
+        busy: true,
+        progress: "Indexing audio 42%".into(),
+        ..Default::default()
+    };
+    let mut time = 0.0;
+
+    let run = |ui: &mut Ui,
+               frame: &FrameIn,
+               files: &files::Snapshot,
+               intent: &mut Option<Intent>| {
+        crate::testing::frame(ui, frame, &mut |ui| {
+            shell(
+                ui,
+                &PlayerView {
+                    files: Some(files),
+                    initialized: true,
+                    ..Default::default()
+                },
+                0.0,
+                &catalog,
+                &state,
+                intent,
+            )
+        })
+        .unwrap();
+    };
+
+    // Desktop with safe areas: bottom-left, 80 pt above bottom safe edge, 36 pt tall.
+    let desktop_safe = [28.0, 20.0, 24.0, 12.0];
+    let mut desktop_frame = FrameIn::new(1440.0, 872.0).reduced_motion(true).time(time);
+    desktop_frame.wire.environment.safe_area = desktop_safe;
+    for _ in 0..3 {
+        time += 1.0 / 60.0;
+        desktop_frame.wire.time = time;
+        run(&mut ui, &desktop_frame, &files, &mut None);
+    }
+    let desktop_rect = ui
+        .a11y_nodes()
+        .iter()
+        .find(|n| n.is_role(pxui::Role::Progress) && ui.a11y_name_of(n) == "Indexing audio 42%")
+        .expect("desktop app-wide import banner")
+        .rect;
+    assert_eq!(desktop_rect.x, desktop_safe[3] + 16.0);
+    assert_eq!(desktop_rect.h, 36.0);
+    assert_eq!(
+        desktop_rect.y + desktop_rect.h,
+        872.0 - desktop_safe[2] - 80.0
+    );
+    assert!(ui.output().repaint_at.is_infinite(), "banner must not schedule idle repaints");
+
+    // Compact with iOS safe areas: clears mini player (63) + divider (1) + nav bar (54) + 16.
+    let compact_safe = [47.0, 12.0, 34.0, 16.0];
+    let mut compact_frame = FrameIn::new(390.0, 844.0).reduced_motion(true).time(time);
+    compact_frame.wire.environment.safe_area = compact_safe;
+    files.progress = "Indexing: a very long folder scan status line that must stay inside compact safe area bounds".into();
+    files.revision += 1;
+    for _ in 0..3 {
+        time += 1.0 / 60.0;
+        compact_frame.wire.time = time;
+        run(&mut ui, &compact_frame, &files, &mut None);
+    }
+    let compact_rect = ui
+        .a11y_nodes()
+        .iter()
+        .find(|n| n.is_role(pxui::Role::Progress) && ui.a11y_name_of(n) == files.progress)
+        .expect("compact app-wide import banner")
+        .rect;
+    assert_eq!(compact_rect.x, compact_safe[3] + 16.0);
+    assert_eq!(compact_rect.h, 36.0);
+    assert_eq!(
+        compact_rect.y + compact_rect.h,
+        844.0 - compact_safe[2] - (63.0 + 1.0 + 54.0 + 16.0)
+    );
+    assert!(
+        compact_rect.x + compact_rect.w <= 390.0 - compact_safe[1] - 16.0 + 0.5,
+        "banner must stay within compact horizontal safe areas: {compact_rect:?}"
+    );
+
+    // Passive hit-testing: a tap inside the banner passes through to the underlying song row.
+    let tap = (
+        f64::from(compact_rect.x + 24.0),
+        f64::from(compact_rect.y + 18.0),
+    );
+    let mut intent = None;
+    let events = [
+        pxui::Event::pointer(input::wire::POINTER_MOVED, 0, tap.0, tap.1),
+        pxui::Event::pointer(input::wire::POINTER_PRESSED, 0, tap.0, tap.1),
+        pxui::Event::pointer(input::wire::POINTER_RELEASED, 0, tap.0, tap.1),
+    ];
+    time += 1.0 / 60.0;
+    compact_frame.wire.time = time;
+    let tap_frame = compact_frame.events(&events);
+    run(&mut ui, &tap_frame, &files, &mut intent);
+    assert!(
+        matches!(intent, Some(Intent::PlayRow(_))),
+        "banner must be hit-test passive and let taps reach underlying song rows: {intent:?}"
+    );
+
+    // Warm allocation + retained-view isolation across repeated progress updates on desktop.
+    let labels = ["Indexing audio 42%", "Indexing audio 43%"];
+    for round in 0..6 {
+        mem_sys::local_reset();
+        for text in labels {
+            files.progress.clear();
+            files.progress.push_str(text);
+            files.revision += 1;
+            time += 1.0 / 60.0;
+            desktop_frame.wire.time = time;
+            run(&mut ui, &desktop_frame, &files, &mut None);
+            if round >= 2 {
+                assert_eq!(ui.rebuilt_named("library"), 0);
+                assert_eq!(ui.rebuilt_named("song-visual"), 0);
+                assert_eq!(ui.rebuilt_named("sidebar"), 0);
+            }
+        }
+        if round >= 3 {
+            assert_eq!(
+                mem_sys::local_alloc_count(),
+                0,
+                "warm banner updates must not allocate"
+            );
+        }
+    }
+
+    // Idle clear: banner disappears and emits no further redraws when hidden Files revisions tick.
+    files.busy = false;
+    files.progress.clear();
+    files.revision += 1;
+    time += 1.0 / 60.0;
+    desktop_frame.wire.time = time;
+    run(&mut ui, &desktop_frame, &files, &mut None);
+    assert!(
+        !ui.a11y_nodes()
+            .iter()
+            .any(|n| n.is_role(pxui::Role::Progress) && ui.a11y_name_of(n).starts_with("Indexing")),
+        "banner must disappear when progress clears"
+    );
+    let idle_rev = ui.draw_revision();
+    files.revision += 1;
+    time += 1.0 / 60.0;
+    desktop_frame.wire.time = time;
+    run(&mut ui, &desktop_frame, &files, &mut None);
+    assert_eq!(ui.draw_revision(), idle_rev);
+    assert!(ui.output().repaint_at.is_infinite());
+}

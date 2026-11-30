@@ -18,6 +18,7 @@
 //! materialization retains Copied semantics. Coalesce changes through take_playback_file_changes.
 //! Compare prepared canonical path/import version against the row before leasing; replacements
 //! retry instead of opening old bytes for a new row.
+//! Enrich deferred tags on the selected lease after submitting native playback intent.
 //!
 use super::{LibraryWorker, check, database_error, db};
 use lw_apple_sys::{audio, player::Prepared};
@@ -38,6 +39,7 @@ pub(super) struct Lease {
     expected: Song,
     path: PathBuf,
     counted: bool,
+    tags_pending: bool,
 }
 
 impl LibraryWorker {
@@ -48,6 +50,102 @@ impl LibraryWorker {
     pub fn take_playback_file_changes(&mut self) -> bool {
         std::mem::take(&mut self.playback_file_changes)
     }
+
+    pub(crate) fn playback_tags_pending(&self, token: u64) -> bool {
+        self.playback_files
+            .get(&token)
+            .is_some_and(|lease| lease.tags_pending)
+    }
+
+    pub(crate) fn enrich_playback_tags(
+        &mut self,
+        token: u64,
+        now: f64,
+        cancelled: &AtomicBool,
+    ) -> bool {
+        let Some(lease) = self
+            .playback_files
+            .get_mut(&token)
+            .filter(|lease| lease.tags_pending)
+        else {
+            return false;
+        };
+        let result = (|| -> io::Result<Option<Song>> {
+            check(cancelled)?;
+            let song = &lease.expected;
+            let (Some(source_id), Some(relative)) = (song.source_id, song.relative_path.as_deref())
+            else {
+                return Ok(None);
+            };
+            let Some(source) = self.repository.source(source_id).map_err(db)? else {
+                return Ok(None);
+            };
+            let Some(indexed) = self
+                .repository
+                .source_path(source_id, relative)
+                .map_err(db)?
+            else {
+                return Ok(None);
+            };
+            if !indexed.is_audio()
+                || !lw_core::models::valid_relative_path(relative)
+                || lease.path.parent() != Some(&super::cache::music_root(&self.paths.documents)?)
+            {
+                return Ok(None);
+            }
+            let root = super::file_path(&source.dir_path)?;
+            let original = root.join(relative);
+            // The resolved bookmark can spell the same Darwin root with or without /private.
+            let alias = original
+                .strip_prefix("/private/var")
+                .map(|suffix| std::path::Path::new("/var").join(suffix))
+                .or_else(|_| {
+                    original
+                        .strip_prefix("/var")
+                        .map(|suffix| std::path::Path::new("/private/var").join(suffix))
+                });
+            if song.path_hash != super::hash(&original)?
+                && !alias
+                    .is_ok_and(|alias| super::hash(&alias).is_ok_and(|hash| hash == song.path_hash))
+            {
+                return Ok(None);
+            }
+            let (audio, tags_read) = super::files::read_audio(
+                &lease.path,
+                &indexed.name,
+                &self.paths.documents,
+                true,
+                cancelled,
+            )?;
+            if !tags_read
+                || lease.path.file_stem().and_then(|stem| stem.to_str())
+                    != Some(lw_core::import::hex_digest(&audio.sha256).as_str())
+            {
+                return Ok(None);
+            }
+            check(cancelled)?;
+            self.repository
+                .enrich_deferred_song(song, &source, &indexed, audio, now)
+                .map_err(db)
+        })();
+        lease.tags_pending = false;
+        match result {
+            Ok(Some(song)) => {
+                lease.expected = song;
+                true
+            }
+            Ok(None) => false,
+            Err(error) => {
+                if error.kind() == io::ErrorKind::Interrupted {
+                    lease.tags_pending = true;
+                } else {
+                    eprintln!("LocalWave playback metadata: {error}");
+                }
+                false
+            }
+        }
+    }
+
     /// The caller verifies this leased token against the native event's generation and occurrence.
     pub fn record_playback_failure(&mut self, token: u64) -> io::Result<bool> {
         let Some(lease) = self.playback_files.get_mut(&token) else {
@@ -347,6 +445,7 @@ impl LibraryWorker {
                 expected: song.clone(),
                 path: path.clone(),
                 counted: false,
+                tags_pending: song.has_deferred_tags(),
             },
         );
         if let Err(error) = self.sync_playback_protection() {
@@ -407,6 +506,150 @@ mod tests {
             "Native audio decoder rejected the file"
         )));
     }
+
+    #[test]
+    fn playback_enriches_new_and_previously_materialized_provider_tracks_in_place() {
+        let base = std::env::temp_dir().join(format!("lw-deferred-tags-{}", std::process::id()));
+        struct Cleanup(PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let _cleanup = Cleanup(base.clone());
+        let original = base.join("Originals");
+        std::fs::create_dir_all(&original).unwrap();
+        let original = original.canonicalize().unwrap();
+        let documents = base.join("Documents");
+        std::fs::create_dir_all(&documents).unwrap();
+        let mut worker = LibraryWorker::open(
+            &base.join("library.sqlite"),
+            Preferences::open(Some(&format!(
+                "localwave.deferred-tags.{}",
+                std::process::id()
+            )))
+            .unwrap(),
+            AppPaths {
+                documents,
+                caches: base.join("Caches"),
+                temporary: base.join("tmp"),
+                test_database: None,
+            },
+            crate::library::headless_table_styles(),
+        )
+        .unwrap();
+        let repo = &mut worker.repository;
+        let user = repo.get_or_create_user(-1).unwrap();
+        let source = repo
+            .create_source(&Source {
+                dir_path: original.to_str().unwrap().into(),
+                path_id: super::super::hash(&original).unwrap(),
+                user_id: user.id,
+                bookmark: Some(lw_apple_sys::bookmarks::create(&original).unwrap()),
+                ..Source::default()
+            })
+            .unwrap()
+            .id
+            .unwrap();
+        let list = repo.create_playlist("Keep", 1.0).unwrap();
+        let cancel = AtomicBool::new(false);
+        let fixture =
+            include_bytes!("../../../../Tests/LocalWaveDataTests/Fixtures/tagged-m4a.m4a");
+        for (index, name) in ["Deferred m4a.m4a", "Cached m4a.m4a"]
+            .into_iter()
+            .enumerate()
+        {
+            let input = original.join(name);
+            std::fs::write(&input, fixture).unwrap();
+            let path_hash = super::super::hash(&input).unwrap();
+            let repo = &mut worker.repository;
+            repo.upsert_source_paths(&[lw_core::SourcePath {
+                source_id: source,
+                path_id: path_hash,
+                name: name.into(),
+                relative_path: name.into(),
+                ..Default::default()
+            }])
+            .unwrap();
+            let id = repo
+                .upsert_song(
+                    &Song {
+                        song_key: lw_core::hash_string(&format!("source:{source}/{name}")),
+                        artist: "Unknown Artist".into(),
+                        title: lw_core::import::fallback_title(name).into(),
+                        album: "Unknown Album".into(),
+                        album_artist: "Unknown Artist".into(),
+                        path_hash,
+                        source_id: Some(source),
+                        relative_path: Some(name.into()),
+                        source_availability: Some(lw_core::FileAvailability::InCloud),
+                        ..Song::default()
+                    },
+                    1.0,
+                )
+                .unwrap()
+                .id
+                .unwrap();
+            repo.set_favorite(id, true).unwrap();
+            repo.add_playlist_songs(list.id, &[id]).unwrap();
+            let token = index as u64 * 2 + 1;
+            let mut prepared = worker
+                .prepare_playback(id, token, token, 2.0, &cancel)
+                .unwrap();
+            assert!(prepared.song.has_deferred_tags());
+            let token = if index == 1 {
+                drop(prepared);
+                worker.release_playback(token).unwrap();
+                std::fs::remove_file(input).unwrap();
+                let token = token + 1;
+                prepared = worker
+                    .prepare_playback(id, token, token, 3.0, &cancel)
+                    .unwrap();
+                token
+            } else {
+                token
+            };
+            assert_eq!(prepared.song.file_state, FileState::Copied);
+            cancel.store(true, Ordering::Relaxed);
+            assert!(!worker.enrich_playback_tags(token, 4.0, &cancel));
+            assert!(worker.playback_tags_pending(token));
+            cancel.store(false, Ordering::Relaxed);
+            assert!(worker.enrich_playback_tags(token, 4.0, &cancel));
+            assert!(!worker.enrich_playback_tags(token, 5.0, &cancel));
+            let song = worker.playback_song(token).unwrap();
+            assert_eq!(song.id, Some(id));
+            assert_eq!(song.title, "M4A Fixture");
+            assert_eq!(song.artist, "LocalWave Tests");
+            assert_eq!(song.album, "M4A Album");
+            assert_eq!(song.album_artist, "AAC Ensemble");
+            assert_eq!(song.release_year, Some(2025));
+            assert_eq!((song.track_number, song.disc_number), (Some(3), Some(2)));
+            assert!(song.duration.unwrap() > 0.9);
+            assert!(song.cover_art_path.is_some());
+            assert_eq!(song.is_favorite, 1);
+            assert_eq!(song.local_file_path, prepared.song.local_file_path);
+            assert_eq!(song.source_availability, prepared.song.source_availability);
+            assert!(!song.has_deferred_tags());
+            let repo = &worker.repository;
+            assert!(repo.matching_song_ids("M4A Fixture").unwrap().contains(&id));
+            assert!(
+                !repo
+                    .matching_song_ids(lw_core::import::fallback_title(name))
+                    .unwrap()
+                    .contains(&id)
+            );
+            assert_eq!(repo.playlist_songs(list.id).unwrap()[index].id, Some(id));
+            let indexed = repo.source_path(source, name).unwrap().unwrap();
+            let digest = lw_core::import::hex_digest(indexed.file_hash_sha256.as_deref().unwrap());
+            assert_eq!(
+                prepared.path.file_stem().unwrap().to_str(),
+                Some(digest.as_str())
+            );
+            drop(prepared);
+            worker.release_playback(token).unwrap();
+        }
+    }
+
     #[test]
     fn playback_materializes_bookmarks_and_leases_duplicate_files_until_native_retirement() {
         let base = std::env::temp_dir().join(format!(

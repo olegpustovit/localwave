@@ -91,50 +91,67 @@ impl ImportIO for Files<'_> {
                 &path.relative_path,
             )?,
         };
-        let mut flac = None;
-        let mut size = None;
-        let metadata = audio::read_with(&file, cached.is_some(), cancelled, &mut |readable| {
-            size =
-                Some(i64::try_from(std::fs::metadata(readable)?.len()).map_err(io::Error::other)?);
-            if Path::new(&path.name)
-                .extension()
-                .is_some_and(|extension| extension.eq_ignore_ascii_case("flac"))
-            {
-                flac = lw_core::flac::Metadata::read(&mut File::open(readable)?)?;
-            }
-            Ok(())
-        })?;
-        if let Some(warning) = metadata.warning {
-            eprintln!("Audio metadata: {warning}");
-        }
-        check(cancelled)?;
-        let mut audio = Audio {
-            artist: metadata.artist,
-            title: metadata.title,
-            album: metadata.album,
-            album_artist: metadata.album_artist,
-            year: metadata.year,
-            track: metadata.track,
-            disc: metadata.disc,
-            duration: metadata.duration,
-            sample_rate: metadata.sample_rate,
-            bit_depth: metadata.bit_depth,
-            file_size: size,
-            sha256: metadata.sha256,
-            ..Audio::default()
-        };
-        let cover = if let Some(flac) = flac {
-            audio.apply_flac_tags(&flac.comments);
-            flac.artwork.or(metadata.artwork)
-        } else {
-            metadata.artwork
-        };
-        if let Some(cover) = cover {
-            audio.cover_art_path = artwork::store(self.documents, &cover)?;
-        }
-        Ok(audio)
+        read_audio(
+            &file,
+            &path.name,
+            self.documents,
+            cached.is_some(),
+            cancelled,
+        )
+        .map(|(audio, _)| audio)
     }
     fn pinned(&self, song_id: i64) -> bool {
         self.preferences.pinned(song_id)
     }
+}
+
+pub(super) fn read_audio(
+    file: &Path,
+    name: &str,
+    documents: &Path,
+    known_local: bool,
+    cancelled: &AtomicBool,
+) -> io::Result<(Audio, bool)> {
+    let mut flac = None;
+    let mut size = None;
+    let metadata = audio::read_with(file, known_local, cancelled, &mut |readable| {
+        size = Some(i64::try_from(std::fs::metadata(readable)?.len()).map_err(io::Error::other)?);
+        if Path::new(name)
+            .extension()
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("flac"))
+        {
+            flac = lw_core::flac::Metadata::read(&mut File::open(readable)?)?;
+        }
+        Ok(())
+    })?;
+    if let Some(warning) = &metadata.warning {
+        eprintln!("Audio metadata: {warning}");
+    }
+    let tags_read = metadata.warning.is_none() || flac.is_some();
+    check(cancelled)?;
+    let mut audio = Audio {
+        artist: metadata.artist,
+        title: metadata.title,
+        album: metadata.album,
+        album_artist: metadata.album_artist,
+        year: metadata.year,
+        track: metadata.track,
+        disc: metadata.disc,
+        duration: metadata.duration,
+        sample_rate: metadata.sample_rate,
+        bit_depth: metadata.bit_depth,
+        file_size: size,
+        sha256: metadata.sha256,
+        ..Audio::default()
+    };
+    let cover = if let Some(flac) = flac {
+        audio.apply_flac_tags(&flac.comments);
+        flac.artwork.or(metadata.artwork)
+    } else {
+        metadata.artwork
+    };
+    if let Some(cover) = cover {
+        audio.cover_art_path = artwork::store(documents, &cover)?;
+    }
+    Ok((audio, tags_read))
 }

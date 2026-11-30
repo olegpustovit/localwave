@@ -884,6 +884,48 @@ fn selection_shortcut(ui: &Ui, catalog: &Catalog, state: &ShellState) -> Option<
     None
 }
 
+/// App-wide passive indexing/import banner (Swift's `LWImportStatusBanner`): 36 pt tall,
+/// 14 pt horizontal padding, 10 pt gap, paper mono 12 text on ink fill, hit-test passive.
+const IMPORT_BANNER_HEIGHT: f32 = 36.0;
+const IMPORT_BANNER_NODE: Node = Node::row()
+    .w(Size::Fit)
+    .h_px(IMPORT_BANNER_HEIGHT)
+    .pad_x(14.0)
+    .gap(10.0)
+    .align(Align::Center)
+    .flags(Flags::CLIP)
+    .role(Role::Progress)
+    .look(INK_FILL);
+const IMPORT_BANNER_MARK: Node = Node::column().w_px(6.0).h_px(6.0).look(PAPER_FILL);
+const IMPORT_BANNER_LABEL: Label = MONO_12.color(PAPER).role(Role::Unknown);
+
+fn import_banner(ui: &mut Ui, text: &str, top_inset: f32, compact: bool, onboarding: bool) {
+    let content = ui.content_rect();
+    let max_w = (content.w - 32.0).max(0.0);
+    if max_w <= 0.0 {
+        return;
+    }
+    // Swift's `LWImportStatusBanner`: 16 pt from left safe edge, 64 + 16 pt above bottom safe edge
+    // (clearing the 72 pt desktop transport by 8 pt); compact clears mini player (63) + divider (1) + nav (54) + 16.
+    let bottom_clearance = if compact && !onboarding {
+        63.0 + 1.0 + 54.0 + 16.0
+    } else {
+        64.0 + 16.0
+    };
+    let x = content.x + 16.0;
+    let y = (content.y + content.h - bottom_clearance - IMPORT_BANNER_HEIGHT)
+        .max(content.y.max(top_inset));
+    let banner = ui.node(
+        "import-status-banner",
+        IMPORT_BANNER_NODE.max_w(max_w).at(x, y),
+    );
+    ui.a11y_name(&banner, text);
+    ui.within(&banner, &mut |ui| {
+        ui.node("mark", IMPORT_BANNER_MARK);
+        ui.label(text, IMPORT_BANNER_LABEL);
+    });
+}
+
 pub fn shell(
     ui: &mut Ui,
     player: &PlayerView<'_>,
@@ -959,19 +1001,26 @@ pub fn shell(
     if intent.is_none() && onboarding::needs_start_flag(catalog, player.settings.did_start) {
         *intent = Some(Intent::Setting(lw_core::preferences::Change::DidStart));
     }
-    let root = if onboarding::wanted(catalog, state, player.settings.did_start) {
+    let onboarding = onboarding::wanted(catalog, state, player.settings.did_start);
+    let compact = ui.view_size().width < compact::BREAKPOINT;
+    let root = if onboarding {
         onboarding::view(
             ui,
             state.top_inset.max(ui.environment().safe_area[0]),
             player.demo,
             intent,
         )
-    } else if ui.view_size().width < compact::BREAKPOINT {
+    } else if compact {
         state.song_window.set(None);
         compact::view(ui, player, position, catalog, state, intent)
     } else {
         desktop(ui, player, position, catalog, state, intent)
     };
+    if let Some(text) = player.files.and_then(crate::files::Snapshot::banner_text) {
+        ui.within(&root, &mut |ui| {
+            import_banner(ui, text, state.top_inset, compact, onboarding);
+        });
+    }
     if state.queue_visible && over_player {
         queue_sheet(ui, player, catalog, state, intent);
     }

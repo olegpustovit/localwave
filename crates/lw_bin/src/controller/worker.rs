@@ -284,6 +284,26 @@ impl Worker {
                 self.dirty_catalog();
             }
             self.publish();
+            // Let native play/pause take effect before optional tags or download-ahead work.
+            if self.pending.is_none()
+                && self.intent == self.session.transport().wants_playback()
+                && self.session.current_ticket().is_some_and(|ticket| {
+                    ticket.token == self.native.token && ticket.generation == self.native.generation
+                })
+                && self.library.playback_tags_pending(self.native.token)
+                && self
+                    .shared
+                    .begin_background(self.preparation, self.native.token)
+                && self.library.enrich_playback_tags(
+                    self.native.token,
+                    now(),
+                    &self.shared.waveform_cancelled,
+                )
+            {
+                self.metadata_id = None;
+                self.dirty_catalog();
+                self.publish();
+            }
             if self.pending.is_none()
                 && self.preparation == self.shared.preparation.load(Ordering::SeqCst)
                 && self.drive()?

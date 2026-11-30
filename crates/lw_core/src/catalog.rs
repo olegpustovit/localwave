@@ -532,6 +532,81 @@ impl LibraryRepository {
         result
     }
 
+    /// Enrich one cached placeholder using its pre-read song, source and index snapshots.
+    pub fn enrich_deferred_song(
+        &mut self,
+        expected: &Song,
+        source: &Source,
+        indexed: &SourcePath,
+        audio: crate::import::Audio,
+        now: f64,
+    ) -> Result<Option<Song>> {
+        let id = required(expected.id)?;
+        if !now.is_finite()
+            || !expected.has_deferred_tags()
+            || expected.local_file_path.is_none()
+            || expected.source_id != source.id
+            || expected.source_id != Some(indexed.source_id)
+            || expected.relative_path.as_deref() != Some(indexed.relative_path.as_str())
+            || !indexed.is_audio()
+        {
+            return Err(Error::invalid("Invalid deferred metadata request"));
+        }
+        let result = self.db.transaction(|db| {
+            let Some(mut song) = crate::repository::get_song(db, id)? else {
+                return Ok(None);
+            };
+            // The write lock keeps concurrent import and metadata edits out of the compare-and-swap.
+            if song
+                != (Song {
+                    is_favorite: song.is_favorite,
+                    ..expected.clone()
+                })
+                || path(db, indexed.source_id, &indexed.relative_path)?.as_ref() != Some(indexed)
+                || indexed
+                    .file_hash_sha256
+                    .as_deref()
+                    .is_some_and(|hash| hash != audio.sha256)
+            {
+                return Ok(None);
+            }
+            require_source_version(db, source)?;
+            // The editor may already have changed the displayed fields of a deferred entry.
+            if song.updated_at.is_none() {
+                song.artist = audio.artist.unwrap_or(song.artist);
+                song.title = audio.title.unwrap_or(song.title);
+                song.album = audio.album.unwrap_or(song.album);
+                song.album_artist = audio.album_artist.unwrap_or_else(|| song.artist.clone());
+                song.release_year = audio.year.or(song.release_year);
+                song.track_number = audio.track.or(song.track_number);
+            }
+            song.disc_number = audio.disc.or(song.disc_number);
+            song.cover_art_path = audio.cover_art_path.or(song.cover_art_path);
+            song.duration = audio.duration.or(song.duration);
+            song.file_size = audio.file_size.or(song.file_size);
+            song.file_extension = crate::import::extension(&indexed.name).or(song.file_extension);
+            song.sample_rate = audio.sample_rate.or(song.sample_rate);
+            song.bit_depth = audio.bit_depth.or(song.bit_depth);
+            song.song_key = crate::song_key(&song.artist, &song.title, &song.album);
+            let saved = crate::repository::store_song(db, &song, now, &mut self.song_fts)?;
+            if saved.id != Some(id) {
+                return Err(Error::invalid("Deferred song identity changed"));
+            }
+            let updated = db.execute(
+                "UPDATE source_paths SET fileHashSHA256=? WHERE id=?",
+                &[Blob(&audio.sha256), Integer(required(indexed.id)?)],
+            )?;
+            if updated != 1 {
+                return Err(Error::invalid("Deferred source path changed"));
+            }
+            Ok(Some(saved))
+        });
+        if result.is_err() {
+            self.song_fts.invalidate();
+        }
+        result
+    }
+
     pub fn update_source_path_hash(
         &self,
         source_id: i64,

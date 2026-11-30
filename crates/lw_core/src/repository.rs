@@ -610,7 +610,7 @@ fn query_songs(db: &Connection, clause: &str, parameters: &[Value<'_>]) -> Resul
 pub(crate) fn required<T>(value: Option<T>) -> Result<T> {
     value.ok_or_else(|| Error::invalid("Required database value is missing"))
 }
-fn get_song(db: &Connection, id: i64) -> Result<Option<Song>> {
+pub(crate) fn get_song(db: &Connection, id: i64) -> Result<Option<Song>> {
     let mut song = None;
     db.query(
         &format!("SELECT {SONG_COLUMNS} FROM songs s WHERE s.id=?"),

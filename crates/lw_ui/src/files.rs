@@ -165,3 +165,10 @@ pub struct Snapshot {
     pub catalog_revision: u64,
     pub selection: Option<Selection>,
 }
+
+impl Snapshot {
+    /// Worker-prepared text for the app-wide passive indexing/import status banner.
+    pub fn banner_text(&self) -> Option<&str> {
+        (!self.progress.is_empty()).then_some(self.progress.as_str())
+    }
+}

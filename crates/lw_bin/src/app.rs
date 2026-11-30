@@ -51,6 +51,16 @@ fn step_due(replay: bool, changed: bool, repaint_due: bool) -> bool {
     !replay && !changed && repaint_due
 }
 
+fn files_redraw_needed(
+    polled: bool,
+    files_visible: bool,
+    source_menu_open: bool,
+    banner_before: bool,
+    banner_after: bool,
+) -> bool {
+    polled && (files_visible || source_menu_open || banner_before || banner_after)
+}
+
 struct Fixture(Option<std::path::PathBuf>);
 impl Drop for Fixture {
     fn drop(&mut self) {
@@ -724,8 +734,16 @@ impl App {
                 });
             let _ = self.files.request(request);
         }
-        let files_changed = self.files.poll()
-            && (self.shell_state.files_visible() || self.shell_state.source_menu_open());
+        let banner_before = self.files.snapshot().banner_text().is_some();
+        let files_polled = self.files.poll();
+        let banner_after = self.files.snapshot().banner_text().is_some();
+        let files_changed = files_redraw_needed(
+            files_polled,
+            self.shell_state.files_visible(),
+            self.shell_state.source_menu_open(),
+            banner_before,
+            banner_after,
+        );
         let now = window.time();
         match actions::ready_source_picker(
             &mut self.pending_source_picker,
@@ -1065,7 +1083,18 @@ impl App {
 
 #[cfg(test)]
 mod tests {
-    use super::{progress_deadline, step_due};
+    use super::{files_redraw_needed, progress_deadline, step_due};
+
+    #[test]
+    fn files_redraw_gate_wakes_for_banner_transitions_without_idle_redraws() {
+        assert!(!files_redraw_needed(false, false, false, true, true));
+        assert!(!files_redraw_needed(true, false, false, false, false));
+        assert!(files_redraw_needed(true, false, false, false, true));
+        assert!(files_redraw_needed(true, false, false, true, true));
+        assert!(files_redraw_needed(true, false, false, true, false));
+        assert!(files_redraw_needed(true, true, false, false, false));
+        assert!(files_redraw_needed(true, false, true, false, false));
+    }
 
     #[test]
     fn playback_updates_share_a_nearby_repaint_and_keep_the_earliest_cutoff() {

@@ -1,8 +1,9 @@
-This build has one fix on top of the last one. Your songs, queue, playlists and settings stay where you left them.
+This build restores the indexing banner and fills in track tags when you play music from a provider folder.
 
 What changed:
-- Mac: LocalWave could occasionally open to a black window that stayed black until you moved the mouse or pressed a key. It now draws straight away.
+- Folder scanning and importing show progress in a dark banner at the bottom left, even when you switch tabs.
+- When a track from a provider folder becomes readable for playback, its embedded title, artist and album can fill in the library and Now Playing.
 
 Please check:
-- Open and quit LocalWave on the Mac a few times: the window should always show its content at once.
-- Still from the last builds: the black icon, Folders opening at once, Search not blinking, album covers staying put while music plays, landscape on iPhone, and the A–Z index on iPhone no longer covering the row buttons.
+- Add a folder from iCloud Drive or another Files provider, then switch tabs while indexing. Check that the banner updates and disappears when the work ends.
+- Play a tagged track that initially shows an unknown artist or album. Check that its tags appear during playback and that it stays in any playlists it already belongs to.
