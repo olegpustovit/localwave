@@ -299,6 +299,62 @@ impl ShellState {
     pub fn capture_scroll(&self, ui: &Ui) {
         self.page_scroll.capture(ui);
     }
+
+    fn shortcuts_available(&self) -> bool {
+        !self.commands_visible
+            && !self.shortcuts_visible
+            && !self.queue_visible
+            && !self.playlist_editing
+            && self.list_dialog.is_none()
+            && self.list_menu.is_none()
+            && self.delete_list.is_none()
+            && self.metadata.is_none()
+            && self.delete_song.is_none()
+            && self.song_menu.is_none()
+            && self.source_menu.is_none()
+            && self.remove_source.is_none()
+    }
+
+    #[cfg(target_os = "ios")]
+    pub fn ios_back(&self, ui: &Ui, files: &crate::files::Snapshot) -> Option<Intent> {
+        if !self.shortcuts_available() || ui.text_input_focused() {
+            return None;
+        }
+        back_intent(ui, Some(files), self)
+    }
+
+    #[cfg(target_os = "ios")]
+    pub fn can_scroll_to_top(&self, ui: &Ui) -> bool {
+        self.shortcuts_available()
+            && !self.settings_visible
+            && self.page_menu.is_none()
+            && self.folder_menu.is_none()
+            && !self.add_music
+            && !(self.player_expanded && ui.view_size().width < compact::BREAKPOINT)
+            && self.page_scroll.scrollable_page(ui).is_some()
+    }
+
+    #[cfg(target_os = "ios")]
+    pub fn cancel_scroll_to_top(&mut self) {
+        self.page_scroll.cancel_top();
+    }
+
+    #[cfg(target_os = "ios")]
+    pub fn scrolling_to_top(&self) -> bool {
+        self.page_scroll.animating_top()
+    }
+
+    #[cfg(target_os = "ios")]
+    pub fn scroll_to_top(&mut self, ui: &mut Ui, now: f64, requested: bool, reduced_motion: bool) -> bool {
+        if !requested && !self.scrolling_to_top() {
+            return false;
+        }
+        if !self.can_scroll_to_top(ui) {
+            self.cancel_scroll_to_top();
+            return false;
+        }
+        self.page_scroll.scroll_to_top(ui, now, requested, reduced_motion)
+    }
     pub fn collection<'a>(&self, catalog: &'a Catalog) -> Option<&'a crate::catalog::Collection> {
         if self.route == Route::Find {
             catalog
@@ -886,10 +942,15 @@ fn back_pressed(ui: &Ui) -> bool {
             .any(|key| ui.key_down(key))
 }
 
-/// ⌘[ goes back from a detail, or moves up one level in Files.
-fn back_shortcut(ui: &Ui, player: &PlayerView<'_>, state: &ShellState) -> Option<Intent> {
-    if !back_pressed(ui)
-        || state.page_menu.is_some()
+fn back_intent(ui: &Ui, files: Option<&crate::files::Snapshot>, state: &ShellState) -> Option<Intent> {
+    if state.settings_visible {
+        return state.settings_menu.is_none().then_some(if state.privacy_visible {
+            Intent::ClosePrivacy
+        } else {
+            Intent::CloseSettings
+        });
+    }
+    if state.page_menu.is_some()
         || state.folder_menu.is_some()
         || state.add_music
         || (state.player_expanded && ui.view_size().width < compact::BREAKPOINT)
@@ -897,7 +958,7 @@ fn back_shortcut(ui: &Ui, player: &PlayerView<'_>, state: &ShellState) -> Option
         return None;
     }
     if state.route == Route::Files {
-        Some(files::up(player.files?.directory.as_ref()?))
+        Some(files::up(files?.directory.as_ref()?))
     } else {
         state.back_route().map(|_| Intent::Back)
     }
@@ -1178,32 +1239,15 @@ pub fn shell(
     if intent.is_none()
         && !input_was_focused
         && !ui.text_input_focused()
-        && !state.commands_visible
-        && !state.shortcuts_visible
-        && !state.queue_visible
-        && !state.playlist_editing
-        && state.list_dialog.is_none()
-        && state.list_menu.is_none()
-        && state.delete_list.is_none()
-        && state.metadata.is_none()
-        && state.delete_song.is_none()
-        && state.song_menu.is_none()
-        && state.source_menu.is_none()
-        && state.remove_source.is_none()
+        && state.shortcuts_available()
     {
         *intent = if state.settings_visible {
             // Swift's settings page: ⌘[ goes back, to the settings list from privacy.
-            (state.settings_menu.is_none() && back_pressed(ui)).then_some(
-                if state.privacy_visible {
-                    Intent::ClosePrivacy
-                } else {
-                    Intent::CloseSettings
-                },
-            )
+            back_pressed(ui).then(|| back_intent(ui, player.files, state)).flatten()
         } else {
             global_shortcut(ui, player, catalog, position)
                 .or_else(|| selection_shortcut(ui, catalog, state))
-                .or_else(|| back_shortcut(ui, player, state))
+                .or_else(|| back_pressed(ui).then(|| back_intent(ui, player.files, state)).flatten())
         };
     }
     if !state.commands_visible && !state.shortcuts_visible && !state.queue_visible {

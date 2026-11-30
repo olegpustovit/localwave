@@ -431,7 +431,7 @@ pub(super) fn view(
     };
     // the source list scrolls: its top and bottom room is content (Swift's ScrollView padding), so cards run to the edges as it scrolls
     let list = directory.is_none();
-    ui.column(
+    let page = ui.column(
         Node::column()
             .w(Size::Grow)
             .h(Size::Grow)
@@ -476,6 +476,12 @@ pub(super) fn view(
             }
         },
     );
+    #[cfg(target_os = "ios")]
+    if list {
+        state.page_scroll.mount(ui, page);
+    }
+    #[cfg(not(target_os = "ios"))]
+    let _ = page;
 }
 
 /// Worker progress and the last message, shared by both pages.
@@ -987,6 +993,10 @@ fn folder_page(
         ));
     });
     drop(table);
+    #[cfg(target_os = "ios")]
+    if let Some(r) = &r {
+        state.page_scroll.mount(ui, r.rows.handle);
+    }
     // Swift's `lwContextMenu { administrationMenu() }`: a secondary click on the rows opens the folder menu (Import folder first)
     if let Some(r) = &r
         && r.rows.secondary.is_some()
@@ -1438,6 +1448,8 @@ fn compact_folder(
     });
     drop(marks);
     let Some(r) = r else { return };
+    #[cfg(target_os = "ios")]
+    state.page_scroll.mount(ui, r.handle);
     if let Some(i) = r.selected
         && intent.is_none()
     {

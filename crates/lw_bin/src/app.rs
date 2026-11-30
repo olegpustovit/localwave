@@ -647,6 +647,10 @@ impl App {
             self.first = true;
             return Ok(Schedule::NextFrame);
         }
+        #[cfg(target_os = "ios")]
+        if signal == Signal::Paused {
+            self.shell_state.cancel_scroll_to_top();
+        }
         #[cfg(target_os = "macos")]
         if signal == Signal::LiveResize {
             let resized = self.update_extent(window)?;
@@ -874,6 +878,34 @@ impl App {
             || artwork_changed
             || artwork_updated
             || preferences_changed;
+        #[cfg(target_os = "ios")]
+        let navigation = pxui_sdl::ios::take_navigation();
+        #[cfg(target_os = "ios")]
+        let changed = {
+            let interrupted = resized
+                || navigation.edge_back
+                || !navigation.scroll_to_top && self.events.iter().any(|event| {
+                    matches!(
+                        event,
+                        HostEvent::Touch(_)
+                            | HostEvent::PointerPressed(..)
+                            | HostEvent::Scrolled(_)
+                            | HostEvent::TrackpadScrolled { .. }
+                    )
+                });
+            let scrolling = if interrupted {
+                self.shell_state.cancel_scroll_to_top();
+                false
+            } else {
+                self.shell_state.scroll_to_top(
+                    &mut self.ui,
+                    now,
+                    navigation.scroll_to_top,
+                    self.preferences.reduced_motion != 0 || self.player.status().settings.reduce_motion,
+                )
+            };
+            changed || scrolling || navigation.edge_back
+        };
         let repaint_due = self.repaint.is_some_and(|time| now >= time);
         let step_due = step_due(replay.is_some(), changed, repaint_due);
         let step_cpu = (step_due && self.energy.as_ref().is_some_and(perf::energy::Run::measuring))
@@ -908,6 +940,15 @@ impl App {
             self.intent_pending_build = false;
             self.progress_draw_at = None;
             let (intent, duration) = self.draw(window, now, &mut frame, false)?;
+            #[cfg(target_os = "ios")]
+            let intent = {
+                let back = self.shell_state.ios_back(&self.ui, self.files.snapshot());
+                pxui_sdl::ios::set_navigation(pxui_sdl::ios::Navigation {
+                    scroll_to_top: self.shell_state.can_scroll_to_top(&self.ui),
+                    edge_back: back.is_some(),
+                });
+                intent.or(back.filter(|_| navigation.edge_back))
+            };
             if let Some(intent) = intent
                 && let Some(schedule) = self.intent(intent, window, now, duration)?
             {
@@ -996,6 +1037,10 @@ impl App {
             return Ok(Schedule::Exit);
         }
         if self.perf.is_some() {
+            return Ok(Schedule::NextFrame);
+        }
+        #[cfg(target_os = "ios")]
+        if self.shell_state.scrolling_to_top() {
             return Ok(Schedule::NextFrame);
         }
         let mut settle = None;
