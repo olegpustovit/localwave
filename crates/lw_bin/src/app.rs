@@ -407,6 +407,7 @@ impl App {
         window: &mut Window,
         now: f64,
         frame: &mut perf::Frame,
+        live_resize: bool,
     ) -> Result<(Option<lw_ui::Intent>, f64), String> {
         let Self {
             graphics_slot,
@@ -450,9 +451,11 @@ impl App {
             extent.logical.1 as f32,
             scale,
         )?;
-        player
-            .sync_media_artwork(graphics.images().epoch(), artwork.ready_images())
-            .map_err(|error| error.to_string())?;
+        if !live_resize {
+            player
+                .sync_media_artwork(graphics.images().epoch(), artwork.ready_images())
+                .map_err(|error| error.to_string())?;
+        }
         let mut intent = None;
         let status = player.status();
         frame.require_waveform(status.waveform.is_some())?;
@@ -539,9 +542,11 @@ impl App {
         frame.check_capture(ui, &intent)?;
         let before_output = frame.allocations();
         let output_cpu = frame.cpu_time()?;
-        platform
-            .apply(window, ui)
-            .map_err(|error| error.to_string())?;
+        if !live_resize {
+            platform
+                .apply(window, ui)
+                .map_err(|error| error.to_string())?;
+        }
         frame.finish_output(output_cpu)?;
         frame.output_allocations = frame.allocations() - before_output;
         (*frames) += 1;
@@ -550,6 +555,7 @@ impl App {
         window.set_repaint_rate(output.repaint_hz);
         if perf.is_some() || replay.is_some()
             || output.draw_revision != *revision || graphics.surface_changed(window)
+            || graphics.needs_present()
         {
             let draw_cpu = frame.cpu_time()?;
             let drawn = if perf.is_some() || replay.is_some() {
@@ -582,6 +588,19 @@ impl App {
             }
         }
         Ok((intent, seek_duration))
+    }
+
+    fn update_extent(&mut self, window: &Window) -> Result<bool, String> {
+        let current = window.extent();
+        if current == self.extent {
+            return Ok(false);
+        }
+        self.extent = current;
+        #[cfg(target_os = "macos")]
+        {
+            self.top_inset = self.chrome.snapshot().map_err(|error| error.to_string())?.top_inset;
+        }
+        Ok(true)
     }
 }
 
@@ -627,6 +646,18 @@ impl App {
         if matches!(signal, Signal::Resumed | Signal::LowMemory) {
             self.first = true;
             return Ok(Schedule::NextFrame);
+        }
+        #[cfg(target_os = "macos")]
+        if signal == Signal::LiveResize {
+            let resized = self.update_extent(window)?;
+            if resized || self.graphics_slot.as_ref().is_some_and(|graphics| graphics.needs_present()) {
+                self.shell_state.set_window_inset(self.top_inset as f32);
+                self.events.clear();
+                let now = window.time();
+                let mut frame = perf::Frame::new(self.frames, self.trace_frames);
+                self.draw(window, now, &mut frame, true)?;
+            }
+            return Ok(Schedule::WaitUntil(self.repaint));
         }
         let mut frame = if let Some(p) = &mut self.perf {
             p.inject(self.frames, self.trace_frames)
@@ -824,18 +855,7 @@ impl App {
                     .map(|wait| window.time() + wait.as_secs_f64()),
             ));
         }
-        let resized = current != self.extent;
-        if resized {
-            self.extent = current;
-            #[cfg(target_os = "macos")]
-            {
-                self.top_inset = self
-                    .chrome
-                    .snapshot()
-                    .map_err(|error| error.to_string())?
-                    .top_inset;
-            }
-        }
+        let resized = self.update_extent(window)?;
         self.shell_state.set_window_inset(self.top_inset as f32);
         frame.require_extent(self.extent)?;
         self.first |= self
@@ -887,7 +907,7 @@ impl App {
             self.first = false;
             self.intent_pending_build = false;
             self.progress_draw_at = None;
-            let (intent, duration) = self.draw(window, now, &mut frame)?;
+            let (intent, duration) = self.draw(window, now, &mut frame, false)?;
             if let Some(intent) = intent
                 && let Some(schedule) = self.intent(intent, window, now, duration)?
             {
