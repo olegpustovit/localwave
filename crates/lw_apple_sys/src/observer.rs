@@ -1,23 +1,23 @@
 //! Change observation for one source folder: FSEvents on macOS, an NSFilePresenter on iOS. The
 //! observer takes only the registered path; it never holds or rebuilds a security-scoped grant, and
-//! rescans resolve the bookmark themselves. Callbacks run on a private serial queue and only call
-//! the supplied closure (set a flag, wake a worker). Dropping never blocks: the native queue stops
-//! delivery and then frees the closure, so a callback already in flight may still run after drop
-//! returns (consumers ignore marks for sources they no longer know).
-use std::ffi::{CString, c_char, c_void};
+//! rescans resolve the bookmark themselves. Callbacks on a private serial queue borrow a path for
+//! the duration of the call, or report a coarse change without a path. macOS stops delivery and
+//! frees the closure asynchronously. iOS invalidates the presenter before freeing the closure.
+use std::ffi::{CStr, CString, OsStr, c_char, c_void};
+use std::os::unix::ffi::OsStrExt;
 use std::{io, path::Path};
 
 unsafe extern "C" {
     fn lw_observer_create(
         path: *const c_char,
-        notify: extern "C" fn(*mut c_void),
+        notify: extern "C" fn(*mut c_void, *const c_char),
         done: extern "C" fn(*mut c_void),
         context: *mut c_void,
     ) -> *mut c_void;
     fn lw_observer_release(raw: *mut c_void);
 }
 
-type Notify = Box<dyn Fn() + Send + Sync>;
+type Notify = Box<dyn Fn(Option<&Path>) + Send + Sync>;
 
 pub struct FolderObserver {
     raw: *mut c_void,
@@ -25,15 +25,24 @@ pub struct FolderObserver {
 // The native stream delivers on its own serial queue and the closure is Send + Sync.
 unsafe impl Send for FolderObserver {}
 
-extern "C" fn trampoline(context: *mut c_void) {
-    unsafe { (*context.cast::<Notify>())() }
+extern "C" fn trampoline(context: *mut c_void, path: *const c_char) {
+    // Native paths are borrowed only for the callback. None means a whole-tree change is possible.
+    let path = (!path.is_null()).then(|| {
+        Path::new(OsStr::from_bytes(
+            unsafe { CStr::from_ptr(path) }.to_bytes(),
+        ))
+    });
+    unsafe { (*context.cast::<Notify>())(path) }
 }
 extern "C" fn done(context: *mut c_void) {
     drop(unsafe { Box::from_raw(context.cast::<Notify>()) });
 }
 
 impl FolderObserver {
-    pub fn new(path: &Path, notify: impl Fn() + Send + Sync + 'static) -> io::Result<Self> {
+    pub fn new(
+        path: &Path,
+        notify: impl Fn(Option<&Path>) + Send + Sync + 'static,
+    ) -> io::Result<Self> {
         let path = CString::new(
             path.to_str()
                 .ok_or_else(|| io::Error::other("Source path is not UTF-8"))?,
@@ -66,7 +75,7 @@ mod tests {
 
     #[test]
     fn drop_returns_immediately_even_while_fseventsd_registration_is_pending() {
-        let observer = FolderObserver::new(&std::env::temp_dir(), || {}).unwrap();
+        let observer = FolderObserver::new(&std::env::temp_dir(), |_| {}).unwrap();
         let started = Instant::now();
         drop(observer);
         // Freeing the closure waits for fseventsd on the native queue (seconds on a degraded
@@ -88,8 +97,10 @@ mod tests {
         let dir = dir.canonicalize().unwrap();
         let hits = Arc::new(AtomicUsize::new(0));
         let counter = hits.clone();
-        let observer = FolderObserver::new(&dir, move || {
-            counter.fetch_add(1, Ordering::SeqCst);
+        let observer = FolderObserver::new(&dir, move |path| {
+            if path.is_some_and(|path| path.ends_with("song.flac")) {
+                counter.fetch_add(1, Ordering::SeqCst);
+            }
         })
         .unwrap();
         // FSEvents coalesces with a 0.2 s latency; allow host scheduling on top.

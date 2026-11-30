@@ -14,6 +14,7 @@ mod catalog;
 mod commands;
 mod files;
 mod find;
+mod observation;
 mod playback;
 mod preferences;
 mod selection;
@@ -231,6 +232,19 @@ impl LibraryWorker {
     ) -> io::Result<Source> {
         check(cancelled)?;
         let source = self.resolve_source(source_id, now)?;
+        let paths = self.enumerate_source(&source, cancelled, &mut |path, _| progress(path))?;
+        self.save_source_scan(&source, paths, now, cancelled)
+    }
+
+    fn enumerate_source(
+        &self,
+        source: &Source,
+        cancelled: &AtomicBool,
+        progress: &mut dyn FnMut(&SourcePath, Option<f64>),
+    ) -> io::Result<Vec<SourcePath>> {
+        let source_id = source
+            .id
+            .ok_or_else(|| io::Error::other("Source is not saved"))?;
         let registered = file_path(&source.dir_path)?;
         let root = &self.roots[&source_id].access;
         let mut scan = Scan::open(root, &registered, &self.excluded)?;
@@ -246,17 +260,30 @@ impl LibraryWorker {
                 file_size: entry.file_size,
                 ..SourcePath::default()
             };
-            progress(&path);
+            progress(&path, entry.modified);
             check(cancelled)?;
             paths.push(path);
         }
+        Ok(paths)
+    }
+
+    fn save_source_scan(
+        &mut self,
+        source: &Source,
+        paths: Vec<SourcePath>,
+        now: f64,
+        cancelled: &AtomicBool,
+    ) -> io::Result<Source> {
         check(cancelled)?;
         let source = self
             .repository
-            .replace_source_scan(&source, paths, now)
+            .replace_source_scan(source, paths, now)
             .map_err(db)?;
         // A renamed or deleted file leaves a row that can never play; the disk check guards
         // against stored paths that differ from the scan only in Unicode normalization.
+        let source_id = source
+            .id
+            .ok_or_else(|| io::Error::other("Source is not saved"))?;
         let root = self.roots[&source_id].access.path();
         let gone: Vec<i64> = self
             .repository

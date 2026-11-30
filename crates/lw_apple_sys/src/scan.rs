@@ -15,6 +15,7 @@ pub struct Entry {
     pub normalized_parent: String,
     pub is_directory: bool,
     pub file_size: Option<i64>,
+    pub modified: Option<f64>,
 }
 
 #[repr(C)]
@@ -26,6 +27,7 @@ struct RawEntry {
     parent: *mut c_char,
     directory: i32,
     size: i64,
+    modified: f64,
 }
 impl Drop for RawEntry {
     fn drop(&mut self) {
@@ -115,6 +117,7 @@ impl<'a> Scan<'a> {
                     normalized_parent: text(entry.parent)?,
                     is_directory: entry.directory != 0,
                     file_size: (entry.size >= 0).then_some(entry.size),
+                    modified: entry.modified.is_finite().then_some(entry.modified),
                 }))
             }
             _ => Err(failure(error)),

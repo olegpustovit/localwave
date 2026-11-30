@@ -16,7 +16,7 @@ void lw_session_processed(void *session, uint64_t sequence);
 void lw_session_release(void *session);
 typedef struct { unsigned char *data; size_t len; } LWBytes;
 typedef struct { int availability, provider; int64_t size; double modified; } LWFileInfo;
-typedef struct { char *name, *relative, *url, *parent; int directory; int64_t size; } LWScanEntry;
+typedef struct { char *name, *relative, *url, *parent; int directory; int64_t size; double modified; } LWScanEntry;
 typedef struct { char *path; double modified; int64_t size; } LWCopyResult;
 typedef struct { int download_ahead, show_non_audio, no_network, appearance, signal, reduce_motion; int64_t cache_gb; int did_start; } LWSettings;
 typedef struct { int kind, has_path; int64_t id, path; LWBytes name, artist; } LWContext;

@@ -1,9 +1,11 @@
-This build restores the indexing banner and fills in track tags when you play music from a provider folder.
+This build fixes Back navigation and restores your place in the list you came from.
 
 What changed:
-- Folder scanning and importing show progress in a dark banner at the bottom left, even when you switch tabs.
-- When a track from a provider folder becomes readable for playback, its embedded title, artist and album can fill in the library and Now Playing.
+- Artist and album links from Now Playing return to the originating page when you go back.
+- Opening a detail and going back restores the previous page's scroll position.
+- Playing a cloud track updates its availability without importing the entire source.
 
 Please check:
-- Add a folder from iCloud Drive or another Files provider, then switch tabs while indexing. Check that the banner updates and disappears when the work ends.
-- Play a tagged track that initially shows an unknown artist or album. Check that its tags appear during playback and that it stays in any playlists it already belongs to.
+- Scroll down in Songs, open the current track's artist or album from Now Playing, and tap Back. Check that you return to the same spot in Songs.
+- Scroll down in Albums, open an album, and go back. Check that the same cards are in view.
+- Play a track from a connected folder that is not on your device. Check that playback does not start a full folder import.

@@ -27,11 +27,9 @@
 //!
 //! Source observation: the worker thread owns one `FolderObserver` per known source (created when a
 //! snapshot lists it, dropped before release when the source disappears, the account clears or the
-//! worker closes). Observer callbacks only mark the source dirty in the inbox and wake the worker.
-//! The worker coalesces marks with a trailing `QUIET` debounce and then runs the ordinary rescan
-//! job once, never while a user job is pending. Observers watch the registered path only; rescans
-//! still resolve the stored bookmark grant. Sources are observed from the first Files use (the
-//! worker is lazy).
+//! worker closes). Observer callbacks coalesce bounded path hints in the inbox and wake the worker.
+//! After a trailing `QUIET` debounce the worker reconciles changes under the stored grant. Sources
+//! are observed from the first Files use (the worker is lazy).
 mod format;
 use crate::library::LibraryWorker;
 use lw_apple_sys::{
@@ -40,7 +38,7 @@ use lw_apple_sys::{
 use lw_core::FileAvailability;
 use lw_ui::files::{Directory, Entry, Folder, Glyph, Location, Request, Snapshot, Target};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     io,
     path::Path,
     path::PathBuf,
@@ -53,28 +51,47 @@ use std::{
 };
 
 const QUIET: Duration = Duration::from_secs(2);
+const MAX_OBSERVED_PATHS: usize = 64;
+type ObservedPaths = Option<HashSet<PathBuf>>;
 
 /// Trailing debounce per source; callers pass the clock so tests need no sleeps.
 #[derive(Default)]
-struct Debounce(Vec<(i64, Instant)>);
+struct Debounce(HashMap<i64, (Instant, ObservedPaths)>);
 impl Debounce {
-    fn mark(&mut self, source: i64, now: Instant, quiet: Duration) {
+    fn mark(&mut self, source: i64, path: Option<&Path>, now: Instant, quiet: Duration) {
         let due = now + quiet;
-        match self.0.iter_mut().find(|(id, _)| *id == source) {
-            Some(entry) => entry.1 = due,
-            None => self.0.push((source, due)),
+        let (deadline, pending) = self
+            .0
+            .entry(source)
+            .or_insert_with(|| (due, Some(HashSet::new())));
+        *deadline = due;
+        if let Some(paths) = pending {
+            if let Some(path) = path.filter(|path| path.as_os_str().len() <= 4096) {
+                if paths.len() < MAX_OBSERVED_PATHS {
+                    paths.insert(path.to_owned());
+                    return;
+                }
+                if paths.contains(path) {
+                    return;
+                }
+            }
+            *pending = None;
         }
     }
     fn next(&self, now: Instant) -> Option<Duration> {
-        let due = self.0.iter().map(|entry| entry.1).min()?;
+        let due = self.0.values().map(|entry| entry.0).min()?;
         Some(due.saturating_duration_since(now))
     }
-    fn take_due(&mut self, now: Instant) -> Option<i64> {
-        let at = self.0.iter().position(|entry| entry.1 <= now)?;
-        Some(self.0.swap_remove(at).0)
+    fn take_due(&mut self, now: Instant) -> Option<(i64, ObservedPaths)> {
+        let (&id, _) = self
+            .0
+            .iter()
+            .filter(|(_, (due, _))| *due <= now)
+            .min_by_key(|(id, (due, _))| (*due, **id))?;
+        self.0.remove(&id).map(|(_, paths)| (id, paths))
     }
     fn forget(&mut self, source: i64) {
-        self.0.retain(|entry| entry.0 != source);
+        self.0.remove(&source);
     }
 }
 
@@ -97,6 +114,7 @@ enum Job {
         path: FileSelection,
     },
     Remove(Target),
+    Observe(Location, ObservedPaths),
     Rescan(Location),
     RescanAll,
     Import(Location),
@@ -110,7 +128,7 @@ struct Inbox {
     browse: Option<Request>,
     job: Option<Job>,
     busy: bool,
-    dirty: Vec<i64>,
+    dirty: Debounce,
     latest: Option<Arc<Snapshot>>,
     retired: Option<Arc<Snapshot>>,
     closed: bool,
@@ -145,7 +163,7 @@ impl FilesWorker {
                 browse: None,
                 job: None,
                 busy: false,
-                dirty: Vec::new(),
+                dirty: Debounce::default(),
                 latest: None,
                 retired: None,
                 closed: false,
@@ -349,23 +367,18 @@ fn run(factory: impl FnOnce() -> io::Result<LibraryWorker>, shared: Arc<Shared>)
             return;
         }
     };
-    let mut debounce = Debounce::default();
     let mut observers: HashMap<i64, (String, FolderObserver)> = HashMap::new();
     loop {
         let (job, browse, retired) = {
             let mut inbox = shared.inbox.lock().unwrap();
             loop {
-                let now = Instant::now();
-                for source in inbox.dirty.drain(..) {
-                    debounce.mark(source, now, shared.quiet.unwrap_or_default());
-                }
                 if inbox.closed {
                     return;
                 }
                 if inbox.browse.is_some() || inbox.job.is_some() || inbox.retired.is_some() {
                     break;
                 }
-                match debounce.next(now) {
+                match inbox.dirty.next(Instant::now()) {
                     Some(wait) if wait.is_zero() => break,
                     Some(wait) => inbox = shared.changed.wait_timeout(inbox, wait).unwrap().0,
                     None => inbox = shared.changed.wait(inbox).unwrap(),
@@ -373,7 +386,7 @@ fn run(factory: impl FnOnce() -> io::Result<LibraryWorker>, shared: Arc<Shared>)
             }
             let mut job = inbox.job.take();
             if job.is_none()
-                && let Some(source) = debounce.take_due(Instant::now())
+                && let Some((source, paths)) = inbox.dirty.take_due(Instant::now())
                 && let (Some(user), Some(folder)) = (
                     snapshot.account,
                     snapshot.sources.iter().find(|folder| folder.id == source),
@@ -381,16 +394,43 @@ fn run(factory: impl FnOnce() -> io::Result<LibraryWorker>, shared: Arc<Shared>)
             {
                 shared.cancelled.store(false, Ordering::SeqCst);
                 inbox.busy = true;
-                job = Some(Job::Rescan(Location {
-                    user,
-                    source,
-                    parent: Some(folder.root),
-                }));
+                job = Some(Job::Observe(
+                    Location {
+                        user,
+                        source,
+                        parent: Some(folder.root),
+                    },
+                    paths,
+                ));
             }
             (job, inbox.browse.take(), inbox.retired.take())
         };
         drop(retired);
-        if let Some(job) = job {
+        if let Some(Job::Observe(location, paths)) = job {
+            let mut changed = false;
+            let result = library.reconcile_observation(
+                location,
+                paths,
+                now(),
+                &shared.cancelled,
+                &mut changed,
+            );
+            if changed {
+                snapshot.catalog_revision = snapshot.catalog_revision.wrapping_add(1);
+                refresh_after_job(&mut library, &mut snapshot);
+                sync_observers(&mut observers, &snapshot, &shared);
+            }
+            let error = result
+                .err()
+                .filter(|error| error.kind() != io::ErrorKind::Interrupted);
+            shared.inbox.lock().unwrap().busy = false;
+            if let Some(error) = &error {
+                snapshot.message = error.to_string();
+            }
+            if changed || error.is_some() {
+                publish(&shared, &mut snapshot);
+            }
+        } else if let Some(job) = job {
             snapshot.busy = true;
             snapshot.progress = "Starting…".into();
             snapshot.message.clear();
@@ -407,18 +447,9 @@ fn run(factory: impl FnOnce() -> io::Result<LibraryWorker>, shared: Arc<Shared>)
                 }
                 Err(error) => error.to_string(),
             };
-            let roots = snapshot.directory.is_none();
-            if let Err(error) = refresh_sources(&mut library, &mut snapshot, roots) {
-                clear_account(&mut snapshot, error);
-            }
-            if let Some(directory) = snapshot.directory.as_ref() {
-                let location = directory.location;
-                if let Err(error) = browse_directory(&mut library, &mut snapshot, location) {
-                    snapshot.message = error.to_string();
-                }
-            }
+            refresh_after_job(&mut library, &mut snapshot);
             shared.inbox.lock().unwrap().busy = false;
-            sync_observers(&mut observers, &snapshot, &shared, &mut debounce);
+            sync_observers(&mut observers, &snapshot, &shared);
             publish(&shared, &mut snapshot);
         }
         if let Some(request) = browse {
@@ -428,7 +459,7 @@ fn run(factory: impl FnOnce() -> io::Result<LibraryWorker>, shared: Arc<Shared>)
             library.trust_stored_availability = true;
             let answered = answer(&mut library, &mut snapshot, request);
             library.trust_stored_availability = probed;
-            sync_observers(&mut observers, &snapshot, &shared, &mut debounce);
+            sync_observers(&mut observers, &snapshot, &shared);
             publish(&shared, &mut snapshot);
             let newer = {
                 let inbox = shared.inbox.lock().unwrap();
@@ -473,18 +504,15 @@ fn sync_observers(
     observers: &mut HashMap<i64, (String, FolderObserver)>,
     snapshot: &Snapshot,
     shared: &Arc<Shared>,
-    debounce: &mut Debounce,
 ) {
-    if shared.quiet.is_none() {
-        return;
-    }
+    let Some(quiet) = shared.quiet else { return };
     observers.retain(|id, (path, _)| {
         let keep = snapshot
             .sources
             .iter()
             .any(|folder| folder.id == *id && folder.path == *path);
         if !keep {
-            debounce.forget(*id);
+            shared.inbox.lock().unwrap().dirty.forget(*id);
         }
         keep
     });
@@ -493,15 +521,25 @@ fn sync_observers(
             continue;
         }
         let (owner, source) = (shared.clone(), folder.id);
-        let observer = FolderObserver::new(Path::new(&folder.path), move || {
+        let observer = FolderObserver::new(Path::new(&folder.path), move |path| {
             let mut inbox = owner.inbox.lock().unwrap();
-            if !inbox.dirty.contains(&source) {
-                inbox.dirty.push(source);
-            }
+            inbox.dirty.mark(source, path, Instant::now(), quiet);
             owner.changed.notify_one();
         });
         if let Ok(observer) = observer {
             observers.insert(folder.id, (folder.path.clone(), observer));
+        }
+    }
+}
+fn refresh_after_job(library: &mut LibraryWorker, snapshot: &mut Snapshot) {
+    let stats = snapshot.directory.is_none();
+    if let Err(error) = refresh_sources(library, snapshot, stats) {
+        clear_account(snapshot, error);
+    }
+    if let Some(directory) = snapshot.directory.as_ref() {
+        let location = directory.location;
+        if let Err(error) = browse_directory(library, snapshot, location) {
+            snapshot.message = error.to_string();
         }
     }
 }
@@ -1053,6 +1091,7 @@ fn execute(
             };
             (location, true, None)
         }
+        Job::Observe(..) => unreachable!(),
         Job::Rescan(location) => (location, true, None),
         Job::RescanAll => return rescan_all(library, shared, snapshot),
         Job::Import(location) => (location, false, None),
@@ -1158,17 +1197,35 @@ mod tests {
     fn debounce_coalesces_marks_and_reports_deadlines_from_the_injected_clock() {
         let start = Instant::now();
         let quiet = Duration::from_secs(2);
+        let path = Path::new("/Music/song.flac");
         let mut debounce = Debounce::default();
         assert_eq!(debounce.next(start), None);
-        debounce.mark(1, start, quiet);
-        debounce.mark(1, start + Duration::from_secs(1), quiet);
-        debounce.mark(2, start + Duration::from_secs(1), quiet);
+        debounce.mark(1, Some(path), start, quiet);
+        debounce.mark(1, Some(path), start + Duration::from_secs(1), quiet);
+        debounce.mark(2, None, start + Duration::from_secs(1), quiet);
+        debounce.mark(3, None, start + Duration::from_millis(500), quiet);
+        assert_eq!(
+            debounce.take_due(start + Duration::from_secs(3)),
+            Some((3, None))
+        );
         assert_eq!(debounce.next(start), Some(Duration::from_secs(3)));
         assert_eq!(debounce.take_due(start + Duration::from_secs(2)), None);
-        assert_eq!(debounce.take_due(start + Duration::from_secs(3)), Some(1));
+        assert_eq!(
+            debounce.take_due(start + Duration::from_secs(3)),
+            Some((1, Some(HashSet::from([path.to_owned()]))))
+        );
         debounce.forget(2);
         assert_eq!(debounce.take_due(start + Duration::from_secs(9)), None);
         assert_eq!(debounce.next(start), None);
+        for i in 0..=MAX_OBSERVED_PATHS {
+            debounce.mark(
+                1,
+                Some(Path::new(&format!("/Music/{i}.flac"))),
+                start,
+                quiet,
+            );
+        }
+        assert_eq!(debounce.take_due(start + quiet), Some((1, None)));
     }
 
     /// The demo job copies the bundled catalog's recordings into the container's Application Support and indexes them as a source;
@@ -1238,13 +1295,15 @@ mod tests {
     }
 
     #[test]
-    fn dirty_sources_rescan_once_after_the_debounce() {
+    fn observer_refreshes_availability_and_imports_only_catalog_changes() {
         let base = std::env::temp_dir().join(format!("lw-files-dirty-{}", std::process::id()));
         let _cleanup = Cleanup(base.clone());
         let music = base.join("Music");
-        std::fs::create_dir_all(&music).unwrap();
+        let album = music.join("Album");
+        std::fs::create_dir_all(&album).unwrap();
         let tagged = include_bytes!("../../../Tests/LocalWaveDataTests/Fixtures/tagged.flac");
-        std::fs::write(music.join("01.flac"), tagged).unwrap();
+        let first = album.join("01.flac");
+        std::fs::write(&first, tagged).unwrap();
         let worker_base = base.clone();
         let mut worker = FilesWorker::open_quiet(
             move || {
@@ -1264,7 +1323,7 @@ mod tests {
                 )
             },
             wake,
-            Some(Duration::from_millis(30)),
+            None,
         )
         .unwrap();
         worker.request(Request::Roots).unwrap();
@@ -1279,19 +1338,114 @@ mod tests {
             let folder = &worker.snapshot().sources[0];
             (folder.id, folder.root)
         };
-        std::fs::write(music.join("02.flac"), tagged).unwrap();
-        // Same inbox path as an observer callback; repeated marks coalesce into one rescan.
-        for _ in 0..3 {
+        let notify = |worker: &FilesWorker, path: Option<&Path>| {
             let mut inbox = worker.shared.inbox.lock().unwrap();
-            inbox.dirty.push(source);
+            inbox
+                .dirty
+                .mark(source, path, Instant::now(), Duration::ZERO);
             worker.shared.changed.notify_one();
-        }
+        };
+        let settled = |worker: &FilesWorker| {
+            let inbox = worker.shared.inbox.lock().unwrap();
+            !inbox.busy && inbox.dirty.0.is_empty()
+        };
+        let repository =
+            lw_core::LibraryRepository::open(base.join("library.sqlite").to_str().unwrap())
+                .unwrap();
+        let first_path = || {
+            repository
+                .source_path(source, "Album/01.flac")
+                .unwrap()
+                .unwrap()
+        };
+        let persisted_source = || repository.source(source).unwrap().unwrap();
+        let location = Location {
+            user,
+            source,
+            parent: Some(first_path().parent_path_id.unwrap()),
+        };
+        worker.request(Request::Browse(location)).unwrap();
         until(&mut worker, |snapshot| {
-            snapshot.catalog_revision >= 2 && !snapshot.busy
+            snapshot
+                .directory
+                .as_ref()
+                .is_some_and(|dir| dir.location == location)
         });
+
+        let saved = persisted_source();
+        let indexed = first_path();
+        let mut song = repository
+            .song_at_source_path(source, &indexed.relative_path)
+            .unwrap()
+            .unwrap();
+        let song_id = song.id.unwrap();
+        // Model a download: the last probe found the file off device, but its size/date are unchanged.
+        repository
+            .update_song_availability(song_id, FileAvailability::InCloud)
+            .unwrap();
+        notify(&worker, Some(&first));
+        until(&mut worker, |snapshot| {
+            assert!(snapshot.progress.is_empty());
+            snapshot.catalog_revision == 2
+        });
+        song.source_availability = Some(FileAvailability::OnDevice);
+        assert_eq!(repository.get_song(song_id).unwrap().unwrap(), song);
+        assert_eq!(persisted_source(), saved);
+        assert_eq!(first_path(), indexed);
+
+        // A content write imports the affected path without replacing the index.
+        let mut edited = tagged.to_vec();
+        edited.push(0);
+        std::fs::write(&first, edited).unwrap();
+        notify(&worker, Some(&first));
+        until(&mut worker, |snapshot| snapshot.catalog_revision == 3);
+        assert_ne!(first_path().file_hash_sha256, indexed.file_hash_sha256);
+        assert_eq!(first_path().run_id, indexed.run_id);
+
+        // Coarse notifications can follow the leaf notification. The song's saved version is current.
+        for event in [Some(first.as_path()), None] {
+            notify(&worker, event);
+            let deadline = Instant::now() + Duration::from_secs(2);
+            while !settled(&worker) {
+                worker.poll();
+                assert!(Instant::now() < deadline);
+                std::thread::yield_now();
+            }
+            worker.poll();
+            assert_eq!(worker.snapshot().catalog_revision, 3);
+            assert_eq!(persisted_source(), saved);
+        }
+
+        let added = music.join("02.m4a");
+        std::fs::write(
+            &added,
+            include_bytes!("../../../Tests/LocalWaveDataTests/Fixtures/tagged-m4a.m4a"),
+        )
+        .unwrap();
+        notify(&worker, Some(&added));
+        until(&mut worker, |snapshot| snapshot.catalog_revision == 4);
+        assert!(
+            repository
+                .source_path(source, "02.m4a")
+                .unwrap()
+                .unwrap()
+                .file_hash_sha256
+                .is_some()
+        );
         assert_eq!(
-            worker.snapshot().directory.as_ref().unwrap().entries.len(),
-            2
+            worker.snapshot().directory.as_ref().unwrap().location,
+            location
+        );
+
+        std::fs::remove_file(&added).unwrap();
+        notify(&worker, Some(&added));
+        until(&mut worker, |snapshot| snapshot.catalog_revision == 5);
+        assert!(repository.source_path(source, "02.m4a").unwrap().is_none());
+        assert!(
+            repository
+                .song_at_source_path(source, "02.m4a")
+                .unwrap()
+                .is_none()
         );
         let target = Target { user, source, root };
         worker.request(Request::Remove(target)).unwrap();

@@ -1,4 +1,5 @@
 #import <Foundation/Foundation.h>
+#include <math.h>
 #include <stdlib.h>
 #include <string.h>
 #include "platform.h"
@@ -49,7 +50,7 @@ void *lw_scan_open(void *rootURL, const char *registeredRoot, const char *const 
         scan.registered = [NSURL fileURLWithPath:registered isDirectory:YES];
         scan.excluded = roots;
         __weak LWDirectoryScan *weak = scan;
-        scan.enumerator = [NSFileManager.defaultManager enumeratorAtURL:scan.root includingPropertiesForKeys:@[NSURLIsDirectoryKey, NSURLIsSymbolicLinkKey, NSURLFileSizeKey] options:NSDirectoryEnumerationSkipsHiddenFiles | NSDirectoryEnumerationSkipsPackageDescendants errorHandler:^BOOL(NSURL *url, NSError *issue) {
+        scan.enumerator = [NSFileManager.defaultManager enumeratorAtURL:scan.root includingPropertiesForKeys:@[NSURLIsDirectoryKey, NSURLIsSymbolicLinkKey, NSURLFileSizeKey, NSURLContentModificationDateKey] options:NSDirectoryEnumerationSkipsHiddenFiles | NSDirectoryEnumerationSkipsPackageDescendants errorHandler:^BOOL(NSURL *url, NSError *issue) {
             (void)url;
             weak.failure = issue;
             return NO;
@@ -67,7 +68,7 @@ int lw_scan_next(void *raw, LWScanEntry *entry, char **error) {
             if (scan.failure) return fail(error, scan.failure.localizedDescription);
             if (!url) return 0;
             NSError *failure = nil;
-            NSDictionary *values = [url resourceValuesForKeys:@[NSURLIsDirectoryKey, NSURLIsSymbolicLinkKey, NSURLFileSizeKey] error:&failure];
+            NSDictionary *values = [url resourceValuesForKeys:@[NSURLIsDirectoryKey, NSURLIsSymbolicLinkKey, NSURLFileSizeKey, NSURLContentModificationDateKey] error:&failure];
             if (!values) return fail(error, failure.localizedDescription);
             BOOL directory = [values[NSURLIsDirectoryKey] boolValue];
             if (excluded(url, scan.excluded)) {
@@ -92,6 +93,8 @@ int lw_scan_next(void *raw, LWScanEntry *entry, char **error) {
             entry->parent = lw_normalized_file_url(identity.URLByDeletingLastPathComponent.path.UTF8String);
             entry->directory = directory;
             entry->size = !directory && values[NSURLFileSizeKey] ? [values[NSURLFileSizeKey] longLongValue] : -1;
+            NSDate *modified = values[NSURLContentModificationDateKey];
+            entry->modified = modified ? modified.timeIntervalSince1970 : NAN;
             if (!entry->name || !entry->relative || !entry->url || !entry->parent) return fail(error, @"Could not encode an indexed file path");
             return 1;
         }

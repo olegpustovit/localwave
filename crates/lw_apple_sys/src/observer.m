@@ -3,8 +3,7 @@
 #include "platform.h"
 
 // One source folder's change stream. Callbacks only forward to `notify` on a private serial queue.
-// Release never blocks its caller: the queue stops the stream, then calls `done(context)` last, so
-// no callback follows `done`.
+// Invalidate delivery before calling `done(context)`, which releases the callback context.
 // macOS uses FSEvents: directory NSFilePresenters there miss most subitem changes and make the
 // app's own coordinated reads wait on presenter registration.
 #if TARGET_OS_OSX
@@ -14,19 +13,28 @@
 typedef struct {
     FSEventStreamRef stream;
     dispatch_queue_t queue;
-    void (*notify)(void *);
+    void (*notify)(void *, const char *);
     void (*done)(void *);
     void *context;
 } LWObserver;
 
 static void lw_observer_event(ConstFSEventStreamRef stream, void *info, size_t count, void *paths,
                               const FSEventStreamEventFlags flags[], const FSEventStreamEventId ids[]) {
-    (void)stream; (void)count; (void)paths; (void)flags; (void)ids;
+    (void)stream; (void)ids;
     LWObserver *observer = info;
-    observer->notify(observer->context);
+    const char *const *items = paths;
+    for (size_t i = 0; i < count; i++) {
+        if (flags[i] & (kFSEventStreamEventFlagMustScanSubDirs | kFSEventStreamEventFlagRootChanged |
+                        kFSEventStreamEventFlagMount | kFSEventStreamEventFlagUnmount)) {
+            observer->notify(observer->context, NULL);
+            return;
+        }
+        if (flags[i] & kFSEventStreamEventFlagHistoryDone) continue;
+        observer->notify(observer->context, items[i]);
+    }
 }
 
-void *lw_observer_create(const char *path, void (*notify)(void *), void (*done)(void *), void *context) {
+void *lw_observer_create(const char *path, void (*notify)(void *, const char *), void (*done)(void *), void *context) {
     @autoreleasepool {
         LWObserver *observer = calloc(1, sizeof(LWObserver));
         if (!observer) return NULL;
@@ -37,7 +45,8 @@ void *lw_observer_create(const char *path, void (*notify)(void *), void (*done)(
         FSEventStreamContext stream_context = {0, observer, NULL, NULL, NULL};
         observer->stream = FSEventStreamCreate(NULL, lw_observer_event, &stream_context,
                                                (__bridge CFArrayRef)paths, kFSEventStreamEventIdSinceNow,
-                                               0.2, kFSEventStreamCreateFlagNoDefer);
+                                               0.2, kFSEventStreamCreateFlagNoDefer |
+                                               kFSEventStreamCreateFlagFileEvents | kFSEventStreamCreateFlagWatchRoot);
         if (!observer->stream) { free(observer); return NULL; }
         observer->queue = dispatch_queue_create("localwave.source-observer", DISPATCH_QUEUE_SERIAL);
         FSEventStreamSetDispatchQueue(observer->stream, observer->queue);
@@ -69,11 +78,11 @@ void lw_observer_release(void *raw) {
 @implementation LWSourcePresenter {
     NSLock *_lock;
     BOOL _active;
-    void (*_notify)(void *);
+    void (*_notify)(void *, const char *);
     void (*_done)(void *);
     void *_context;
 }
-- (instancetype)initWithURL:(NSURL *)url notify:(void (*)(void *))notify done:(void (*)(void *))done context:(void *)context {
+- (instancetype)initWithURL:(NSURL *)url notify:(void (*)(void *, const char *))notify done:(void (*)(void *))done context:(void *)context {
     if ((self = [super init])) {
         _url = url;
         _notify = notify;
@@ -89,9 +98,9 @@ void lw_observer_release(void *raw) {
 }
 - (NSURL *)presentedItemURL { return _url; }
 - (NSOperationQueue *)presentedItemOperationQueue { return _queue; }
-- (void)changed {
+- (void)changed:(NSURL *)url {
     [_lock lock];
-    if (_active) _notify(_context);
+    if (_active) _notify(_context, url.fileSystemRepresentation);
     [_lock unlock];
 }
 - (void)invalidate {
@@ -102,18 +111,21 @@ void lw_observer_release(void *raw) {
     if (was) [NSFileCoordinator removeFilePresenter:self];
     _done(_context);
 }
-- (void)presentedItemDidChange { [self changed]; }
-- (void)presentedSubitemDidAppearAtURL:(NSURL *)url { [self changed]; }
-- (void)presentedSubitemAtURL:(NSURL *)url didMoveToURL:(NSURL *)newURL { [self changed]; }
-- (void)presentedSubitemDidChangeAtURL:(NSURL *)url { [self changed]; }
-- (void)presentedItemDidMoveToURL:(NSURL *)newURL { [self changed]; }
+- (void)presentedItemDidChange { [self changed:nil]; }
+- (void)presentedSubitemDidAppearAtURL:(NSURL *)url { [self changed:url]; }
+- (void)presentedSubitemAtURL:(NSURL *)url didMoveToURL:(NSURL *)newURL {
+    [self changed:url];
+    [self changed:newURL];
+}
+- (void)presentedSubitemDidChangeAtURL:(NSURL *)url { [self changed:url]; }
+- (void)presentedItemDidMoveToURL:(NSURL *)newURL { [self changed:nil]; }
 - (void)accommodatePresentedSubitemDeletionAtURL:(NSURL *)url completionHandler:(void (^)(NSError *))done {
-    [self changed];
+    [self changed:url];
     done(nil);
 }
 @end
 
-void *lw_observer_create(const char *path, void (*notify)(void *), void (*done)(void *), void *context) {
+void *lw_observer_create(const char *path, void (*notify)(void *, const char *), void (*done)(void *), void *context) {
     NSURL *url = [NSURL fileURLWithFileSystemRepresentation:path isDirectory:YES relativeToURL:nil];
     LWSourcePresenter *presenter = [[LWSourcePresenter alloc] initWithURL:url notify:notify done:done context:context];
     [NSFileCoordinator addFilePresenter:presenter];
