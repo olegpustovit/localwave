@@ -113,7 +113,7 @@ pub(super) fn table(
         images.map_or(0, crate::artwork::Images::revision),
         std::sync::Arc::as_ptr(&catalog.library) as usize,
     ));
-    ui.section_list(
+    let list = ui.section_list(
         "artists",
         &SectionList::new(catalog.artists.len())
             .row_h(38.0)
@@ -264,6 +264,7 @@ pub(super) fn table(
             }
         },
     );
+    state.page_scroll.mount(ui, list.handle);
 }
 
 #[cfg(test)]

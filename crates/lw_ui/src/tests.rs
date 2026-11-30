@@ -1669,63 +1669,65 @@ fn catalog_refresh_keeps_collection_scroll_after_indices_and_names_change() {
         },
     );
     after.prepare_remap(&before);
-    let mut ui = crate::test_ui(Platform::Apple, Some(15), &[FONT, MONO]);
-    ui.set_a11y(true);
-    let player = PlayerView::default();
-    let frame = FrameIn::new(1440.0, 872.0);
-    let mut intent = None;
-    let mut state = ShellState::default();
-    let row_y = |ui: &Ui| {
-        ui.a11y_nodes()
-            .iter()
-            .find(|node| {
-                node.is_role(pxui::ui::Role::ListItem) && ui.a11y_name_of(node) == "Track 010"
-            })
-            .unwrap()
-            .rect
-            .y
-    };
-    for (old, new) in [
-        (Route::Album(0), Route::Album(1)),
-        (Route::Collection(6), Route::Collection(7)),
-    ] {
-        assert_eq!(
-            before.collection(old).unwrap().key,
-            after.collection(new).unwrap().key
-        );
-        state.apply(Intent::Navigate(old));
-        for _ in 0..2 {
+    for width in [390.0, 1440.0] {
+        let mut ui = crate::test_ui(Platform::Apple, Some(15), &[FONT, MONO]);
+        ui.set_a11y(true);
+        let player = PlayerView::default();
+        let frame = FrameIn::new(width, 872.0).reduced_motion(true);
+        let mut intent = None;
+        let mut state = ShellState::default();
+        let row_y = |ui: &Ui| {
+            ui.a11y_nodes()
+                .iter()
+                .find(|node| {
+                    node.is_role(pxui::ui::Role::ListItem) && ui.a11y_name_of(node) == "Track 003"
+                })
+                .unwrap()
+                .rect
+                .y
+        };
+        for (old, new) in [
+            (Route::Album(0), Route::Album(1)),
+            (Route::Collection(6), Route::Collection(7)),
+        ] {
+            assert_eq!(
+                before.collection(old).unwrap().key,
+                after.collection(new).unwrap().key
+            );
+            state.apply(Intent::Navigate(old));
+            for _ in 0..2 {
+                crate::testing::frame(&mut ui, &frame, &mut |ui| {
+                    shell(ui, &player, 0.0, &before, &state, &mut intent)
+                })
+                .unwrap();
+            }
+            let initial = row_y(&ui);
+            let list = ui
+                .a11y_nodes()
+                .iter()
+                .find(|node| node.is_role(pxui::ui::Role::List) && ui.a11y_name_of(node) == "songs")
+                .unwrap()
+                .id;
+            ui.inject_a11y(&[pxui::A11yAction {
+                id: list,
+                action_code: 8,
+                payload: 76.0,
+                ..Default::default()
+            }]);
             crate::testing::frame(&mut ui, &frame, &mut |ui| {
                 shell(ui, &player, 0.0, &before, &state, &mut intent)
             })
             .unwrap();
+            let scrolled = row_y(&ui);
+            assert!((initial - scrolled - 76.0).abs() < 0.001);
+            state.refresh(&before, &after);
+            assert_eq!(state.route, new);
+            crate::testing::frame(&mut ui, &frame, &mut |ui| {
+                shell(ui, &player, 0.0, &after, &state, &mut intent)
+            })
+            .unwrap();
+            assert_eq!(row_y(&ui), scrolled);
         }
-        let initial = row_y(&ui);
-        let list = ui
-            .a11y_nodes()
-            .iter()
-            .find(|node| node.is_role(pxui::ui::Role::List) && node.rect.x > 200.0)
-            .unwrap()
-            .id;
-        ui.inject_a11y(&[pxui::A11yAction {
-            id: list,
-            action_code: 8,
-            payload: 76.0,
-            ..Default::default()
-        }]);
-        crate::testing::frame(&mut ui, &frame, &mut |ui| {
-            shell(ui, &player, 0.0, &before, &state, &mut intent)
-        })
-        .unwrap();
-        let scrolled = row_y(&ui);
-        assert!((initial - scrolled - 76.0).abs() < 0.001);
-        state.refresh(&before, &after);
-        assert_eq!(state.route, new);
-        crate::testing::frame(&mut ui, &frame, &mut |ui| {
-            shell(ui, &player, 0.0, &after, &state, &mut intent)
-        })
-        .unwrap();
-        assert_eq!(row_y(&ui), scrolled);
     }
 }
 
@@ -2623,18 +2625,18 @@ fn back_new_list_delete_return_and_dialog_enter_follow_swift_with_gating() {
     use input::Key::{Backspace, Enter, Escape, Meta, Shift};
     let (open, new_list) = ('[' as u32, 'n' as u32);
     press(&mut ui, &state, &[], 0);
-    // ⌘[ from details goes to their index; plain Songs has nowhere to go.
+    // ⌘[ unwinds the visited details; plain Songs has nowhere to go.
     assert_eq!(press(&mut ui, &state, &[Meta], open), None);
     state.apply(Intent::Navigate(Route::Album(0)));
-    assert_eq!(
-        press(&mut ui, &state, &[Meta], open),
-        Some(Intent::Navigate(Route::Albums))
-    );
+    let back = press(&mut ui, &state, &[Meta], open).unwrap();
+    assert_eq!(back, Intent::Back);
+    state.apply(back);
+    assert_eq!(state.route, Route::Songs);
     state.apply(Intent::Navigate(mix));
-    assert_eq!(
-        press(&mut ui, &state, &[Meta], open),
-        Some(Intent::Navigate(Route::Lists))
-    );
+    assert_eq!(press(&mut ui, &state, &[Meta], open), Some(Intent::Back));
+    state.apply(Intent::PageMenu((100.0, 100.0)));
+    assert_eq!(press(&mut ui, &state, &[Meta], open), None);
+    state.apply(Intent::ClosePageMenu);
     assert_eq!(press(&mut ui, &state, &[Meta, Shift], open), None);
     // Nothing selected: ⇧⌘N, Delete and Return stay quiet.
     for (mods, code) in [

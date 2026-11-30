@@ -54,6 +54,9 @@ pub(super) fn songs(
     if state.route == Route::Songs && state.sort == Sort::Original && intent.is_none() {
         *intent = Some(Intent::SortBy(Some((Sort::Title, true))));
     }
+    if state.page_scroll.waiting_for_projection(ui, catalog, state) {
+        return;
+    }
     let Some(collection) = state.collection(catalog) else {
         return;
     };
@@ -183,6 +186,7 @@ pub(super) fn songs(
             *intent = Some(Intent::MoveListRow { from, to });
         }
         let list = r.handle;
+        state.page_scroll.mount(ui, list);
         // the window's default key target: Return plays the keyboard's row; Command-A and Escape mark in Select mode only
         ui.focus_default(&list);
         refresh(ui, &list, state, intent);
@@ -667,7 +671,7 @@ fn artist_lead(ui: &mut Ui, cx: &Cx<'_>, artist: usize, intent: &mut Option<Inte
                         &PAPER_FILL,
                     );
                     ui.within(&column, &mut |ui| {
-                        nav_row(ui, cx, "Library", Route::Artists, intent);
+                        nav_row(ui, cx, intent);
                         let name = if collection.title.is_empty() {
                             "Unknown artist"
                         } else {
@@ -770,7 +774,6 @@ pub(in crate::shell) const BACK_KEY: pxui::Button = pxui::Button::DEFAULT
 fn back_row(
     ui: &mut Ui,
     label: &'static str,
-    parent: Route,
     intent: &mut Option<Intent>,
     extras: &mut dyn FnMut(&mut Ui, &mut Option<Intent>),
 ) {
@@ -784,7 +787,7 @@ fn back_row(
                 .padding(Edges::ZERO.t(10.0).r(16.0)),
             |ui| {
                 if ui.button("back", label, &BACK_KEY).clicked {
-                    *intent = Some(Intent::Navigate(parent));
+                    *intent = Some(Intent::Back);
                 }
                 extras(ui, intent);
             },
@@ -981,19 +984,22 @@ const BAR: f32 = 64.0;
 
 /// Back row, or Swift's selection header (Select all, "N selected", Done) in Select mode.
 /// Albums and lists add the page "…" menu; artists only Select.
-fn nav_row(
-    ui: &mut Ui,
-    cx: &Cx<'_>,
-    label: &'static str,
-    parent: Route,
-    intent: &mut Option<Intent>,
-) {
+fn nav_row(ui: &mut Ui, cx: &Cx<'_>, intent: &mut Option<Intent>) {
     let Cx {
         collection, state, ..
     } = *cx;
     let playlist = cx.list.is_some();
     if !state.selecting {
-        back_row(ui, label, parent, intent, &mut |ui, intent| {
+        let label = match state.back_route() {
+            Some(Route::Find) => "Find",
+            Some(Route::Files) => "Folders",
+            Some(Route::Lists) => "Lists",
+            Some(Route::Artist(_)) => "Artist",
+            Some(Route::Album(_)) => "Album",
+            Some(Route::Collection(_)) => "List",
+            _ => "Library",
+        };
+        back_row(ui, label, intent, &mut |ui, intent| {
             container(
                 ui,
                 "nav-space",
@@ -1250,7 +1256,7 @@ fn album_lead(ui: &mut Ui, cx: &Cx<'_>, intent: &mut Option<Intent>) {
                     &PAPER_FILL,
                 );
                 ui.within(&column, &mut |ui| {
-                    nav_row(ui, cx, "Library", Route::Albums, intent);
+                    nav_row(ui, cx, intent);
                     spacer(ui, "art-gap", 4.0);
                     ui.row(
                         Node::row()
@@ -1349,7 +1355,7 @@ fn collection_lead(ui: &mut Ui, cx: &Cx<'_>, intent: &mut Option<Intent>) {
                     &PAPER_FILL,
                 );
                 ui.within(&column, &mut |ui| {
-                    nav_row(ui, cx, "Lists", Route::Lists, intent);
+                    nav_row(ui, cx, intent);
                     // Swift's phone list page counts songs only; automatic lists keep "updates itself"
                     let summary = match collection.context.as_ref() {
                         lw_core::context::PlaybackContext::Playlist { .. } => {

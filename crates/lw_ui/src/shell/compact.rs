@@ -283,15 +283,22 @@ pub(super) fn view(
                     Size::Grow,
                     &PAPER_FILL,
                 );
-                let route_key = crate::hash((
-                    state.route,
-                    state.settings_visible,
-                    if state.route == Route::Find {
-                        state.query_revision
-                    } else {
-                        0
-                    },
-                ));
+                let route_key = if let Some(group) = navigation::parent(state.route)
+                    .and_then(|_| catalog.library.collection(state.route))
+                {
+                    crate::hash((true, group.key, state.settings_visible))
+                } else {
+                    crate::hash((
+                        false,
+                        state.route,
+                        state.settings_visible,
+                        if state.route == Route::Find {
+                            state.query_revision
+                        } else {
+                            0
+                        },
+                    ))
+                };
                 ui.within(&body, &mut |ui| {
                     let page = ui.node(
                         Key::Id(route_key as i64),
@@ -306,8 +313,8 @@ pub(super) fn view(
                                 Route::Albums => {
                                     albums::gallery(ui, catalog, state, player, width, intent)
                                 }
-                                Route::Artists => groups(ui, catalog, player, width, intent),
-                                Route::Lists => collections(ui, catalog, player, false, intent),
+                                Route::Artists => groups(ui, catalog, player, state, width, intent),
+                                Route::Lists => collections(ui, catalog, player, state, false, intent),
                                 _ => list::songs(ui, catalog, state, player, width, intent),
                             }
                         }
@@ -463,12 +470,13 @@ pub(super) fn collections(
     ui: &mut Ui,
     catalog: &Catalog,
     player: &PlayerView<'_>,
+    state: &ShellState,
     title: bool,
     intent: &mut Option<Intent>,
 ) {
     use lw_core::context::PlaybackContext;
     // a plain scrolling column (the kit's scroll view draws a frame Swift's page has none of)
-    ui.column(
+    let list = ui.column(
         Node::column()
             .w(Size::Grow)
             .h(Size::Grow)
@@ -585,6 +593,7 @@ pub(super) fn collections(
             });
         },
     );
+    state.page_scroll.mount(ui, list);
 }
 
 /// A Lists section's label: 13 points medium, secondary.
@@ -640,6 +649,7 @@ fn groups(
     ui: &mut Ui,
     catalog: &Catalog,
     player: &PlayerView<'_>,
+    state: &ShellState,
     width: f32,
     intent: &mut Option<Intent>,
 ) {
@@ -688,6 +698,7 @@ fn groups(
                 }
             },
         );
+        state.page_scroll.mount(ui, list);
         let (letters, starts) = &catalog.artist_index;
         list::rail(
             ui,
@@ -1165,6 +1176,51 @@ mod tests {
             action_code: 1,
             ..Default::default()
         }]);
+    }
+
+    #[test]
+    fn now_playing_byline_back_returns_to_songs() {
+        let catalog = catalog(30);
+        let player = PlayerView {
+            current_id: Some(1),
+            title: "Track 00001",
+            artist: "Example artist",
+            album: "Album 01",
+            playing: true,
+            initialized: true,
+            duration: 240.0,
+            ..Default::default()
+        };
+        let mut ui = crate::test_ui(Platform::Apple, Some(18), &[crate::FONT, crate::MONO]);
+        ui.set_a11y(true);
+        let mut state = songs_state();
+        let mut time = 0.0;
+        let mut run = |ui: &mut Ui, state: &ShellState| {
+            time += 1.0;
+            frame(ui, &catalog, state, &player, 0.0, 390.0, time)
+        };
+        let [artist, album] = catalog.byline_routes(1).unwrap();
+        for (label, route) in [(player.artist, artist), (player.album, album)] {
+            run(&mut ui, &state);
+            click(&mut ui, "Open Now Playing");
+            let open = run(&mut ui, &state).unwrap();
+            assert_eq!(open, Intent::TogglePlayer);
+            state.apply(open);
+            run(&mut ui, &state);
+            run(&mut ui, &state);
+            click(&mut ui, label);
+            let detail = run(&mut ui, &state).unwrap();
+            assert_eq!(detail, Intent::Navigate(route));
+            state.apply(detail);
+            run(&mut ui, &state);
+            run(&mut ui, &state);
+            click(&mut ui, "Back");
+            let back = run(&mut ui, &state).unwrap();
+            assert_eq!(back, Intent::Back);
+            state.apply(back);
+            assert_eq!((state.route, state.sort), (Route::Songs, Sort::Title));
+            assert!(!state.player_expanded);
+        }
     }
 
     #[test]
@@ -3127,7 +3183,7 @@ mod tests {
             "the artist page replaces the Library header"
         );
         for (name, want) in [
-            ("Back", Intent::Navigate(Route::Artists)),
+            ("Back", Intent::Back),
             ("Play", Intent::PlayRow(0)),
             ("Shuffle", Intent::ShuffleCollection),
             ("Album 00", Intent::Navigate(Route::Album(0))),
@@ -3167,12 +3223,12 @@ mod tests {
         );
         let lists = c.collections.len();
         let routes = [
-            (Route::Album(0), Route::Albums, "Example artist"),
-            (Route::Collection(lists - 2), Route::Lists, ""),
-            (Route::Collection(lists - 1), Route::Lists, ""),
+            (Route::Album(0), "Example artist"),
+            (Route::Collection(lists - 2), ""),
+            (Route::Collection(lists - 1), ""),
         ];
         let mut t = 1.0;
-        for (route, parent, link) in routes {
+        for (route, link) in routes {
             // A fresh Ui per page: a new state restarts the revision the retained library view keys on.
             let mut ui = crate::test_ui(Platform::Apple, Some(18), &[crate::FONT, crate::MONO]);
             ui.set_a11y(true);
@@ -3192,7 +3248,7 @@ mod tests {
             // an empty list's keys are disabled (they play nothing), so a press on them is ignored
             let empty = route == Route::Collection(lists - 1);
             for (name, want) in [
-                ("Back", Some(Intent::Navigate(parent))),
+                ("Back", Some(Intent::Back)),
                 ("Play", (!empty).then_some(Intent::PlayRow(0))),
                 ("Shuffle", (!empty).then_some(Intent::ShuffleCollection)),
             ] {

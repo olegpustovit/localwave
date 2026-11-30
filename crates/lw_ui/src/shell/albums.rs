@@ -91,7 +91,7 @@ pub(super) fn gallery(
         .w(Size::Grow)
         .margin(Edges::ZERO.b(8.0))
         .look(PANEL_FILL);
-    ui.section_list(
+    let list = ui.section_list(
         "groups",
         &SectionList::new(groups.len().div_ceil(columns))
             .row_h(card_height + row_gap)
@@ -182,6 +182,7 @@ pub(super) fn gallery(
             }
         },
     );
+    state.page_scroll.mount(ui, list.handle);
 }
 
 #[cfg(test)]

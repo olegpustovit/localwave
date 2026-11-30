@@ -108,6 +108,7 @@ pub enum Intent {
     Next,
     Previous,
     Navigate(catalog::Route),
+    Back,
     /// The songs list changed its selection (a click, Command or Shift click, a selection key); row `usize` named the change.
     Selected(usize),
     Select(Selection),

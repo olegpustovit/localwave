@@ -536,6 +536,7 @@ impl App {
             lw_ui::shell(ui, &view, position, catalog, shell_state, &mut intent)
         })
         .map_err(|code| format!("Frame failed ({code})"))?;
+        shell_state.capture_scroll(ui);
         frame.check_intent(&intent, &status.settings)?;
         let mut image_requests = lw_ui::artwork::Request::default();
         graphics.images().requests(Some(ui), &mut image_requests);

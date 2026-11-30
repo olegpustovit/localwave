@@ -82,11 +82,11 @@ const BACK_KEY: pxui::Button = pxui::Button::DEFAULT
     .icon_size(16.0)
     .label(BODY_DIM)
     .look(&DIM_LOOKS);
-fn back_row(ui: &mut Ui, parent: Route, intent: &mut Option<Intent>) {
+fn back_row(ui: &mut Ui, intent: &mut Option<Intent>) {
     let row = ui.node("back-row", Node::column().w(Size::Grow).h_px(BACK));
     ui.within(&row, &mut |ui| {
         if ui.button("back", "Back", &BACK_KEY).clicked {
-            *intent = Some(Intent::Navigate(parent));
+            *intent = Some(Intent::Back);
         }
     });
 }
@@ -157,11 +157,7 @@ pub(super) fn header(
                     &PAPER_FILL,
                 );
                 ui.within(&column, &mut |ui| {
-                    back_row(
-                        ui,
-                        if album { Route::Albums } else { Route::Artists },
-                        intent,
-                    );
+                    back_row(ui, intent);
                     let row = album && wide(width) || !album && !stacked(width);
                     let root = ui.node(
                         "detail-header",
@@ -550,11 +546,7 @@ mod tests {
             frame.wire.time += 0.1;
             assert_eq!(
                 run(&mut ui, &state, &frame, Some("Back")),
-                Some(Intent::Navigate(if link {
-                    Route::Albums
-                } else {
-                    Route::Artists
-                }))
+                Some(Intent::Back)
             );
             frame.wire.time += 0.1;
             if link {

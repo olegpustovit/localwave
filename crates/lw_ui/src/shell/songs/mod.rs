@@ -235,6 +235,11 @@ pub(super) fn table(
     (width, height): (f32, f32),
     intent: &mut Option<Intent>,
 ) {
+    if state.page_scroll.waiting_for_projection(ui, catalog, state) {
+        header_view(ui, catalog, state, width, intent);
+        ui.label("Loading songs…", TEXT_14.grow().h_px(40.0).color(SECONDARY));
+        return;
+    }
     let Some(collection) = state.collection(catalog) else {
         header_view(ui, catalog, state, width, intent);
         return;
@@ -469,6 +474,7 @@ pub(super) fn table(
                 *intent = Some(Intent::MoveListRow { from, to });
             }
             let list = r.handle;
+            state.page_scroll.mount(ui, list);
             // the window's default key target: keys no other widget holds reach the songs list
             ui.focus_default(&list);
             // Keep a song drag alive while its source row scrolls out of the virtual window.

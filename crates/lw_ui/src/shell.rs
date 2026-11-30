@@ -26,7 +26,9 @@ mod compact;
 mod detail;
 mod files;
 mod find;
+mod navigation;
 mod onboarding;
+mod scroll;
 mod settings;
 mod songs;
 
@@ -47,6 +49,8 @@ pub struct ShellState {
     side_lists: std::cell::RefCell<pxui::ListState>,
     side_route: std::cell::Cell<Option<(Option<Route>, usize)>>,
     pub route: Route,
+    page_scroll: scroll::PageScroll,
+    history: navigation::History,
     pub selected: Option<usize>,
     /// The multi-selection: one flag byte a displayed row (a folder page's rows on Files) and the anchor Shift extends from. The songs
     /// list's widget writes it while it builds (borrowed mutably only for that call); `apply`/`refresh` write it otherwise.
@@ -126,6 +130,8 @@ impl Default for ShellState {
             side_lists: std::cell::RefCell::new(pxui::ListState::new()),
             side_route: std::cell::Cell::new(None),
             route: Route::Songs,
+            page_scroll: scroll::PageScroll::default(),
+            history: navigation::History::default(),
             selected: None,
             song_rows: std::cell::RefCell::new(pxui::ListState::new()),
             song_live: std::cell::RefCell::new((Vec::new(), Vec::new())),
@@ -289,6 +295,10 @@ impl ShellState {
             self.revision = self.revision.wrapping_add(1);
         }
     }
+    /// Saves the page's settled scroll after layout, before the frame's intent is applied.
+    pub fn capture_scroll(&self, ui: &Ui) {
+        self.page_scroll.capture(ui);
+    }
     pub fn collection<'a>(&self, catalog: &'a Catalog) -> Option<&'a crate::catalog::Collection> {
         if self.route == Route::Find {
             catalog
@@ -317,6 +327,12 @@ impl ShellState {
             ascending: self.ascending,
         })
     }
+
+    fn back_route(&self) -> Option<Route> {
+        let parent = navigation::parent(self.route)?;
+        Some(self.history.last().map_or(parent, |origin| origin.route))
+    }
+
     pub fn refresh(&mut self, previous: &Catalog, next: &Catalog) {
         self.refresh_epoch = self.refresh_epoch.wrapping_add(1);
         let same_commands = match (&previous.commands, &next.commands) {
@@ -338,6 +354,12 @@ impl ShellState {
         self.song_menu = None;
         let old = self.route;
         (self.route, self.selected) = remap.resolve(old, self.selected, self.query);
+        if navigation::parent(old).is_some() && navigation::parent(self.route).is_none() {
+            self.history.clear();
+            self.page_scroll.restore(Default::default());
+        } else if !std::sync::Arc::ptr_eq(&previous.library, &next.library) {
+            self.history.remap(remap);
+        }
         // read what the map needs before borrowing the flags: `song_rows` and `remap_scratch` are then disjoint fields
         let (query, len) = (
             self.query,
@@ -365,6 +387,26 @@ impl ShellState {
     }
 
     pub fn apply(&mut self, intent: Intent) -> bool {
+        let mut origin = None;
+        let intent = match intent {
+            Intent::Back => {
+                let Some(route) = self.back_route() else {
+                    return true;
+                };
+                origin = self.history.pop();
+                Intent::Navigate(route)
+            }
+            Intent::Navigate(route) => {
+                if navigation::parent(route).is_none() {
+                    self.history.clear();
+                } else if self.route != route {
+                    let from = navigation::Origin::capture(self);
+                    self.history.push(from);
+                }
+                intent
+            }
+            _ => intent,
+        };
         // Selection changes rebuild only affected rows, so they skip the shared revision.
         match intent {
             // the widget already wrote the flags and the anchor
@@ -521,6 +563,9 @@ impl ShellState {
                 self.song_lists = false;
             }
             Intent::Navigate(route) => {
+                if origin.is_none() && self.route != route {
+                    self.page_scroll.restore(Default::default());
+                }
                 self.explored = true;
                 self.commands_visible = false;
                 self.shortcuts_visible = false;
@@ -537,6 +582,9 @@ impl ShellState {
                 self.selection_revision = self.selection_revision.wrapping_add(1);
                 self.sort = Sort::Original;
                 self.ascending = true;
+                if let Some(origin) = origin {
+                    origin.restore(self);
+                }
             }
             Intent::SortAlbums(sort) => self.album_sort = sort,
             Intent::TogglePanel => self.panel_visible = !self.panel_visible,
@@ -616,6 +664,7 @@ impl ShellState {
             }
             Intent::FindShowAll => self.find_all = true,
             Intent::Search(query) => {
+                self.page_scroll.restore(Default::default());
                 self.find_all = false;
                 self.query = query;
                 self.clear_selection();
@@ -837,17 +886,20 @@ fn back_pressed(ui: &Ui) -> bool {
             .any(|key| ui.key_down(key))
 }
 
-/// ⌘[ Back: detail to its index, folder to its parent (source root to the source list).
+/// ⌘[ goes back from a detail, or moves up one level in Files.
 fn back_shortcut(ui: &Ui, player: &PlayerView<'_>, state: &ShellState) -> Option<Intent> {
-    if !back_pressed(ui) {
+    if !back_pressed(ui)
+        || state.page_menu.is_some()
+        || state.folder_menu.is_some()
+        || state.add_music
+        || (state.player_expanded && ui.view_size().width < compact::BREAKPOINT)
+    {
         return None;
     }
-    match state.route {
-        Route::Album(_) => Some(Intent::Navigate(Route::Albums)),
-        Route::Artist(_) => Some(Intent::Navigate(Route::Artists)),
-        Route::Collection(_) => Some(Intent::Navigate(Route::Lists)),
-        Route::Files => Some(files::up(player.files?.directory.as_ref()?)),
-        _ => None,
+    if state.route == Route::Files {
+        Some(files::up(player.files?.directory.as_ref()?))
+    } else {
+        state.back_route().map(|_| Intent::Back)
     }
 }
 

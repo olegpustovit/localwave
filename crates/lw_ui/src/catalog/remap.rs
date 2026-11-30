@@ -254,13 +254,13 @@ mod tests {
             },
         );
         next.prepare_remap(&previous);
-        let mut state = ShellState::default();
         for (route, selected, expected_route, expected_selected) in [
             (Route::Songs, 9_999, Route::Songs, 0),
             (Route::Album(9_999), 0, Route::Album(10_000), 0),
             (Route::Artist(9_999), 0, Route::Artist(10_000), 0),
             (Route::Collection(6), 1, Route::Collection(6), 2),
         ] {
+            let mut state = ShellState::default();
             state.apply(Intent::Navigate(route));
             state.selected = Some(selected);
             VISITS.with(|visits| visits.set(0));
@@ -277,6 +277,24 @@ mod tests {
             );
             assert_eq!(mem_sys::local_alloc_count(), 0);
         }
+
+        let mut state = ShellState::default();
+        state.apply(Intent::Navigate(Route::Artist(9_999)));
+        state.apply(Intent::Navigate(Route::Album(9_999)));
+        state.apply(Intent::Navigate(Route::Collection(6)));
+        state.selected = Some(1);
+        VISITS.with(|visits| visits.set(0));
+        mem_sys::local_reset();
+        state.refresh(&previous, &next);
+        assert_eq!((state.route, state.selected), (Route::Collection(6), Some(2)));
+        // The active selection takes up to three probes; each saved detail takes up to two.
+        assert!(VISITS.with(|visits| visits.get()) <= 3 + 2 * 2);
+        for route in [Route::Album(10_000), Route::Artist(10_000), Route::Songs] {
+            state.apply(Intent::Back);
+            assert_eq!(state.route, route);
+        }
+        assert_eq!(mem_sys::local_alloc_count(), 0);
+
         assert!(
             !next
                 .remap

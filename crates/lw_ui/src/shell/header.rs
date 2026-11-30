@@ -368,7 +368,7 @@ pub(super) fn content(
         |ui| match state.route {
             Route::Albums => albums::gallery(ui, catalog, state, player, size.0, intent),
             Route::Artists => artists::table(ui, catalog, state, player, size.0, intent),
-            Route::Lists => compact::collections(ui, catalog, player, true, intent),
+            Route::Lists => compact::collections(ui, catalog, player, state, true, intent),
             _ => songs::table(ui, catalog, state, player, size, intent),
         },
     );

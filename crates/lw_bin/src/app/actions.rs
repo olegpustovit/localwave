@@ -206,6 +206,7 @@ impl App {
         if matches!(
             intent,
             lw_ui::Intent::Navigate(_)
+                | lw_ui::Intent::Back
                 | lw_ui::Intent::TogglePanel
                 | lw_ui::Intent::TogglePlayer
                 | lw_ui::Intent::CloseQueue
@@ -234,6 +235,7 @@ impl App {
             if matches!(
                 intent,
                 lw_ui::Intent::Navigate(_)
+                    | lw_ui::Intent::Back
                     | lw_ui::Intent::Search(_)
                     | lw_ui::Intent::SearchResults(_)
                     | lw_ui::Intent::ShowCommands
@@ -627,6 +629,7 @@ impl App {
                 }
                 lw_ui::Intent::SeekFraction(fraction) => Command::Seek(fraction * seek_duration),
                 lw_ui::Intent::Navigate(_)
+                | lw_ui::Intent::Back
                 | lw_ui::Intent::SongMenu(_, _, _, _)
                 | lw_ui::Intent::CloseSongMenu
                 | lw_ui::Intent::SongMenuLists
