@@ -1059,7 +1059,6 @@ pub fn shell(
         onboarding::view(
             ui,
             state.top_inset.max(ui.environment().safe_area[0]),
-            player.demo,
             intent,
         )
     } else if compact {

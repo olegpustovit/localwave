@@ -12,7 +12,7 @@ The project is Rust only; build it as described under [Rust app](#rust-app) and 
 
 Importing an iCloud source can require a network connection to download its files. Local playback depends on the selected files being available and accessible; this is not a promise that every cloud-backed file works offline.
 
-An empty library offers **Try the demo library**: 92 real synthesized recordings across 11 albums, imported as one local source. Existing libraries offer **Explore the library** and are not changed by that action. The bundled audio/catalog adds 101.5 MiB to the app; choosing the demo creates its local source files. Regenerate or verify them with [generate_demo_library.py](scripts/generate_demo_library.py).
+Start by choosing a music folder or picking audio files. **Explore the library** opens the app without adding files.
 
 ## What is in the source
 

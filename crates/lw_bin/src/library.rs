@@ -152,10 +152,6 @@ impl LibraryWorker {
         })
     }
 
-    pub fn paths(&self) -> &AppPaths {
-        &self.paths
-    }
-
     pub fn resolve_source(&mut self, source_id: i64, now: f64) -> io::Result<Source> {
         if !now.is_finite() {
             return Err(io::Error::other("Source access date must be finite"));

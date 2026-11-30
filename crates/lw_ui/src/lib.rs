@@ -255,8 +255,6 @@ pub enum Intent {
     ChooseAudio,
     /// Show the system audio route picker from the key at this window point.
     AudioRoute((f32, f32)),
-    /// Install and index the bundled demo library, then explore it (Swift's `LWDemoLibrary.installIfEmpty`).
-    TryDemo,
     SourceMenu(files::Target, (f32, f32)),
     CloseSourceMenu,
     ReconnectSource(files::Target),
@@ -350,8 +348,6 @@ pub struct PlayerView<'a> {
     pub volume: f32,
     pub shuffled: bool,
     pub repeat: lw_core::queue::RepeatMode,
-    /// The app carries the bundled demo library (onboarding offers "Try the demo library").
-    pub demo: bool,
     /// The platform has the audio route key (iOS's AirPlay picker; Swift's macOS build shows none).
     pub route: bool,
 }

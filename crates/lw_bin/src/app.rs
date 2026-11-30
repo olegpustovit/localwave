@@ -116,8 +116,6 @@ pub(crate) struct App {
     reference_directory: bool,
     /// Goldens' system appearance: 2 (dark) with LOCALWAVE_REFERENCE_DARK, else 1 (Swift's light canvas).
     reference_appearance: u32,
-    /// The bundle carries the demo library (checked once at startup; reference captures show it as Swift's fixture does).
-    demo: bool,
     /// Reference position still to seek to once the prepared item reports its duration.
     reference_seek: Option<f64>,
     pub(super) shell_state: lw_ui::ShellState,
@@ -379,13 +377,6 @@ pub(super) fn open(
         } else {
             1
         },
-        demo: reference.is_some()
-            || (workload.is_none()
-                && !smoke
-                && lw_apple_sys::preferences::AppPaths::resources()
-                    .ok()
-                    .and_then(|resources| lw_bin::demo::bundled(&resources))
-                    .is_some()),
         shell_state,
         command_error,
         error_revision,
@@ -444,7 +435,6 @@ impl App {
             energy,
             soak,
             events,
-            demo,
             ..
         } = self;
         let smoke = *smoke;
@@ -495,7 +485,6 @@ impl App {
             volume: status.volume,
             shuffled: status.shuffled,
             repeat: status.repeat,
-            demo: *demo,
             route: lw_apple_sys::window::ROUTE_PICKER,
             duration: status.duration,
         };

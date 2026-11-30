@@ -1,4 +1,4 @@
-//! A small JSON reader for bundled, trusted documents (the demo catalog, the reference fixture): objects keep their key order,
+//! A small JSON reader for the trusted reference fixture: objects keep their key order,
 //! numbers are f64, and a malformed document is an error, never a panic.
 #[derive(Debug, PartialEq)]
 pub enum Json {

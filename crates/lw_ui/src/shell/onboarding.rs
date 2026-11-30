@@ -22,7 +22,7 @@ pub(super) const FIND_HINT: &str = "Search spans every source, including folders
 /// Shorter windows (a phone in landscape) scroll the page.
 const SHORT: f32 = 640.0;
 
-pub(super) fn view(ui: &mut Ui, top_inset: f32, demo: bool, intent: &mut Option<Intent>) -> Handle {
+pub(super) fn view(ui: &mut Ui, top_inset: f32, intent: &mut Option<Intent>) -> Handle {
     let pxui::ViewSize { width, height } = ui.view_size();
     let [_, safe_right, safe_bottom, safe_left] = ui.environment().safe_area;
     let column = (width - 32.0 - safe_left - safe_right).max(1.0);
@@ -52,13 +52,12 @@ pub(super) fn view(ui: &mut Ui, top_inset: f32, demo: bool, intent: &mut Option<
         safe_right.to_bits(),
         safe_bottom.to_bits(),
         drive,
-        demo,
     );
     let scrolls = height < SHORT;
     let mut body = |ui: &mut Ui, node: Node| {
         let mut content = |ui: &mut Ui| {
             ui.column(node.padding(padding), |ui| {
-                if page(ui, width < compact::BREAKPOINT, scrolls, drive, demo, intent) {
+                if page(ui, width < compact::BREAKPOINT, scrolls, drive, intent) {
                     ui.set_state(&root, i64::from(!drive));
                 }
             });
@@ -124,7 +123,6 @@ fn page(
     compact: bool,
     scrolls: bool,
     drive: bool,
-    demo: bool,
     intent: &mut Option<Intent>,
 ) -> bool {
     let mut toggled = false;
@@ -231,18 +229,11 @@ fn page(
                 *intent = Some(Intent::ChooseAudio);
             }
             ui.node("links-flex", Node::DEFAULT.w(Size::Grow));
-            // Swift offers its bundled demo while the library is empty (onboarding shows only then)
-            let label = if demo {
-                "Try the demo library"
-            } else {
-                "Explore the library"
-            };
-            if ui.button("explore", label, &UNDERLINED).clicked {
-                *intent = Some(if demo {
-                    Intent::TryDemo
-                } else {
-                    Intent::Navigate(Route::Albums)
-                });
+            if ui
+                .button("explore", "Explore the library", &UNDERLINED)
+                .clicked
+            {
+                *intent = Some(Intent::Navigate(Route::Albums));
             }
         });
         spacer(ui, "drive-gap", 4.0);

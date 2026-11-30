@@ -21,8 +21,6 @@ iconset=$(mktemp -d)/AppIcon.iconset
 cp -R localwave/Assets.xcassets/MacAppIcon.appiconset "$iconset"
 rm "$iconset/Contents.json"
 iconutil -c icns "$iconset" -o "$app/Contents/Resources/AppIcon.icns"
-# Swift's bundled demo library (onboarding's "Try the demo library")
-cp -R localwave/DemoLibrary "$app/Contents/Resources/DemoLibrary"
 if [ -n "${PROVISIONING_PROFILE:-}" ]; then
     cp "$PROVISIONING_PROFILE" "$app/Contents/embedded.provisionprofile"
 fi
