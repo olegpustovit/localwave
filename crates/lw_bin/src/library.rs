@@ -49,6 +49,7 @@ pub fn headless_table_styles() -> lw_ui::catalog::TableStyles {
 /// Construct on the worker: SQLite, defaults and security-scoped grants stay on that thread.
 pub struct LibraryWorker {
     pub repository: LibraryRepository,
+    database: PathBuf,
     preferences: Preferences,
     paths: AppPaths,
     excluded: Vec<PathBuf>,
@@ -141,6 +142,7 @@ impl LibraryWorker {
         excluded.push(database.clone());
         Ok(Self {
             repository: LibraryRepository::open(text(&database)?).map_err(db)?,
+            database,
             preferences,
             paths,
             excluded,
