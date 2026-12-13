@@ -1,7 +1,9 @@
-Fixes for music servers (OpenSubsonic/Navidrome) and Find on iPhone.
+Music servers (OpenSubsonic/Navidrome): much faster and complete.
 
-Server songs: the time now counts up and scrubbing works while a server song plays. Album covers load from the server (tap Rescan now on the server source once to fetch covers for albums you already synced). Track, year, format and size show like local songs.
+Open Folders, select your server and tap Rescan now once. All songs now sync (the library was stuck at ~100 songs if you synced while the server was still scanning; a "Server is still scanning…" status now shows instead). Songs and albums appear within a second or two; album covers fill in right after.
 
-Find: typing no longer makes the screen jump on each letter. The song "…" menu now opens over the full screen instead of squeezing the page.
+Server songs now start playing almost immediately (streamed), the time and scrubbing work, and the full file is saved in the background for next time.
+
+Songs without tags no longer show "[Unknown Album]" / "[Unknown Artist]"; they use the same names as local files.
 
 Known limit: the server password field shows the text while typing.
