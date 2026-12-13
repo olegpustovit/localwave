@@ -24,6 +24,7 @@
 //! Empty-folder success navigates Files without clearing playback.
 //!
 //! Folder enumeration/import has its own connection and worker, leaving playback preparation free.
+//! Server covers use a separate worker and publish coalesced catalog updates as they arrive.
 //!
 //! Source observation: the worker thread owns one `FolderObserver` per known source (created when a
 //! snapshot lists it, dropped before release when the source disappears, the account clears or the
@@ -149,20 +150,44 @@ struct Inbox {
     dirty: Debounce,
     latest: Option<Arc<Snapshot>>,
     retired: Option<Arc<Snapshot>>,
+    cover_sources: HashSet<i64>,
+    covers_changed: bool,
+    cover_files_restored: bool,
     closed: bool,
 }
 struct Shared {
     inbox: Mutex<Inbox>,
     changed: Condvar,
     cancelled: AtomicBool,
+    covers_ready: Condvar,
+    covers_closed: Arc<AtomicBool>,
     /// None disables observation (tests with exact revision counts and heavy coordinated I/O).
     quiet: Option<Duration>,
     wake: extern "C" fn(),
+}
+impl Shared {
+    fn request_covers(&self, source: i64) {
+        self.inbox.lock().unwrap().cover_sources.insert(source);
+        self.covers_ready.notify_one();
+    }
+
+    fn next_cover_source(&self) -> Option<i64> {
+        let mut inbox = self.inbox.lock().unwrap();
+        while !inbox.closed {
+            if let Some(source) = inbox.cover_sources.iter().copied().min() {
+                inbox.cover_sources.remove(&source);
+                return Some(source);
+            }
+            inbox = self.covers_ready.wait(inbox).unwrap();
+        }
+        None
+    }
 }
 pub struct FilesWorker {
     shared: Arc<Shared>,
     snapshot: Arc<Snapshot>,
     worker: Option<JoinHandle<()>>,
+    artwork_namespace: usize,
 }
 impl FilesWorker {
     pub fn open(
@@ -184,10 +209,15 @@ impl FilesWorker {
                 dirty: Debounce::default(),
                 latest: None,
                 retired: None,
+                cover_sources: HashSet::new(),
+                covers_changed: false,
+                cover_files_restored: false,
                 closed: false,
             }),
             changed: Condvar::new(),
             cancelled: AtomicBool::new(false),
+            covers_ready: Condvar::new(),
+            covers_closed: Arc::new(AtomicBool::new(false)),
             quiet,
             wake,
         });
@@ -199,10 +229,14 @@ impl FilesWorker {
             shared,
             snapshot: Arc::new(Snapshot::default()),
             worker: Some(worker),
+            artwork_namespace: 1,
         })
     }
     pub fn snapshot(&self) -> &Snapshot {
         &self.snapshot
+    }
+    pub fn artwork_namespace(&self) -> usize {
+        self.artwork_namespace
     }
     pub fn request(&self, request: UiRequest) -> io::Result<()> {
         match request {
@@ -327,6 +361,9 @@ impl FilesWorker {
         let Some(next) = inbox.latest.take() else {
             return false;
         };
+        if std::mem::take(&mut inbox.cover_files_restored) {
+            self.artwork_namespace = self.artwork_namespace.wrapping_add(1);
+        }
         inbox.retired = Some(std::mem::replace(&mut self.snapshot, next));
         self.shared.changed.notify_one();
         true
@@ -338,7 +375,9 @@ impl Drop for FilesWorker {
             let mut inbox = self.shared.inbox.lock().unwrap();
             inbox.closed = true;
             self.shared.cancelled.store(true, Ordering::SeqCst);
+            self.shared.covers_closed.store(true, Ordering::SeqCst);
             self.shared.changed.notify_one();
+            self.shared.covers_ready.notify_one();
         }
         if let Some(worker) = self.worker.take() {
             let _ = worker.join();
@@ -378,7 +417,7 @@ fn run(factory: impl FnOnce() -> io::Result<LibraryWorker>, shared: Arc<Shared>)
             return;
         }
     }
-    let mut library = match factory() {
+    let library = match factory() {
         Ok(library) => library,
         Err(error) => {
             snapshot.message = error.to_string();
@@ -392,15 +431,39 @@ fn run(factory: impl FnOnce() -> io::Result<LibraryWorker>, shared: Arc<Shared>)
             return;
         }
     };
+    let owner = shared.clone();
+    let notifications = shared.clone();
+    let covers = library.spawn_server_covers(
+        shared.covers_closed.clone(),
+        move || owner.next_cover_source(),
+        move |restored| {
+            let mut inbox = notifications.inbox.lock().unwrap();
+            inbox.covers_changed = true;
+            inbox.cover_files_restored |= restored;
+            drop(inbox);
+            notifications.changed.notify_one();
+        },
+    );
+    run_jobs(library, shared, snapshot);
+    if let Ok(worker) = covers {
+        let _ = worker.join();
+    }
+}
+
+fn run_jobs(mut library: LibraryWorker, shared: Arc<Shared>, mut snapshot: Snapshot) {
     let mut observers: HashMap<i64, (String, FolderObserver)> = HashMap::new();
     loop {
-        let (job, browse, retired) = {
+        let (job, browse, retired, covers_changed) = {
             let mut inbox = shared.inbox.lock().unwrap();
             loop {
                 if inbox.closed {
                     return;
                 }
-                if inbox.browse.is_some() || inbox.job.is_some() || inbox.retired.is_some() {
+                if inbox.browse.is_some()
+                    || inbox.job.is_some()
+                    || inbox.retired.is_some()
+                    || inbox.covers_changed
+                {
                     break;
                 }
                 match inbox.dirty.next(Instant::now()) {
@@ -428,7 +491,12 @@ fn run(factory: impl FnOnce() -> io::Result<LibraryWorker>, shared: Arc<Shared>)
                     paths,
                 ));
             }
-            (job, inbox.browse.take(), inbox.retired.take())
+            (
+                job,
+                inbox.browse.take(),
+                inbox.retired.take(),
+                std::mem::take(&mut inbox.covers_changed),
+            )
         };
         drop(retired);
         if let Some(Job::Observe(location, paths)) = job {
@@ -494,6 +562,10 @@ fn run(factory: impl FnOnce() -> io::Result<LibraryWorker>, shared: Arc<Shared>)
                 answer(&mut library, &mut snapshot, request);
                 publish(&shared, &mut snapshot);
             }
+        }
+        if covers_changed {
+            snapshot.catalog_revision = snapshot.catalog_revision.wrapping_add(1);
+            publish(&shared, &mut snapshot);
         }
     }
 }
@@ -1050,6 +1122,8 @@ fn backup_source(
     let mut message = format!("{} copied, {} skipped.", result.copied, result.skipped);
     if result.scan_timed_out {
         message.push_str(" The server is still scanning. Rescan later to update the library.");
+    } else {
+        shared.request_covers(target.source);
     }
     Ok(message)
 }
@@ -1074,7 +1148,11 @@ fn execute(
                 } => {
                     snapshot.progress = "Connecting to server…".into();
                     publish(shared, snapshot);
-                    library.add_server(user, &url, &username, password, &shared.cancelled)?;
+                    let source =
+                        library.add_server(user, &url, &username, password, &shared.cancelled)?;
+                    if let Some(id) = source.id {
+                        shared.request_covers(id);
+                    }
                     snapshot.directory = None;
                     Ok("Server added.".into())
                 }
@@ -1212,6 +1290,7 @@ fn execute(
                 last = Instant::now();
             }
         })?;
+        shared.request_covers(location.source);
         return Ok(if summary.unchanged {
             "Server library is up to date.".into()
         } else {

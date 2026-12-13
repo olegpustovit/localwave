@@ -2,12 +2,13 @@
 use super::{Remote, Server, SyncSummary, backup_candidates, backup_path, object, response, sync};
 use crate::json::Json;
 use crate::library::{LibraryWorker, check, db, text};
-use lw_apple_sys::{artwork, audio, copy, http, keychain};
-use lw_core::{Song, Source};
+use lw_apple_sys::{artwork, audio, copy, http, keychain, preferences::Preferences};
+use lw_core::{LibraryRepository, Song, Source};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, atomic::AtomicBool};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const SERVICE: &str = "app.localwave.subsonic";
@@ -88,6 +89,65 @@ fn now() -> f64 {
         .as_secs_f64()
 }
 
+fn fill_server_covers(
+    repository: &LibraryRepository,
+    documents: &Path,
+    source: i64,
+    server: &Server,
+    remote: &mut dyn Remote,
+    mut permitted: impl FnMut() -> io::Result<()>,
+    mut changed: impl FnMut(bool),
+) -> io::Result<()> {
+    let mut dirty = false;
+    let mut restored = false;
+    let mut last_publish = None;
+    let result = (|| {
+        for album in repository.remote_album_covers(source).map_err(db)? {
+            permitted()?;
+            let stored = album.stored_path.as_deref().filter(|path| {
+                lw_core::file_access::source_file(documents, path).is_ok_and(|file| file.is_file())
+            });
+            let path = match stored {
+                Some(_) if album.complete => continue,
+                Some(path) => path.to_owned(),
+                None => {
+                    let url = server.url(
+                        "getCoverArt",
+                        &[("id", &album.remote_id), ("size", "600")],
+                        &Server::salt()?,
+                    );
+                    let result = remote.get(&url);
+                    permitted()?;
+                    let Some(path) = result
+                        .and_then(|bytes| artwork::store(documents, &bytes))
+                        .ok()
+                        .flatten()
+                    else {
+                        continue;
+                    };
+                    restored |= album.stored_path.as_deref() == Some(path.as_str());
+                    path
+                }
+            };
+            dirty |= repository
+                .save_remote_album_cover(source, &album, &path)
+                .map_err(db)?;
+            if (dirty || restored)
+                && last_publish.is_none_or(|last: Instant| last.elapsed() >= Duration::from_secs(1))
+            {
+                changed(std::mem::take(&mut restored));
+                dirty = false;
+                last_publish = Some(Instant::now());
+            }
+        }
+        Ok(())
+    })();
+    if dirty || restored {
+        changed(restored);
+    }
+    result
+}
+
 #[derive(Debug, Default)]
 pub struct BackupSummary {
     pub copied: usize,
@@ -96,6 +156,58 @@ pub struct BackupSummary {
 }
 
 impl LibraryWorker {
+    pub(crate) fn spawn_server_covers(
+        &self,
+        cancelled: Arc<AtomicBool>,
+        mut next_source: impl FnMut() -> Option<i64> + Send + 'static,
+        mut changed: impl FnMut(bool) + Send + 'static,
+    ) -> io::Result<JoinHandle<()>> {
+        let database = self.database.clone();
+        let documents = self.paths.documents.clone();
+        std::thread::Builder::new()
+            .name("localwave-server-covers".into())
+            .spawn(move || {
+                // Open the independent connection only when a server sync requests artwork.
+                let Some(first) = next_source() else { return };
+                let opened = (|| {
+                    Ok((
+                        LibraryRepository::open(text(&database)?).map_err(db)?,
+                        Preferences::current()?,
+                    ))
+                })();
+                let Ok::<_, io::Error>((repository, preferences)) = opened else {
+                    return;
+                };
+                let permitted = || {
+                    check(&cancelled)?;
+                    if preferences.no_network() {
+                        return Err(io::ErrorKind::NotConnected.into());
+                    }
+                    Ok(())
+                };
+                let mut remote = HttpRemote {
+                    cancelled: &cancelled,
+                    deadline: None,
+                };
+                for id in std::iter::once(first).chain(std::iter::from_fn(next_source)) {
+                    if permitted().is_ok()
+                        && let Ok(Some(source)) = repository.source(id)
+                        && let Ok(server) = load_server(&source)
+                    {
+                        let _ = fill_server_covers(
+                            &repository,
+                            &documents,
+                            id,
+                            &server,
+                            &mut remote,
+                            permitted,
+                            &mut changed,
+                        );
+                    }
+                }
+            })
+    }
+
     pub fn add_server(
         &mut self,
         expected_user: i64,
@@ -187,7 +299,7 @@ impl LibraryWorker {
         cancelled: &AtomicBool,
         progress: &mut dyn FnMut(usize),
     ) -> io::Result<SyncSummary> {
-        let summary = sync(
+        sync(
             &mut self.repository,
             source,
             server,
@@ -195,38 +307,7 @@ impl LibraryWorker {
             cancelled,
             now(),
             progress,
-        )?;
-        // Also fill in artwork for catalogs saved before cover downloads were supported.
-        let id = server_id(source)?;
-        for album in self
-            .repository
-            .missing_remote_album_covers(id)
-            .map_err(db)?
-        {
-            check(cancelled)?;
-            let path = match &album.stored_path {
-                Some(path) => Some(path.clone()),
-                None => {
-                    let url = server.url(
-                        "getCoverArt",
-                        &[("id", &album.remote_id), ("size", "600")],
-                        &Server::salt()?,
-                    );
-                    let result = remote.get(&url);
-                    check(cancelled)?;
-                    result
-                        .and_then(|bytes| artwork::store(&self.paths.documents, &bytes))
-                        .ok()
-                        .flatten()
-                }
-            };
-            if let Some(path) = path {
-                self.repository
-                    .save_remote_album_cover(id, &album, &path)
-                    .map_err(db)?;
-            }
-        }
-        Ok(summary)
+        )
     }
 
     pub fn backup_server(
@@ -517,36 +598,20 @@ mod tests {
             .source(source.id.unwrap())
             .unwrap()
             .unwrap();
-        let mut stub = Stub([OK, STATUS].into());
         let mut covers = 0;
-        struct CoverStub<'a>(&'a mut Stub<'static>, &'a mut usize);
+        struct CoverStub<'a>(&'a mut usize);
         impl Remote for CoverStub<'_> {
             fn get(&mut self, url: &str) -> io::Result<Vec<u8>> {
-                if url.contains("/rest/getCoverArt?") {
-                    assert!(url.contains("&size=600"));
-                    assert!(url.contains("&id=mf-second"));
-                    *self.1 += 1;
-                    return Ok(include_bytes!(
-                        "../../../../../Tests/LocalWaveDataTests/Fixtures/artwork-rgba.png"
-                    )
-                    .to_vec());
-                }
-                self.0.get(url)
+                assert!(url.contains("/rest/getCoverArt?"));
+                assert!(url.contains("&size=600"));
+                assert!(url.contains("&id=mf-second"));
+                *self.0 += 1;
+                Ok(include_bytes!(
+                    "../../../../../Tests/LocalWaveDataTests/Fixtures/artwork-rgba.png"
+                )
+                .to_vec())
             }
         }
-        assert!(
-            worker
-                .sync_server_with(
-                    &source,
-                    &server,
-                    &mut CoverStub(&mut stub, &mut covers),
-                    &cancelled,
-                    &mut |_| {}
-                )
-                .unwrap()
-                .unchanged
-        );
-        assert_eq!(covers, 1);
         assert!(
             worker
                 .sync_server_with(
@@ -559,6 +624,27 @@ mod tests {
                 .unwrap()
                 .unchanged
         );
+        let before = worker.catalog().unwrap();
+        assert_eq!(before.albums[0].title, "Score");
+        assert!(before.row(0).cover_art_path.is_none());
+        let background = LibraryRepository::open(text(&worker.database).unwrap()).unwrap();
+        let mut deliveries = 0;
+        for _ in 0..2 {
+            fill_server_covers(
+                &background,
+                &worker.paths.documents,
+                source.id.unwrap(),
+                &server,
+                &mut CoverStub(&mut covers),
+                || Ok(()),
+                |restored| {
+                    assert!(!restored);
+                    deliveries += 1;
+                },
+            )
+            .unwrap();
+        }
+        assert_eq!((covers, deliveries), (1, 1));
         let songs = worker
             .repository
             .songs_in_source(source.id.unwrap())
@@ -572,7 +658,7 @@ mod tests {
         );
         assert_eq!(first.source_availability, Some(FileAvailability::InCloud));
         assert!(first.bookmark.is_none());
-        let catalog = worker.catalog().unwrap();
+        let catalog = worker.catalog_view(Some(&before), None).unwrap();
         let id = first.id.unwrap();
         let row = catalog.row(catalog.row_index(id).unwrap());
         assert_eq!(
@@ -596,6 +682,7 @@ mod tests {
             )
         );
         let cover = row.cover_art_path.unwrap();
+        assert!(cover.starts_with("CoverArt/"));
         assert_eq!(second.cover_art_path.as_deref(), Some(cover));
         let thumb = worker.artwork_thumbnail(cover, 32).unwrap();
         assert_eq!((thumb.width, thumb.height), (8, 4));
@@ -642,6 +729,23 @@ mod tests {
         assert_eq!(updated.duration, Some(120.0));
         assert_eq!(updated.cover_art_path.as_deref(), Some(cover));
         assert_eq!(updated.file_state, FileState::Copied);
+
+        fs::remove_file(worker.paths.documents.join(cover)).unwrap();
+        fill_server_covers(
+            &background,
+            &worker.paths.documents,
+            source.id.unwrap(),
+            &server,
+            &mut CoverStub(&mut covers),
+            || Ok(()),
+            |restored| {
+                assert!(restored);
+                deliveries += 1;
+            },
+        )
+        .unwrap();
+        assert_eq!((covers, deliveries), (2, 2));
+        assert!(worker.artwork_thumbnail(cover, 32).is_ok());
     }
 
     #[test]
@@ -697,6 +801,98 @@ mod tests {
         assert_eq!(first.total_paths, Some(2));
         assert_eq!(add(worker).id, first.id);
         assert_eq!(worker.repository.sources(user).unwrap().len(), 1);
+    }
+
+    #[test]
+    #[ignore = "10,000-song sync timing workload, run explicitly"]
+    fn measure_server_sync_and_album_artwork() {
+        use std::fmt::Write as _;
+
+        struct LargeCatalog {
+            next: usize,
+            covers: usize,
+        }
+        impl Remote for LargeCatalog {
+            fn get(&mut self, url: &str) -> io::Result<Vec<u8>> {
+                let body = if url.contains("/rest/ping?") {
+                    OK.into()
+                } else if url.contains("/rest/getScanStatus?") {
+                    r#"{"subsonic-response":{"status":"ok","scanStatus":{"scanning":false,"count":10000,"lastScan":2}}}"#.into()
+                } else if url.contains("/rest/search3?") {
+                    assert!(url.contains(&format!("&songOffset={}", self.next)));
+                    let mut page = String::from(
+                        r#"{"subsonic-response":{"status":"ok","searchResult3":{"song":["#,
+                    );
+                    let end = (self.next + 500).min(10_000);
+                    for index in self.next..end {
+                        if index != self.next {
+                            page.push(',');
+                        }
+                        let album = index / 10;
+                        write!(page, r#"{{"id":"song{index}","title":"Track {index}","artist":"Artist {album}","album":"Album {album}","suffix":"flac","coverArt":"cover{album}"}}"#).unwrap();
+                    }
+                    self.next = end;
+                    page.push_str("]}}}");
+                    page
+                } else {
+                    assert!(url.contains("/rest/getCoverArt?") && url.contains("&size=600"));
+                    self.covers += 1;
+                    return Ok(include_bytes!(
+                        "../../../../../Tests/LocalWaveDataTests/Fixtures/artwork-rgba.png"
+                    )
+                    .to_vec());
+                };
+                Ok(body.into_bytes())
+            }
+        }
+
+        let mut fixture = fixture("measure-covers");
+        let worker = &mut fixture.1;
+        let user = worker.current_sources().unwrap().user.id;
+        let server = Server::new("https://example.test/", "music", "password".into()).unwrap();
+        let (source, _) = worker
+            .repository
+            .register_remote_source(user, &server.source_dir(), 1.0)
+            .unwrap();
+        let mut remote = LargeCatalog { next: 0, covers: 0 };
+        let start = Instant::now();
+        let summary = worker
+            .sync_server_with(
+                &source,
+                &server,
+                &mut remote,
+                &AtomicBool::new(false),
+                &mut |_| {},
+            )
+            .unwrap();
+        let sync_time = start.elapsed();
+        assert_eq!((summary.songs, remote.covers), (10_000, 0));
+        let start = Instant::now();
+        fill_server_covers(
+            &worker.repository,
+            &worker.paths.documents,
+            source.id.unwrap(),
+            &server,
+            &mut remote,
+            || Ok(()),
+            |_| {},
+        )
+        .unwrap();
+        let cover_time = start.elapsed();
+        assert_eq!(remote.covers, 1_000);
+        assert_eq!(
+            worker
+                .repository
+                .songs_in_source(source.id.unwrap())
+                .unwrap()
+                .iter()
+                .filter(|song| song.cover_art_path.is_some())
+                .count(),
+            10_000
+        );
+        eprintln!(
+            "10,000 songs / 1,000 albums: catalog sync {sync_time:?}, background artwork {cover_time:?}"
+        );
     }
 
     #[test]

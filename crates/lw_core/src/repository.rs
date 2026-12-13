@@ -8,6 +8,7 @@ use crate::{FileAvailability, FileState, Song};
 use Value::{Blob, Integer, Null, Real, Text};
 use lw_sqlite::{Connection, Error, Result, Row, Value};
 use std::collections::HashMap;
+use std::sync::Mutex;
 
 pub(crate) const SONG_COLUMNS: &str = "s.id,s.songKey,s.artist,s.title,s.album,s.albumArtist,s.releaseYear,s.discNumber,s.trackNumber,s.coverArtPath,s.bookmark,s.pathHash,s.createdAt,s.updatedAt,s.localFilePath,s.fileState,s.isFavorite,s.sourceId,s.relativePath,s.duration,s.fileSize,s.fileExtension,s.sampleRate,s.bitDepth,s.sourceAvailability";
 const ALBUM_QUERY: &str = "SELECT album,artist,coverArtPath,MIN(LENGTH(artist)) FROM songs WHERE album<>'' GROUP BY album ORDER BY album";
@@ -94,9 +95,19 @@ impl LibraryRepository {
     }
 
     pub fn open(path: &str) -> Result<Self> {
+        // SQLite can reject a concurrent first switch to WAL without invoking its busy handler.
+        static OPEN: Mutex<()> = Mutex::new(());
+        let _opening = OPEN.lock().unwrap();
         let db = Connection::open(path)?;
-        // the library and files workers read and write concurrently; WAL commits without a full fsync per song
-        db.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL")?;
+        let mut wal = false;
+        db.query("PRAGMA journal_mode", &[], &mut |row| {
+            wal = row.text(0)? == Some("wal");
+            Ok(())
+        })?;
+        if !wal {
+            db.execute_batch("PRAGMA journal_mode=WAL")?;
+        }
+        db.execute_batch("PRAGMA synchronous=NORMAL")?;
         Self::new(db)
     }
     pub fn new(mut db: Connection) -> Result<Self> {
@@ -867,13 +878,29 @@ mod tests {
             }
         }
         let _cleanup = Cleanup(path.clone());
-        let repo = LibraryRepository::open(path.to_str().unwrap()).unwrap();
+        let path = path.to_str().unwrap();
+        let start = std::sync::Barrier::new(3);
+        let repo = std::thread::scope(|scope| {
+            for _ in 0..2 {
+                scope.spawn(|| {
+                    start.wait();
+                    assert_eq!(
+                        LibraryRepository::open(path)
+                            .unwrap()
+                            .song_count("")
+                            .unwrap(),
+                        0
+                    );
+                });
+            }
+            start.wait();
+            LibraryRepository::open(path).unwrap()
+        });
         // WAL permits a concurrent commit while the reader retains its earlier snapshot.
-        repo.db.execute_batch("PRAGMA journal_mode=WAL").unwrap();
-        let mut writer = LibraryRepository::open(path.to_str().unwrap()).unwrap();
         repo.read_snapshot(|snapshot| {
             assert_eq!(snapshot.song_count("")?, 0);
             let version = snapshot.data_version()?;
+            let mut writer = LibraryRepository::open(path)?;
             writer.upsert_song(
                 &Song {
                     song_key: 1,

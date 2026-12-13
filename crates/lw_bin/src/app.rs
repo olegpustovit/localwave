@@ -832,8 +832,8 @@ impl App {
             self.graphics_slot
                 .as_mut()
                 .ok_or("App graphics have already closed")?,
-            // Cover ids come from content-addressed paths (catalog `cover_ids`), so a library reload keeps the textures.
-            1,
+            // A restored file can have the same content-addressed ID as a cached miss.
+            self.files.artwork_namespace(),
             self.artwork.ready_images(),
         )?;
         frame.artwork_updated = artwork_updated;

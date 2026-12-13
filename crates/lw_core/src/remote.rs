@@ -76,14 +76,15 @@ impl LibraryRepository {
         Ok(suffix)
     }
 
-    /// One cover candidate and any previously saved artwork for each album missing a cover.
-    pub fn missing_remote_album_covers(&self, source: i64) -> Result<Vec<RemoteAlbumCover>> {
+    /// One cover candidate and any previously saved artwork for each album in the scan.
+    pub fn remote_album_covers(&self, source: i64) -> Result<Vec<RemoteAlbumCover>> {
         let mut albums = Vec::new();
         self.db.query(
-            "SELECT COALESCE(NULLIF(s.albumArtist,''),s.artist),s.album,MAX(r.coverArt),MAX(s.coverArtPath)
+            "SELECT COALESCE(NULLIF(s.albumArtist,''),s.artist),s.album,MAX(r.coverArt),
+                    MAX(NULLIF(s.coverArtPath,'')),MAX(r.runId),COUNT(*)=COUNT(NULLIF(s.coverArtPath,''))
              FROM songs s JOIN remote_songs r ON r.sourceId=s.sourceId AND r.remoteId=s.relativePath
              WHERE s.sourceId=? AND s.album<>''
-             GROUP BY 1,2 HAVING COUNT(*)>COUNT(s.coverArtPath) AND MAX(r.coverArt) IS NOT NULL",
+             GROUP BY 1,2 HAVING MAX(r.coverArt) IS NOT NULL ORDER BY MIN(s.id)",
             &[Integer(source)],
             &mut |row| {
                 albums.push(RemoteAlbumCover {
@@ -91,6 +92,8 @@ impl LibraryRepository {
                     album: required(row.text(1)?)?.into(),
                     remote_id: required(row.text(2)?)?.into(),
                     stored_path: row.text(3)?.map(str::to_owned),
+                    run: required(row.integer(4)?)?,
+                    complete: required(row.integer(5)?)? != 0,
                 });
                 Ok(())
             },
@@ -103,18 +106,23 @@ impl LibraryRepository {
         source: i64,
         album: &RemoteAlbumCover,
         path: &str,
-    ) -> Result<()> {
-        self.db.execute(
-            "UPDATE songs SET coverArtPath=? WHERE sourceId=? AND album=?
-             AND COALESCE(NULLIF(albumArtist,''),artist)=? AND coverArtPath IS NULL",
+    ) -> Result<bool> {
+        Ok(self.db.execute(
+            "UPDATE songs AS s INDEXED BY lw_songs_album SET coverArtPath=? WHERE sourceId=? AND album=?
+             AND COALESCE(NULLIF(albumArtist,''),artist)=? AND coverArtPath IS NOT ?
+             AND (NULLIF(coverArtPath,'') IS NULL OR coverArtPath IS ?)
+             AND EXISTS (SELECT 1 FROM remote_songs r
+                         WHERE r.sourceId=s.sourceId AND r.remoteId=s.relativePath AND r.runId=?)",
             &[
                 Text(path),
                 Integer(source),
                 Text(&album.album),
                 Text(&album.artist),
+                Text(path),
+                album.stored_path.as_deref().map_or(Null, Text),
+                Integer(album.run),
             ],
-        )?;
-        Ok(())
+        )? > 0)
     }
 
     /// Convert a server date to the millisecond precision of the sources table.
@@ -235,6 +243,8 @@ pub struct RemoteAlbumCover {
     pub album: String,
     pub remote_id: String,
     pub stored_path: Option<String>,
+    run: i64,
+    pub complete: bool,
 }
 
 fn check_cancelled(cancelled: &AtomicBool) -> Result<()> {
