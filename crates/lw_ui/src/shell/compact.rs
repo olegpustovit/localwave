@@ -288,16 +288,7 @@ pub(super) fn view(
                 {
                     crate::hash((true, group.key, state.settings_visible))
                 } else {
-                    crate::hash((
-                        false,
-                        state.route,
-                        state.settings_visible,
-                        if state.route == Route::Find {
-                            state.query_revision
-                        } else {
-                            0
-                        },
-                    ))
+                    crate::hash((false, state.route, state.settings_visible))
                 };
                 ui.within(&body, &mut |ui| {
                     let page = ui.node(
@@ -2597,6 +2588,102 @@ mod tests {
                     );
                 }
             }
+        }
+    }
+
+    #[test]
+    fn phone_find_keeps_ime_and_keyboard_bounds_across_query_edits() {
+        let mut catalog = catalog(20);
+        let mut state = songs_state();
+        state.apply(Intent::Navigate(Route::Find));
+        let player = PlayerView::default();
+        let mut ui = crate::test_ui(Platform::Apple, Some(18), &[crate::FONT, crate::MONO]);
+        ui.set_a11y(true);
+        let mut frame = FrameIn::new(390.0, 844.0)
+            .environment(pxui::Environment::new([59.0, 0.0, 34.0, 0.0]))
+            .keyboard(pxui::Keyboard::new(
+                Rect::new(0.0, 508.0, 390.0, 336.0),
+                pxui::Keyboard::VALID,
+            ));
+        let mut draw = |ui: &mut Ui, state: &ShellState, catalog: &Catalog, events: &[pxui::Event]| {
+            frame.wire.time += 1.0;
+            let mut intent = None;
+            crate::testing::frame(ui, &frame.events(events), &mut |ui| {
+                shell(ui, &player, 0.0, catalog, state, &mut intent)
+            })
+            .unwrap();
+            intent
+        };
+        draw(&mut ui, &state, &catalog, &[]);
+        draw(&mut ui, &state, &catalog, &[]);
+        let editor = ui.ime().expect("Find takes focus").rect;
+        for (text, query) in [("T", "T"), ("r", "Tr"), ("a", "Tra")] {
+            let edit = pxui::Event {
+                text: pxui::Str::from(text),
+                ..pxui::Event::new(pxui::Event::TEXT_INPUT)
+            };
+            let intent = draw(&mut ui, &state, &catalog, &[edit]).unwrap();
+            assert_eq!(intent, Intent::Search(Query::new(query).unwrap()));
+            assert!(state.apply(intent));
+            draw(&mut ui, &state, &catalog, &[]);
+            assert_eq!(ui.ime().expect("query update keeps native IME active").rect, editor);
+            catalog.project(state.request(&catalog).unwrap(), (0..20).collect());
+            draw(&mut ui, &state, &catalog, &[]);
+            assert_eq!(ui.ime().expect("results keep native IME active").rect, editor);
+            let tab = rect_of(&ui, Role::Tab, "Find");
+            assert_eq!(tab.y + tab.h, 508.0);
+        }
+    }
+
+    #[test]
+    fn phone_song_menu_preserves_shell_and_tracks_keyboard_bounds() {
+        let mut catalog = catalog(20);
+        let mut state = songs_state();
+        state.apply(Intent::Navigate(Route::Find));
+        state.apply(Intent::Search(Query::new("Track").unwrap()));
+        catalog.project(state.request(&catalog).unwrap(), (0..20).collect());
+        let player = PlayerView::default();
+        let mut ui = crate::test_ui(Platform::Apple, Some(18), &[crate::FONT, crate::MONO]);
+        ui.set_a11y(true);
+        let mut time = 0.0;
+        let mut draw = |ui: &mut Ui, state: &ShellState, bottom: f32, flags: u32| {
+            time += 1.0;
+            let frame = FrameIn::new(390.0, 844.0)
+                .time(time)
+                .environment(pxui::Environment::new([59.0, 0.0, 34.0, 0.0]))
+                .keyboard(pxui::Keyboard::new(
+                    Rect::new(0.0, bottom, 390.0, 844.0 - bottom),
+                    flags,
+                ));
+            crate::testing::frame(ui, &frame, &mut |ui| {
+                shell(ui, &player, 0.0, &catalog, state, &mut None)
+            })
+            .unwrap();
+        };
+        let valid = pxui::Keyboard::VALID;
+        draw(&mut ui, &state, 508.0, valid);
+        draw(&mut ui, &state, 508.0, valid);
+        let key = state.collection(&catalog).unwrap().key;
+        assert!(state.apply(Intent::SongMenu(0, 0, key, (350.0, 770.0))));
+        for (bottom, flags) in [
+            (508.0, valid),
+            (620.0, valid | pxui::Keyboard::ANIMATING),
+            (810.0, valid),
+        ] {
+            draw(&mut ui, &state, bottom, flags);
+            let nav = rect_of(&ui, Role::Tab, "Find");
+            let mini = rect_of(&ui, Role::Button, "Open Now Playing");
+            let list = ui
+                .a11y_nodes()
+                .iter()
+                .find(|node| node.is_role(Role::List))
+                .unwrap()
+                .rect;
+            let menu = rect_of(&ui, Role::Menu, "Song actions");
+            assert_eq!(nav.y + nav.h, bottom);
+            assert_eq!(mini.y + mini.h + 3.0, nav.y);
+            assert_eq!(list.y + list.h, mini.y);
+            assert!(menu.y >= 59.0 && menu.y + menu.h <= bottom, "{menu:?} at {bottom}");
         }
     }
 

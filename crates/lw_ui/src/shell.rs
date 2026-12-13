@@ -1175,12 +1175,14 @@ pub fn shell(
     }
     // Swift's long-press menu blurs the page behind it on a phone.
     if state.song_menu.is_some() && ui.view_size().width < compact::BREAKPOINT {
+        let pxui::ViewSize { width, height } = ui.view_size();
         let scrim = ui.view_of("song-menu-backdrop", &0, |ui| {
             ui.node(
                 "scrim",
                 Node::column().w(Size::Grow).h(Size::Grow).look(SCRIM),
             );
         });
+        ui.set_node_layout(&scrim, &Node::column().w_px(width).h_px(height).at(0.0, 0.0));
         ui.set_view(&scrim, &pxui::ViewTransform::DEFAULT.blur(14.0));
     }
     // Swift's scrims: 0.28 behind the palette and help, 0.32 behind the queue sheet.
