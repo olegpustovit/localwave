@@ -107,6 +107,7 @@ pub struct ShellState {
     revision: u64,
     entry_revision: u64,
     settings_visible: bool,
+    app_version: String,
     privacy_visible: bool,
     settings_menu: Option<(crate::SettingsMenu, (f32, f32))>,
     source_menu: Option<(crate::files::Target, (f32, f32))>,
@@ -177,6 +178,7 @@ impl Default for ShellState {
             revision: 0,
             entry_revision: 1,
             settings_visible: false,
+            app_version: String::new(),
             privacy_visible: false,
             settings_menu: None,
             source_menu: None,
@@ -292,6 +294,10 @@ impl ShellState {
 
     pub fn files_visible(&self) -> bool {
         self.route == Route::Files && !self.settings_visible
+    }
+    pub fn set_app_version(&mut self, version: String) {
+        self.app_version = crate::clip_owned(version);
+        self.revision = self.revision.wrapping_add(1);
     }
     pub fn set_window_inset(&mut self, top: f32) {
         if top.is_finite() && top >= 0.0 && self.top_inset != top {

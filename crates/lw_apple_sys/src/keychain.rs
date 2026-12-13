@@ -14,6 +14,7 @@ unsafe extern "C" {
     fn lw_keychain_load(
         service: *const c_char,
         account: *const c_char,
+        allow_prompt: i32,
         secret: *mut *mut c_char,
         error: *mut *mut c_char,
     ) -> i32;
@@ -45,11 +46,27 @@ pub fn store(service: &str, account: &str, secret: &str) -> io::Result<()> {
 
 /// Load the password, returning None when this service and account have no item.
 pub fn load(service: &str, account: &str) -> io::Result<Option<String>> {
+    load_with_prompt(service, account, true)
+}
+
+/// Background callers can surface authentication failures without opening a Keychain prompt.
+pub fn load_with_prompt(
+    service: &str,
+    account: &str,
+    allow_prompt: bool,
+) -> io::Result<Option<String>> {
     let (service, account) = (argument(service)?, argument(account)?);
     let mut secret = ptr::null_mut();
     let mut error = ptr::null_mut();
-    let status =
-        unsafe { lw_keychain_load(service.as_ptr(), account.as_ptr(), &mut secret, &mut error) };
+    let status = unsafe {
+        lw_keychain_load(
+            service.as_ptr(),
+            account.as_ptr(),
+            i32::from(allow_prompt),
+            &mut secret,
+            &mut error,
+        )
+    };
     if status != 1 {
         return Err(failure(error));
     }

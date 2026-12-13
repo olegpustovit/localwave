@@ -1,6 +1,18 @@
 //! Swift's Files wording and number formats, prepared on the FilesWorker so frames only borrow
 //! finished strings (WaveFilesViews: byteLabel, "%d:%02d", relative scan ages, source stats).
 
+pub(super) fn grouped(count: usize) -> String {
+    let digits = count.to_string();
+    let mut grouped = String::new();
+    for (index, digit) in digits.bytes().enumerate() {
+        if index != 0 && (digits.len() - index).is_multiple_of(3) {
+            grouped.push(',');
+        }
+        grouped.push(char::from(digit));
+    }
+    grouped
+}
+
 /// "%.1f GB" from one GiB, else "%.1f MB" (Swift byteLabel).
 pub(super) fn bytes(count: i64) -> String {
     if count >= 1 << 30 {
@@ -73,6 +85,8 @@ mod tests {
 
     #[test]
     fn sizes_durations_and_stats_follow_swift_formats() {
+        assert_eq!(grouped(1_500), "1,500");
+        assert_eq!(grouped(12_345_678), "12,345,678");
         assert_eq!(bytes(21_265_280), "20.3 MB");
         assert_eq!(bytes(0), "0.0 MB");
         assert_eq!(bytes((1 << 30) - 1), "1024.0 MB");

@@ -379,6 +379,10 @@ pub(super) fn view(
         if ui.button("rescan", "Rescan all sources", &RESCAN).clicked {
             *intent = Some(Intent::Files(crate::files::Request::RescanAll));
         }
+        if !state.app_version.is_empty() {
+            let row = ui.row(ROW, |ui| labels(ui, "Version", &state.app_version, Size::Grow, 0.0));
+            hairline(ui, &row);
+        }
         ui.column(Node::column().w(Size::Grow).h(Size::Fit).gap(8.0).padding(Edges::new(16.0, 24.0, 16.0, 16.0)), |ui| {
             ui.label("LocalWave keeps folder bookmarks and caches songs as needed. Individually added files are copied; library data stays on this device.", PARAGRAPH_14.color(SECONDARY));
             if ui.button("about-privacy", "About & Privacy", &SETTINGS_LINK).clicked { *intent = Some(Intent::ShowPrivacy); }
@@ -740,6 +744,7 @@ mod tests {
         let mut ui = crate::test_ui(Platform::Apple, Some(15), &[crate::FONT, crate::MONO]);
         ui.set_a11y(true);
         let mut state = ShellState::default();
+        state.set_app_version("1.0.1 (22)".into());
         state.apply(Intent::ShowSettings);
         let player = PlayerView {
             initialized: true,
@@ -750,6 +755,7 @@ mod tests {
         for _ in 0..3 {
             build(&mut ui, &state, &player, 0.0, &frame);
         }
+        assert!(ui.a11y_nodes().iter().any(|node| ui.a11y_name_of(node) == "1.0.1 (22)"));
         let at = point(&ui, "Show non-audio files");
         assert_eq!(
             click(&mut ui, &state, &player, &mut frame, at, 0),
@@ -795,6 +801,7 @@ mod tests {
         let mut ui = crate::test_ui(Platform::Apple, Some(15), &[crate::FONT, crate::MONO]);
         ui.set_a11y(true);
         let mut state = ShellState::default();
+        state.set_app_version("1.0.1 (22)".into());
         state.apply(Intent::ShowSettings);
         let player = PlayerView {
             initialized: true,
@@ -804,6 +811,7 @@ mod tests {
         for _ in 0..3 {
             build(&mut ui, &state, &player, 0.0, &frame);
         }
+        assert!(ui.a11y_nodes().iter().any(|node| ui.a11y_name_of(node) == "1.0.1 (22)"));
         assert!(
             !ui.a11y_nodes()
                 .iter()

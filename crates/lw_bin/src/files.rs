@@ -30,7 +30,7 @@
 //! snapshot lists it, dropped before release when the source disappears, the account clears or the
 //! worker closes). Observer callbacks coalesce bounded path hints in the inbox and wake the worker.
 //! After a trailing `QUIET` debounce the worker reconciles changes under the stored grant. Sources
-//! are observed from the first Files use (the worker is lazy).
+//! are observed from the first Files use. Server checks also wake the worker at launch and activation.
 mod format;
 use crate::library::LibraryWorker;
 use lw_apple_sys::{
@@ -136,6 +136,7 @@ enum Job {
     Observe(Location, ObservedPaths),
     Rescan(Location),
     RescanAll,
+    SyncServers,
     Import(Location),
     ImportPath {
         user: i64,
@@ -147,6 +148,8 @@ struct Inbox {
     browse: Option<UiRequest>,
     job: Option<Job>,
     busy: bool,
+    // Keep the flag set until the check finishes so foreground events coalesce in flight too.
+    sync_servers: bool,
     dirty: Debounce,
     latest: Option<Arc<Snapshot>>,
     retired: Option<Arc<Snapshot>>,
@@ -206,6 +209,7 @@ impl FilesWorker {
                 browse: None,
                 job: None,
                 busy: false,
+                sync_servers: false,
                 dirty: Debounce::default(),
                 latest: None,
                 retired: None,
@@ -264,6 +268,13 @@ impl FilesWorker {
     }
     pub fn request_server(&self, request: Request) -> io::Result<()> {
         self.job(Job::Server(request))
+    }
+    pub fn sync_servers(&self) {
+        let mut inbox = self.shared.inbox.lock().unwrap();
+        if !inbox.closed && !inbox.sync_servers {
+            inbox.sync_servers = true;
+            self.shared.changed.notify_one();
+        }
     }
     pub fn backup_folder_selected(&self, target: Target, path: FileSelection) -> io::Result<()> {
         if !path.path().is_absolute() {
@@ -407,10 +418,10 @@ fn now() -> f64 {
 }
 fn run(factory: impl FnOnce() -> io::Result<LibraryWorker>, shared: Arc<Shared>) {
     let mut snapshot = Snapshot::default();
-    // Opening Files is the first reason to open a second database connection.
+    // Open the independent connection on the first request, including a startup server check.
     {
         let mut inbox = shared.inbox.lock().unwrap();
-        while !inbox.closed && inbox.browse.is_none() && inbox.job.is_none() {
+        while !inbox.closed && inbox.browse.is_none() && inbox.job.is_none() && !inbox.sync_servers {
             inbox = shared.changed.wait(inbox).unwrap();
         }
         if inbox.closed {
@@ -461,6 +472,7 @@ fn run_jobs(mut library: LibraryWorker, shared: Arc<Shared>, mut snapshot: Snaps
                 }
                 if inbox.browse.is_some()
                     || inbox.job.is_some()
+                    || inbox.sync_servers
                     || inbox.retired.is_some()
                     || inbox.covers_changed
                 {
@@ -473,6 +485,11 @@ fn run_jobs(mut library: LibraryWorker, shared: Arc<Shared>, mut snapshot: Snaps
                 }
             }
             let mut job = inbox.job.take();
+            if job.is_none() && inbox.browse.is_none() && inbox.sync_servers {
+                shared.cancelled.store(false, Ordering::SeqCst);
+                inbox.busy = true;
+                job = Some(Job::SyncServers);
+            }
             if job.is_none()
                 && let Some((source, paths)) = inbox.dirty.take_due(Instant::now())
                 && let (Some(user), Some(folder)) = (
@@ -523,6 +540,14 @@ fn run_jobs(mut library: LibraryWorker, shared: Arc<Shared>, mut snapshot: Snaps
             if changed || error.is_some() {
                 publish(&shared, &mut snapshot);
             }
+        } else if let Some(Job::SyncServers) = job {
+            if let Err(error) = sync_servers(&mut library, &shared, &mut snapshot) {
+                snapshot.message = error.to_string();
+                publish(&shared, &mut snapshot);
+            }
+            let mut inbox = shared.inbox.lock().unwrap();
+            inbox.busy = false;
+            inbox.sync_servers = false;
         } else if let Some(job) = job {
             snapshot.busy = true;
             snapshot.progress = "Starting…".into();
@@ -530,6 +555,7 @@ fn run_jobs(mut library: LibraryWorker, shared: Arc<Shared>, mut snapshot: Snaps
             publish(&shared, &mut snapshot);
             let result = execute(&mut library, job, &shared, &mut snapshot);
             snapshot.busy = false;
+            snapshot.syncing_server = None;
             snapshot.progress.clear();
             // Cancelled imports and server jobs can already have committed changes.
             snapshot.catalog_revision = snapshot.catalog_revision.wrapping_add(1);
@@ -1044,6 +1070,7 @@ fn rescan_all(
             parent: Some(source.path_id),
         };
         let result = execute(library, Job::Rescan(location), shared, snapshot);
+        snapshot.syncing_server = None;
         // each rescan browses its source; keep what the user was looking at
         snapshot.directory.clone_from(&shown);
         if let Err(error) = result {
@@ -1062,6 +1089,100 @@ fn rescan_all(
     match failed {
         Some(error) => Err(error),
         None => Ok("All sources rescanned.".into()),
+    }
+}
+
+fn show_server_progress(
+    shared: &Shared,
+    snapshot: &mut Snapshot,
+    completed: usize,
+    total: Option<usize>,
+) {
+    snapshot.busy = true;
+    snapshot.message.clear();
+    snapshot.progress = match total {
+        Some(total) if completed <= total => format!(
+            "Syncing… {} of {}",
+            format::grouped(completed),
+            format::grouped(total)
+        ),
+        _ => format!("Syncing… {} entries", format::grouped(completed)),
+    };
+    publish(shared, snapshot);
+}
+
+fn sync_servers(
+    library: &mut LibraryWorker,
+    shared: &Shared,
+    snapshot: &mut Snapshot,
+) -> io::Result<()> {
+    let account = library.current_sources()?;
+    let mut servers = account
+        .sources
+        .iter()
+        .filter_map(|source| {
+            source.id.filter(|_| source.source_type.as_deref() == Some("subsonic"))
+                .map(|id| (id, source))
+        })
+        .peekable();
+    if servers.peek().is_some() && snapshot.account != Some(account.user.id) {
+        refresh_sources(library, snapshot, false)?;
+        publish(shared, snapshot);
+    }
+    for (id, source) in servers {
+        let result = sync_server(library, source, false, shared, snapshot);
+        let had_progress = snapshot.syncing_server.take().is_some();
+        snapshot.busy = false;
+        snapshot.progress.clear();
+        match result {
+            Ok(summary) if !summary.unchanged => {
+                shared.request_covers(id);
+                snapshot.catalog_revision = snapshot.catalog_revision.wrapping_add(1);
+                snapshot.message = server_sync_message(summary);
+            }
+            Ok(_) if source.sync_error.is_none() => continue,
+            Ok(_) => snapshot.message.clear(),
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {
+                if had_progress {
+                    snapshot.message = "Cancelled. Completed work is kept.".into();
+                    publish(shared, snapshot);
+                }
+                break;
+            }
+            Err(error) => {
+                let message = error.to_string();
+                if !had_progress && source.sync_error.as_deref() == Some(&message) {
+                    continue;
+                }
+                snapshot.message = message;
+            }
+        }
+        refresh_after_job(library, snapshot);
+        publish(shared, snapshot);
+    }
+    Ok(())
+}
+
+fn sync_server(
+    library: &mut LibraryWorker,
+    source: &lw_core::Source,
+    allow_prompt: bool,
+    shared: &Shared,
+    snapshot: &mut Snapshot,
+) -> io::Result<crate::library::subsonic::SyncSummary> {
+    library.sync_server(source, allow_prompt, &shared.cancelled, &mut |count, total| {
+        snapshot.syncing_server = source.id;
+        show_server_progress(shared, snapshot, count, total);
+    })
+}
+
+fn server_sync_message(summary: crate::library::subsonic::SyncSummary) -> String {
+    if summary.unchanged {
+        "Server library is up to date.".into()
+    } else if summary.complete {
+        format!("{} server songs indexed.", summary.songs)
+    } else {
+        format!("{} server songs indexed. The server reported a different total.", summary.songs)
     }
 }
 fn backup_source(
@@ -1148,8 +1269,16 @@ fn execute(
                 } => {
                     snapshot.progress = "Connecting to server…".into();
                     publish(shared, snapshot);
-                    let source =
-                        library.add_server(user, &url, &username, password, &shared.cancelled)?;
+                    let source = library.add_server(
+                        user,
+                        &url,
+                        &username,
+                        password,
+                        &shared.cancelled,
+                        &mut |count, total| {
+                            show_server_progress(shared, snapshot, count, total);
+                        },
+                    )?;
                     if let Some(id) = source.id {
                         shared.request_covers(id);
                     }
@@ -1260,7 +1389,7 @@ fn execute(
             };
             (location, true, None)
         }
-        Job::Observe(..) => unreachable!(),
+        Job::Observe(..) | Job::SyncServers => unreachable!(),
         Job::Rescan(location) => (location, true, None),
         Job::RescanAll => return rescan_all(library, shared, snapshot),
         Job::Import(location) => (location, false, None),
@@ -1283,24 +1412,13 @@ fn execute(
                 "Server songs are imported by syncing the source",
             ));
         }
-        let summary = library.sync_server(&source, &shared.cancelled, &mut |count| {
-            if count <= 500 || last.elapsed().as_millis() >= 100 {
-                snapshot.progress = format!("Syncing server: {count} songs");
-                publish(shared, snapshot);
-                last = Instant::now();
-            }
-        })?;
+        snapshot.syncing_server = source.id;
+        snapshot.directory = None;
+        snapshot.progress = "Checking server…".into();
+        publish(shared, snapshot);
+        let summary = sync_server(library, &source, true, shared, snapshot)?;
         shared.request_covers(location.source);
-        return Ok(if summary.unchanged {
-            "Server library is up to date.".into()
-        } else if summary.complete {
-            format!("{} server songs indexed.", summary.songs)
-        } else {
-            format!(
-                "{} server songs indexed. The server reported a different total.",
-                summary.songs
-            )
-        });
+        return Ok(server_sync_message(summary));
     }
     if rescan {
         let mut count = 0;
@@ -1387,6 +1505,114 @@ mod tests {
             );
             std::thread::yield_now();
         }
+    }
+
+    #[test]
+    fn server_sync_commands_recover_a_legacy_stamp_and_publish_source_status() {
+        use crate::library::subsonic::Remote;
+        use std::collections::VecDeque;
+
+        const OK: &str = r#"{"subsonic-response":{"status":"ok"}}"#;
+        const IDLE: &str = r#"{"subsonic-response":{"status":"ok","scanStatus":{"scanning":false,"count":2,"lastScan":123}}}"#;
+        const SCANNING: &str = r#"{"subsonic-response":{"status":"ok","scanStatus":{"scanning":true}}}"#;
+        const FAILED: &str = r#"{"subsonic-response":{"status":"failed","error":{"code":40,"message":"Wrong password"}}}"#;
+        const PAGE: &str = r#"{"subsonic-response":{"status":"ok","searchResult3":{"song":[{"id":"one","title":"One","suffix":"flac"},{"id":"two","title":"Two","suffix":"flac"}]}}}"#;
+        const EMPTY: &str = r#"{"subsonic-response":{"status":"ok","searchResult3":{}}}"#;
+
+        struct Server {
+            replies: VecDeque<(&'static str, &'static str)>,
+            page_gate: mpsc::Receiver<()>,
+        }
+        impl Remote for Server {
+            fn get(&mut self, url: &str) -> io::Result<Vec<u8>> {
+                let (method, reply) = self.replies.pop_front().expect("unexpected server request");
+                assert!(url.contains(method));
+                if reply == EMPTY {
+                    self.page_gate.recv_timeout(Duration::from_secs(2)).unwrap();
+                }
+                Ok(reply.as_bytes().to_vec())
+            }
+        }
+
+        let base = std::env::temp_dir().join(format!("lw-server-upgrade-{}", std::process::id()));
+        let _cleanup = Cleanup(base.clone());
+        std::fs::create_dir_all(&base).unwrap();
+        let (resume, page_gate) = mpsc::channel();
+        let mut worker = FilesWorker::open_quiet(
+            move || {
+                let database = base.join("library.sqlite");
+                let open = || LibraryWorker::open(
+                    &database,
+                    Preferences::open(Some(&format!("localwave.server-upgrade.{}", std::process::id())))?,
+                    AppPaths {
+                        documents: base.join("Documents"),
+                        caches: base.join("Caches"),
+                        temporary: base.join("tmp"),
+                        test_database: None,
+                    },
+                    crate::library::headless_table_styles(),
+                );
+                let mut library = open()?;
+                let user = library.current_sources()?.user.id;
+                let (source, _) = library.repository.register_remote_source(
+                    user, "https://listener@music.example.test/", 100.0,
+                ).map_err(io::Error::other)?;
+                library.repository.upsert_song(&lw_core::Song {
+                    title: "One".into(),
+                    file_extension: Some("flac".into()),
+                    source_id: source.id,
+                    relative_path: Some("one".into()),
+                    ..Default::default()
+                }, 100.0).map_err(io::Error::other)?;
+                drop(library);
+                lw_sqlite::Connection::open(database.to_str().unwrap()).map_err(io::Error::other)?
+                    .execute_batch("ALTER TABLE sources DROP COLUMN remoteSyncFormat;
+                        UPDATE sources SET totalPaths=2,lastSyncedAt='1970-01-01T00:02:03.000'")
+                    .map_err(io::Error::other)?;
+                let mut library = open()?;
+                library.server_remote = Some(Box::new(Server {
+                    replies: [
+                        ("/ping?", OK), ("/getScanStatus?", IDLE), ("/search3?", PAGE),
+                        ("songOffset=2", EMPTY), ("/getScanStatus?", IDLE),
+                        ("/ping?", OK), ("/getScanStatus?", SCANNING),
+                        ("/ping?", FAILED),
+                        ("/ping?", OK), ("/getScanStatus?", IDLE),
+                    ].into(),
+                    page_gate,
+                }));
+                Ok(library)
+            },
+            wake,
+            None,
+        ).unwrap();
+
+        worker.sync_servers();
+        until(&mut worker, |s| s.progress == "Syncing… 2 of 2");
+        let location = Location {
+            user: worker.snapshot().account.unwrap(),
+            source: worker.snapshot().syncing_server.unwrap(),
+            parent: None,
+        };
+        worker.sync_servers(); // The first HTTP request is still in flight.
+        resume.send(()).unwrap();
+        let shared = worker.shared.clone();
+        let settled = || !shared.inbox.lock().unwrap().sync_servers;
+        until(&mut worker, |s| !s.busy && s.catalog_revision == 1 && settled());
+        assert_eq!(worker.snapshot().sources[0].count, "2 songs");
+
+        worker.sync_servers();
+        until(&mut worker, |s| {
+            s.sources[0].error.as_deref() == Some("Server is still scanning…") && settled()
+        });
+        assert_eq!(worker.snapshot().catalog_revision, 1);
+        for expected in [Some("Subsonic error 40: Wrong password"), None] {
+            let revision = worker.snapshot().catalog_revision;
+            worker.request(Request::Rescan(location)).unwrap();
+            until(&mut worker, |s| !s.busy && s.catalog_revision > revision);
+            assert_eq!(worker.snapshot().sources[0].error.as_deref(), expected);
+            assert_eq!(worker.snapshot().sources[0].count, "2 songs");
+        }
+        assert_eq!(worker.snapshot().message, "Server library is up to date.");
     }
 
     #[test]

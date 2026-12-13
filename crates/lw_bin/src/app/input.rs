@@ -2,6 +2,13 @@ use super::*;
 
 impl App {
     pub(super) fn input(&mut self, window: &mut Window) -> Result<(), String> {
+        #[cfg(target_os = "macos")]
+        if self._fixture.0.is_none()
+            && self.player.status().initialized
+            && self.events.iter().any(|event| matches!(event, HostEvent::FocusGained))
+        {
+            self.files.sync_servers();
+        }
         let Self {
             events,
             file_drop,

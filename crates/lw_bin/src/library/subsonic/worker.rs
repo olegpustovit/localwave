@@ -54,7 +54,7 @@ pub(in crate::library) fn download(
     cancelled: &AtomicBool,
     progress: &mut dyn FnMut(u64),
 ) -> io::Result<u64> {
-    let server = load_server(source)?;
+    let server = load_server(source, true)?;
     let url = server.url("download", &[("id", remote_id)], &Server::salt()?);
     http::download(&url, destination, cancelled, progress)
 }
@@ -68,7 +68,7 @@ pub(in crate::library) fn open_playback(
     cancelled: &AtomicBool,
 ) -> io::Result<lw_apple_sys::player::Prepared> {
     open_playback_with(
-        &load_server(source)?,
+        &load_server(source, true)?,
         remote_id,
         fallback,
         token,
@@ -94,14 +94,15 @@ fn open_playback_with(
     lw_apple_sys::player::Prepared::open_remote(&url, token, occurrence, cancelled)
 }
 
-fn load_server(source: &Source) -> io::Result<Server> {
+fn load_server(source: &Source, allow_prompt: bool) -> io::Result<Server> {
     let id = server_id(source)?;
-    let password = keychain::load(SERVICE, &id.to_string())?.ok_or_else(|| {
-        io::Error::new(
-            io::ErrorKind::NotFound,
-            "Server password is missing; add the server again",
-        )
-    })?;
+    let password = keychain::load_with_prompt(SERVICE, &id.to_string(), allow_prompt)?
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::NotFound,
+                "Server password is missing; add the server again",
+            )
+        })?;
     Server::from_source(&source.dir_path, password)
 }
 
@@ -227,7 +228,7 @@ impl LibraryWorker {
                 for id in std::iter::once(first).chain(std::iter::from_fn(next_source)) {
                     if permitted().is_ok()
                         && let Ok(Some(source)) = repository.source(id)
-                        && let Ok(server) = load_server(&source)
+                        && let Ok(server) = load_server(&source, false)
                     {
                         let _ = fill_server_covers(
                             &repository,
@@ -250,6 +251,7 @@ impl LibraryWorker {
         username: &str,
         password: String,
         cancelled: &AtomicBool,
+        progress: &mut dyn FnMut(usize, Option<usize>),
     ) -> io::Result<Source> {
         let server = Server::new(url, username, password)?;
         let mut remote = HttpRemote {
@@ -263,9 +265,11 @@ impl LibraryWorker {
             &mut remote,
             |worker, user| worker.current_source_user(user).map(drop),
             |id, password| keychain::store(SERVICE, &id.to_string(), password),
+            progress,
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn add_server_with(
         &mut self,
         expected_user: i64,
@@ -274,6 +278,7 @@ impl LibraryWorker {
         remote: &mut dyn Remote,
         mut validate_account: impl FnMut(&mut Self, i64) -> io::Result<()>,
         store: impl FnOnce(i64, &str) -> io::Result<()>,
+        progress: &mut dyn FnMut(usize, Option<usize>),
     ) -> io::Result<Source> {
         check(cancelled)?;
         if self.preferences.no_network() {
@@ -300,7 +305,7 @@ impl LibraryWorker {
             .repository
             .set_current_source(expected_user, id)
             .map_err(db)?;
-        self.sync_server_with(&source, server, remote, cancelled, &mut |_| {})?;
+        self.sync_server_with(&source, server, remote, cancelled, progress)?;
         self.repository
             .source(id)
             .map_err(db)?
@@ -310,15 +315,30 @@ impl LibraryWorker {
     pub fn sync_server(
         &mut self,
         source: &Source,
+        allow_prompt: bool,
         cancelled: &AtomicBool,
-        progress: &mut dyn FnMut(usize),
+        progress: &mut dyn FnMut(usize, Option<usize>),
     ) -> io::Result<SyncSummary> {
         check(cancelled)?;
-        if self.preferences.no_network() {
-            return Err(io::ErrorKind::NotConnected.into());
-        }
         let source = self.owned_source(source.user_id, server_id(source)?)?;
-        let server = load_server(&source)?;
+        #[cfg(test)]
+        if let Some(remote) = self.server_remote.as_deref_mut() {
+            let server = Server::from_source(&source.dir_path, "fixture".into())?;
+            return sync(
+                &mut self.repository, &source, &server, remote, cancelled, now(), progress,
+            );
+        }
+        let server = if self.preferences.no_network() {
+            Err(io::ErrorKind::NotConnected.into())
+        } else {
+            load_server(&source, allow_prompt)
+        }
+        .inspect_err(|error| {
+            let message = error.to_string();
+            if source.sync_error.as_deref() != Some(&message) {
+                let _ = self.repository.set_remote_sync_error(&source, Some(&message));
+            }
+        })?;
         let mut remote = HttpRemote {
             cancelled,
             deadline: None,
@@ -332,7 +352,7 @@ impl LibraryWorker {
         server: &Server,
         remote: &mut dyn Remote,
         cancelled: &AtomicBool,
-        progress: &mut dyn FnMut(usize),
+        progress: &mut dyn FnMut(usize, Option<usize>),
     ) -> io::Result<SyncSummary> {
         sync(
             &mut self.repository,
@@ -357,7 +377,7 @@ impl LibraryWorker {
             return Err(io::ErrorKind::NotConnected.into());
         }
         let source = self.owned_source(source.user_id, server_id(source)?)?;
-        let server = load_server(&source)?;
+        let server = load_server(&source, true)?;
         let mut summary =
             self.copy_server_candidates(&source, destination_root, cancelled, progress)?;
         let deadline = Instant::now() + Duration::from_secs(120);
@@ -372,7 +392,7 @@ impl LibraryWorker {
         })?;
         if !summary.scan_timed_out {
             remote.deadline = None;
-            self.sync_server_with(&source, &server, &mut remote, cancelled, &mut |_| {})?;
+            self.sync_server_with(&source, &server, &mut remote, cancelled, &mut |_, _| {})?;
         }
         Ok(summary)
     }
@@ -626,7 +646,7 @@ mod tests {
             &mut Stub([OK, STATUS, PAGE, EMPTY_PAGE, STATUS].into()),
             &cancelled,
             2.0,
-            &mut |_| {},
+            &mut |_, _| {},
         )
         .unwrap();
         let source = worker
@@ -655,7 +675,7 @@ mod tests {
                     &server,
                     &mut Stub([OK, STATUS].into()),
                     &cancelled,
-                    &mut |_| {}
+                    &mut |_, _| {}
                 )
                 .unwrap()
                 .unchanged
@@ -795,7 +815,7 @@ mod tests {
                     &server,
                     &mut Stub([OK, &next_status, &revised, EMPTY_PAGE, &next_status].into()),
                     &cancelled,
-                    &mut |_| {}
+                    &mut |_, _| {}
                 )
                 .unwrap()
                 .unchanged
@@ -838,6 +858,7 @@ mod tests {
                 &mut Stub([FAILED].into()),
                 |_, _| panic!("Account checked before ping"),
                 |_, _| panic!("Password stored before ping"),
+                &mut |_, _| {},
             )
             .unwrap_err();
         assert_eq!(error.to_string(), "Subsonic error 40: Wrong password");
@@ -850,6 +871,7 @@ mod tests {
                 &mut Stub([OK].into()),
                 |_, _| Ok(()),
                 |_, _| Err(io::Error::other("Keychain unavailable")),
+                &mut |_, _| {},
             )
             .unwrap_err();
         assert_eq!(error.to_string(), "Keychain unavailable");
@@ -867,6 +889,7 @@ mod tests {
                         assert_eq!(password, "password");
                         Ok(())
                     },
+                    &mut |_, _| {},
                 )
                 .unwrap()
         };
@@ -937,7 +960,7 @@ mod tests {
                 &server,
                 &mut remote,
                 &AtomicBool::new(false),
-                &mut |_| {},
+                &mut |_, _| {},
             )
             .unwrap();
         let sync_time = start.elapsed();
@@ -1015,7 +1038,7 @@ mod tests {
             &mut Stub([OK, IDLE, PAGE, EMPTY_PAGE, IDLE].into()),
             &cancelled,
             1.0,
-            &mut |_| {},
+            &mut |_, _| {},
         )
         .unwrap();
         let destination = root.join("Unknown Artist/Unknown Album");

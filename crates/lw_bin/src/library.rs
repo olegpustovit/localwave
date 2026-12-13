@@ -63,6 +63,8 @@ pub struct LibraryWorker {
     /// Reference fixtures only (Swift's `LWReferenceFixture.sourceDisplay`): root and scan-age labels
     /// for source id 1, 2, … in place of the real path and age.
     pub reference_sources: Vec<(String, String)>,
+    #[cfg(test)]
+    pub(crate) server_remote: Option<Box<dyn subsonic::Remote>>,
     /// The table text styles, resolved on the UI thread before the worker opened (`TableStyles::resolve`).
     table_styles: lw_ui::catalog::TableStyles,
 }
@@ -153,6 +155,8 @@ impl LibraryWorker {
             playback_file_changes: false,
             trust_stored_availability: false,
             reference_sources: Vec::new(),
+            #[cfg(test)]
+            server_remote: None,
             table_styles,
         })
     }

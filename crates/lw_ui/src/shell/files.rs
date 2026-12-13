@@ -509,34 +509,38 @@ pub(super) fn view(
 /// Worker progress and the last message, shared by both pages.
 fn status(ui: &mut Ui, files: &crate::files::Snapshot, compact: bool, intent: &mut Option<Intent>) {
     if files.busy {
-        let progress = container(
-            ui,
-            "files-progress",
-            Axis::Row,
-            Size::Grow,
-            Size::Px(if compact { 44.0 } else { 40.0 }),
-            &PANEL_FILL,
-        );
-        ui.within(&progress, &mut |ui| {
-            ui.label(
-                &files.progress,
-                MONO_13.grow().h_px(32.0).color(INK).role(Role::Progress),
-            );
-            if ui
-                .button(
-                    "cancel",
-                    "Cancel",
-                    &PLATE.size(Size::Px(80.0), Size::Px(if compact { 44.0 } else { 36.0 })),
-                )
-                .clicked
-            {
-                *intent = Some(Intent::Files(Request::Cancel));
-            }
-        });
+        progress_status(ui, &files.progress, compact, intent);
     }
     if !files.message.is_empty() {
         ui.label(&files.message, PARAGRAPH_13.color(SECONDARY));
     }
+}
+
+fn progress_status(ui: &mut Ui, message: &str, compact: bool, intent: &mut Option<Intent>) {
+    let progress = container(
+        ui,
+        "files-progress",
+        Axis::Row,
+        Size::Grow,
+        Size::Px(if compact { 44.0 } else { 40.0 }),
+        &PANEL_FILL,
+    );
+    ui.within(&progress, &mut |ui| {
+        ui.label(
+            message,
+            MONO_13.grow().h_px(32.0).color(INK).role(Role::Progress),
+        );
+        if ui
+            .button(
+                "cancel",
+                "Cancel",
+                &PLATE.size(Size::Px(80.0), Size::Px(if compact { 44.0 } else { 36.0 })),
+            )
+            .clicked
+        {
+            *intent = Some(Intent::Files(Request::Cancel));
+        }
+    });
 }
 
 fn source_page(
@@ -570,7 +574,9 @@ fn source_page(
             }
         },
     );
-    status(ui, files, compact, intent);
+    if !files.sources.iter().any(|folder| Some(folder.id) == files.syncing_server) {
+        status(ui, files, compact, intent);
+    }
     let Some(user) = files.account else {
         if files.message.is_empty() {
             ui.label(
@@ -611,7 +617,9 @@ fn source_page(
         }
     }
     for folder in files.sources.iter() {
-        source_card(ui, user, folder, intent);
+        let progress = (files.syncing_server == Some(folder.id))
+            .then_some((files.progress.as_str(), compact));
+        source_card(ui, user, folder, progress, intent);
     }
     ui.column(Node::column().w(Size::Grow).h(Size::Fit).margin(Edges::ZERO.t(16.0)), |ui| {
         rule(ui, "offline-rule", false);
@@ -637,7 +645,13 @@ const SOURCE_CARD: Node = Node::column()
 const FOLDER_CARD_LOOKS: States = States::of(FOLDER_CARD);
 const FOLDER_CARD_ERROR_LOOKS: States = States::of(FOLDER_CARD_ERROR);
 
-fn source_card(ui: &mut Ui, user: i64, folder: &Folder, intent: &mut Option<Intent>) {
+fn source_card(
+    ui: &mut Ui,
+    user: i64,
+    folder: &Folder,
+    progress: Option<(&str, bool)>,
+    intent: &mut Option<Intent>,
+) {
     let target = Target {
         user,
         source: folder.id,
@@ -673,7 +687,9 @@ fn source_card(ui: &mut Ui, user: i64, folder: &Folder, intent: &mut Option<Inte
                 });
                 ui.label(&folder.count, CAPTION);
             });
-            if let Some(message) = &folder.error {
+            if let Some((message, compact)) = progress {
+                progress_status(ui, message, compact, intent);
+            } else if let Some(message) = &folder.error {
                 spacer(ui, "error-gap", 12.0);
                 // Swift wraps the message, its glyph on the first line's baseline
                 let row = ui.node(
@@ -2008,6 +2024,7 @@ mod tests {
 
     #[test]
     fn server_card_options_offer_backup_and_regular_rescan() {
+        mem_sys::set_peer(pxui::library_counter);
         let mut ui = crate::test_ui(Platform::Apple, Some(15), &[crate::FONT, crate::MONO]);
         ui.set_a11y(true);
         let target = Target {
@@ -2027,34 +2044,53 @@ mod tests {
             ..Default::default()
         };
         let catalog = Catalog::default();
-        let mut state = ShellState::default();
-        state.apply(Intent::Navigate(Route::Files));
-        let mut time = 0.0;
-        for (label, expected) in [
-            ("Back up to server", Intent::BackupSource(target)),
-            (
-                "Rescan now",
-                Intent::Files(Request::Rescan(Location {
-                    user: target.user,
-                    source: target.source,
-                    parent: None,
-                })),
-            ),
-        ] {
-            for _ in 0..3 {
-                frame(&mut ui, &files, &catalog, &state, &mut time, &[], &mut None);
+        for size in [(1440.0, 872.0), (390.0, 778.0)] {
+            let mut state = ShellState::default();
+            state.apply(Intent::Navigate(Route::Files));
+            let mut time = 0.0;
+            for (label, expected) in [
+                ("Back up to server", Intent::BackupSource(target)),
+                (
+                    "Rescan now",
+                    Intent::Files(Request::Rescan(Location {
+                        user: target.user,
+                        source: target.source,
+                        parent: None,
+                    })),
+                ),
+            ] {
+                for _ in 0..3 {
+                    frame_at(size, &mut ui, &files, &catalog, &state, &mut time, &[], &mut None);
+                }
+                let menu = click_at(size, &mut ui, &files, &catalog, &state, &mut time, "Options").unwrap();
+                assert!(matches!(menu, Intent::SourceMenu(found, _) if found == target));
+                state.apply(menu);
+                for _ in 0..3 {
+                    frame_at(size, &mut ui, &files, &catalog, &state, &mut time, &[], &mut None);
+                }
+                assert_eq!(
+                    click_at(size, &mut ui, &files, &catalog, &state, &mut time, label),
+                    Some(expected)
+                );
+                state.apply(Intent::CloseSourceMenu);
             }
-            let menu = click(&mut ui, &files, &catalog, &state, &mut time, "Options").unwrap();
-            assert!(matches!(menu, Intent::SourceMenu(found, _) if found == target));
-            state.apply(menu);
-            for _ in 0..3 {
-                frame(&mut ui, &files, &catalog, &state, &mut time, &[], &mut None);
+            let progress = Snapshot {
+                revision: files.revision + 1,
+                syncing_server: Some(target.source),
+                progress: "Syncing… 1,500 of 2,886".into(),
+                busy: true,
+                ..files.clone()
+            };
+            let draw_progress = |ui: &mut Ui, time: &mut f64| {
+                frame_at(size, ui, &progress, &catalog, &state, time, &[], &mut None);
+            };
+            for _ in 0..30 {
+                draw_progress(&mut ui, &mut time);
             }
-            assert_eq!(
-                click(&mut ui, &files, &catalog, &state, &mut time, label),
-                Some(expected)
-            );
-            state.apply(Intent::CloseSourceMenu);
+            assert!(names(&ui).contains(&progress.progress));
+            mem_sys::local_reset();
+            draw_progress(&mut ui, &mut time);
+            assert_eq!(mem_sys::local_alloc_count(), 0, "warm server progress allocates");
         }
     }
 

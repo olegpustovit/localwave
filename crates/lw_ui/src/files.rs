@@ -199,6 +199,7 @@ pub struct Snapshot {
     pub directory: Option<Arc<Directory>>,
     pub message: String,
     pub progress: String,
+    pub syncing_server: Option<i64>,
     pub busy: bool,
     pub catalog_revision: u64,
     pub selection: Option<Selection>,

@@ -56,6 +56,7 @@ unsafe extern "C" {
         size: i64,
     );
     fn lw_app_path(slot: u32) -> *mut c_char;
+    fn lw_bundle_version() -> *mut c_char;
     fn lw_file_path(value: *const c_char) -> *mut c_char;
     fn lw_free_string(value: *mut c_char);
 }
@@ -73,6 +74,19 @@ fn path(raw: *mut c_char) -> io::Result<PathBuf> {
         .map_err(io::Error::other);
     unsafe { lw_free_string(raw) };
     result
+}
+
+pub fn bundle_version() -> Option<String> {
+    let raw = unsafe { lw_bundle_version() };
+    if raw.is_null() {
+        return None;
+    }
+    let version = unsafe { CStr::from_ptr(raw) }
+        .to_str()
+        .ok()
+        .map(str::to_owned);
+    unsafe { lw_free_string(raw) };
+    version
 }
 
 pub fn file_path(value: &str) -> io::Result<PathBuf> {

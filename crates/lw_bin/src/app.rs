@@ -317,7 +317,10 @@ pub(super) fn open(
     let smoke_check = smoke::Smoke::new(window.time());
     let smoke_finished = false;
     let reference_state = reference.as_ref().map(|_| (0, window.time(), false));
-    let shell_state = lw_ui::ShellState::default();
+    let mut shell_state = lw_ui::ShellState::default();
+    if let Some(version) = lw_apple_sys::preferences::bundle_version() {
+        shell_state.set_app_version(version);
+    }
     let command_error: Option<&'static str> = None;
     let error_revision = 0;
     let folder_picker = None;
@@ -644,6 +647,12 @@ impl App {
             return Ok(Schedule::Exit);
         }
         if matches!(signal, Signal::Resumed | Signal::LowMemory) {
+            if signal == Signal::Resumed
+                && self._fixture.0.is_none()
+                && self.player.status().initialized
+            {
+                self.files.sync_servers();
+            }
             self.first = true;
             return Ok(Schedule::NextFrame);
         }
@@ -734,6 +743,7 @@ impl App {
         let mut library_changed = false;
         let mut catalog_changed = false;
         let shown = self.player.status().shown();
+        let initialized = self.player.status().initialized;
         let mut player_changed = self
             .player
             .poll_with_catalog(&mut |previous, next| {
@@ -742,6 +752,10 @@ impl App {
                 self.shell_state.refresh(previous, next)
             })
             .map_err(|error| error.to_string())?;
+        // The controller adopts upgraded sources before publishing its initial catalog.
+        if !initialized && self.player.status().initialized && self._fixture.0.is_none() {
+            self.files.sync_servers();
+        }
         // Kept/availability labels come from the FilesWorker; re-read them when songs or pins change.
         // A Roots refresh would replace the reference capture's pending Browse in the worker inbox.
         if library_changed

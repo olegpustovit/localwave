@@ -172,6 +172,17 @@ void lw_preferences_set_cache_version(void *raw, int64_t song, const char *cache
     }
 }
 
+char *lw_bundle_version(void) {
+    @autoreleasepool {
+        NSBundle *bundle = NSBundle.mainBundle;
+        NSString *version = [bundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"];
+        NSString *build = [bundle objectForInfoDictionaryKey:@"CFBundleVersion"];
+        if (![version isKindOfClass:NSString.class] || !version.length ||
+            ![build isKindOfClass:NSString.class] || !build.length) return NULL;
+        return strdup([NSString stringWithFormat:@"%@ (%@)", version, build].UTF8String);
+    }
+}
+
 char *lw_app_path(unsigned int slot) {
     @autoreleasepool {
         NSFileManager *manager = NSFileManager.defaultManager;

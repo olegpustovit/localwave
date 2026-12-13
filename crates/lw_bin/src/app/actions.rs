@@ -69,10 +69,17 @@ impl App {
         if let lw_ui::Intent::Files(request) = intent {
             let result = files.request(request);
             if result.is_ok() {
-                // A sidebar source row browses from any page, as Swift's Source route does.
-                if matches!(request, lw_ui::files::Request::Browse(_))
-                    && !shell_state.files_visible()
-                {
+                let show_folders = match request {
+                    lw_ui::files::Request::Browse(_) => true,
+                    lw_ui::files::Request::Rescan(location) => {
+                        let snapshot = files.snapshot();
+                        snapshot.account == Some(location.user) && snapshot.sources.iter().any(|source| {
+                            source.id == location.source && source.is_server
+                        })
+                    }
+                    _ => false,
+                };
+                if show_folders && !shell_state.files_visible() {
                     shell_state.apply(lw_ui::Intent::Navigate(lw_ui::catalog::Route::Files));
                 }
                 shell_state.apply(lw_ui::Intent::CloseSourceMenu);

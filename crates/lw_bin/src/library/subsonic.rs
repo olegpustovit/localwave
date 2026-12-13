@@ -263,7 +263,7 @@ pub fn sync(
     remote: &mut dyn Remote,
     cancelled: &AtomicBool,
     now: f64,
-    progress: &mut dyn FnMut(usize),
+    progress: &mut dyn FnMut(usize, Option<usize>),
 ) -> io::Result<SyncSummary> {
     let id = source
         .id
@@ -345,7 +345,7 @@ pub fn sync(
             let page: Vec<_> = rows.iter().filter_map(remote_song).collect();
             songs += page.len();
             pages.push(page);
-            progress(songs);
+            progress(offset, count);
         }
         super::check(cancelled)?;
         if idle_scan_status(repository, server, remote)? != (count, last_scan) {
@@ -377,11 +377,11 @@ pub fn sync(
     })();
     if let Err(error) = &result {
         super::check(cancelled)?;
-        if !matches!(
-            error.kind(),
-            io::ErrorKind::Interrupted | io::ErrorKind::WouldBlock
-        ) {
-            let _ = repository.set_remote_sync_error(source, Some(&error.to_string()));
+        let message = error.to_string();
+        if error.kind() != io::ErrorKind::Interrupted
+            && source.sync_error.as_deref() != Some(&message)
+        {
+            let _ = repository.set_remote_sync_error(source, Some(&message));
         }
     }
     result
@@ -673,7 +673,7 @@ mod tests {
             remote,
             &AtomicBool::new(false),
             500.0,
-            &mut |_| {},
+            &mut |_, _| {},
         )
     }
 
@@ -1209,14 +1209,14 @@ mod tests {
             &mut remote,
             &cancelled,
             510.0,
-            &mut |count| {
-                progress.push(count);
+            &mut |count, total| {
+                progress.push((count, total));
                 cancelled.store(true, Ordering::Relaxed);
             },
         )
         .unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::Interrupted);
-        assert_eq!(progress, [1]);
+        assert_eq!(progress, [(PAGE_SIZE, Some(501))]);
         assert_eq!(remote.requests.len(), 3);
         assert_eq!(repo.source(id).unwrap(), Some(source.clone()));
         assert!(repo.song_at_source_path(id, "remote_2").unwrap().is_none());
@@ -1269,18 +1269,19 @@ mod tests {
         )
         .unwrap();
         let id = source.id.unwrap();
-        let source = repo.source(id).unwrap().unwrap();
-
         let mut active = Stub::scan(1, "1", &[]);
         active.replies[1] = SCANNING.into();
         let mut during_paging = Stub::scan(0, "2", &[]);
         *during_paging.replies.back_mut().unwrap() = SCANNING.into();
         for (mut remote, requests) in [(active, 2), (during_paging, 4)] {
+            let source = repo.source(id).unwrap().unwrap();
             let error = sync_now(&mut repo, &source, &server, &mut remote).unwrap_err();
             assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
             assert_eq!(error.to_string(), "Server is still scanning…");
             assert_eq!(remote.requests.len(), requests);
-            assert_eq!(repo.source(id).unwrap(), Some(source.clone()));
+            let saved = repo.source(id).unwrap().unwrap();
+            assert_eq!(saved.last_synced_at, source.last_synced_at);
+            assert_eq!(saved.sync_error.as_deref(), Some("Server is still scanning…"));
             assert!(repo.song_at_source_path(id, "remote-1").unwrap().is_some());
         }
     }
