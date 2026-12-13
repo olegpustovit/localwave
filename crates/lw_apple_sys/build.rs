@@ -8,6 +8,8 @@ fn main() {
     println!("cargo:rerun-if-changed=src/cloud.m");
     println!("cargo:rerun-if-changed=src/artwork.m");
     println!("cargo:rerun-if-changed=src/copy.m");
+    println!("cargo:rerun-if-changed=src/http.m");
+    println!("cargo:rerun-if-changed=src/keychain.m");
     println!("cargo:rerun-if-changed=src/profile.m");
     println!("cargo:rerun-if-changed=src/context.m");
     println!("cargo:rerun-if-changed=src/waveform.m");
@@ -32,6 +34,8 @@ fn main() {
             .file("src/cloud.m")
             .file("src/artwork.m")
             .file("src/copy.m")
+            .file("src/http.m")
+            .file("src/keychain.m")
             .file("src/profile.m")
             .file("src/context.m")
             .file("src/waveform.m")
@@ -56,6 +60,7 @@ fn main() {
         }
         native.compile("lw_apple");
         println!("cargo:rustc-link-lib=framework=Foundation");
+        println!("cargo:rustc-link-lib=framework=Security");
         println!(
             "cargo:rustc-link-lib=framework={}",
             if os == "ios" { "UIKit" } else { "AppKit" }
