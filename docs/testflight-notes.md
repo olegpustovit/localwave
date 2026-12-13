@@ -1,7 +1,7 @@
-New: music servers (OpenSubsonic, e.g. Navidrome).
+Fixes for music servers (OpenSubsonic/Navidrome) and Find on iPhone.
 
-In Folders, tap + then "A server…". Enter the server's https address, username and password, then Add server. Its songs appear in your library marked "in cloud"; play one to download it, or use Keep offline. Songs you already have locally are not duplicated and keep playing from your own files.
+Server songs: the time now counts up and scrubbing works while a server song plays. Album covers load from the server (tap Rescan now on the server source once to fetch covers for albums you already synced). Track, year, format and size show like local songs.
 
-On a server source, "Rescan now" syncs changes. "Back up to server" copies songs the server does not have into a folder you pick on the server's share (Artist/Album/file), then asks the server to rescan. Originals are never moved or deleted.
+Find: typing no longer makes the screen jump on each letter. The song "…" menu now opens over the full screen instead of squeezing the page.
 
-Known limit: the password field shows the text while typing.
+Known limit: the server password field shows the text while typing.
