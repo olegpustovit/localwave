@@ -520,7 +520,7 @@ impl LibraryRepository {
             ));
         }
         let result = self.db.transaction(|db| {
-            let saved = crate::repository::store_song(db, song, now, &mut self.song_fts)?;
+            let saved = crate::repository::store_song(db, song, now, &mut self.song_fts, true)?;
             if db.execute("UPDATE source_paths SET fileHashSHA256=? WHERE sourceId=? AND pathId=? AND relativePath=? AND isDirectory=0", &[Blob(digest), Integer(path.source_id), Integer(path.path_id), Text(&path.relative_path)])? != 1 {
                 return Err(Error::invalid("This source path changed during import; scan again"));
             }
@@ -588,7 +588,7 @@ impl LibraryRepository {
             song.sample_rate = audio.sample_rate.or(song.sample_rate);
             song.bit_depth = audio.bit_depth.or(song.bit_depth);
             song.song_key = crate::song_key(&song.artist, &song.title, &song.album);
-            let saved = crate::repository::store_song(db, &song, now, &mut self.song_fts)?;
+            let saved = crate::repository::store_song(db, &song, now, &mut self.song_fts, true)?;
             if saved.id != Some(id) {
                 return Err(Error::invalid("Deferred song identity changed"));
             }
@@ -729,19 +729,7 @@ impl LibraryRepository {
                     Ok(())
                 })?;
                 let Some((favorite, listed, twin)) = found else { continue };
-                match twin {
-                    Some(twin) => {
-                        if favorite {
-                            db.execute("UPDATE songs SET isFavorite=1 WHERE id=?", &[Integer(twin)])?;
-                        }
-                        db.execute("UPDATE OR IGNORE playlist_songs SET songId=? WHERE songId=?", &[Integer(twin), Integer(id)])?;
-                    }
-                    None if favorite || listed => continue,
-                    None => {}
-                }
-                db.execute("DELETE FROM playlist_songs WHERE songId=?", &[Integer(id)])?;
-                db.execute("DELETE FROM songs_fts WHERE songId=?", &[Integer(id)])?;
-                removed += db.execute("DELETE FROM songs WHERE id=?", &[Integer(id)])?;
+                removed += remove_missing_song(db, id, favorite, listed, twin)?;
             }
             Ok(removed)
         })
@@ -796,6 +784,31 @@ impl LibraryRepository {
         })?;
         Ok(rows)
     }
+}
+
+pub(crate) fn remove_missing_song(
+    db: &Connection,
+    id: i64,
+    favorite: bool,
+    listed: bool,
+    twin: Option<i64>,
+) -> Result<usize> {
+    match twin {
+        Some(twin) => {
+            if favorite {
+                db.execute("UPDATE songs SET isFavorite=1 WHERE id=?", &[Integer(twin)])?;
+            }
+            db.execute(
+                "UPDATE OR IGNORE playlist_songs SET songId=? WHERE songId=?",
+                &[Integer(twin), Integer(id)],
+            )?;
+        }
+        None if favorite || listed => return Ok(0),
+        None => {}
+    }
+    db.execute("DELETE FROM playlist_songs WHERE songId=?", &[Integer(id)])?;
+    db.execute("DELETE FROM songs_fts WHERE songId=?", &[Integer(id)])?;
+    db.execute("DELETE FROM songs WHERE id=?", &[Integer(id)])
 }
 
 fn store_paths(db: &Connection, paths: &[SourcePath]) -> Result<()> {
@@ -935,11 +948,12 @@ fn delete_source_rows(db: &Connection, id: i64) -> Result<()> {
         &[Integer(id)],
     )?;
     db.execute("DELETE FROM source_paths WHERE sourceId=?", &[Integer(id)])?;
+    db.execute("DELETE FROM remote_songs WHERE sourceId=?", &[Integer(id)])?;
     db.execute("DELETE FROM sources WHERE id=?", &[Integer(id)])?;
     Ok(())
 }
 
-fn require_source_version(db: &Connection, expected: &Source) -> Result<Source> {
+pub(crate) fn require_source_version(db: &Connection, expected: &Source) -> Result<Source> {
     let current = required(source(db, required(expected.id)?)?)?;
     if current.user_id != expected.user_id
         || current.dir_path != expected.dir_path

@@ -22,3 +22,9 @@ CREATE TABLE IF NOT EXISTS source_paths (
 CREATE VIRTUAL TABLE IF NOT EXISTS source_paths_fts USING fts5(
     pathId UNINDEXED, sourceId UNINDEXED, runId UNINDEXED, fullPath, fileName, tokenize='unicode61'
 );
+CREATE TABLE IF NOT EXISTS remote_songs (
+    sourceId INTEGER NOT NULL, remoteId TEXT NOT NULL, songKey INTEGER NOT NULL,
+    path TEXT, size INTEGER, suffix TEXT, duration REAL, coverArt TEXT, runId INTEGER NOT NULL,
+    PRIMARY KEY (sourceId,remoteId)
+);
+CREATE INDEX IF NOT EXISTS lw_remote_songs_key ON remote_songs(songKey);

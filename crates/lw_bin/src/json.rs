@@ -1,5 +1,4 @@
-//! A small JSON reader for the trusted reference fixture: objects keep their key order,
-//! numbers are f64, and a malformed document is an error, never a panic.
+//! A small JSON reader with ordered objects, f64 numbers and bounded nesting.
 #[derive(Debug, PartialEq)]
 pub enum Json {
     Null,
@@ -42,7 +41,7 @@ impl Json {
 
 pub fn parse(text: &str) -> Result<Json, String> {
     let mut p = (text.as_bytes(), 0usize);
-    let value = value(&mut p)?;
+    let value = value(&mut p, 0)?;
     ws(&mut p);
     if p.1 != p.0.len() {
         return Err("Trailing JSON data".into());
@@ -52,7 +51,7 @@ pub fn parse(text: &str) -> Result<Json, String> {
 
 type P<'a> = (&'a [u8], usize);
 fn ws(p: &mut P) {
-    while p.0.get(p.1).is_some_and(u8::is_ascii_whitespace) {
+    while matches!(p.0.get(p.1), Some(b' ' | b'\n' | b'\r' | b'\t')) {
         p.1 += 1;
     }
 }
@@ -65,9 +64,10 @@ fn eat(p: &mut P, byte: u8) -> Result<(), String> {
         Err(format!("Expected '{}' at byte {}", byte as char, p.1))
     }
 }
-fn value(p: &mut P) -> Result<Json, String> {
+fn value(p: &mut P, depth: usize) -> Result<Json, String> {
     ws(p);
     match p.0.get(p.1).copied() {
+        Some(b'{' | b'[') if depth == 64 => Err("JSON nesting exceeds 64 levels".into()),
         Some(b'{') => {
             p.1 += 1;
             let mut items = Vec::new();
@@ -80,7 +80,7 @@ fn value(p: &mut P) -> Result<Json, String> {
                 ws(p);
                 let key = string(p)?;
                 eat(p, b':')?;
-                items.push((key, value(p)?));
+                items.push((key, value(p, depth + 1)?));
                 ws(p);
                 match p.0.get(p.1) {
                     Some(b',') => p.1 += 1,
@@ -101,7 +101,7 @@ fn value(p: &mut P) -> Result<Json, String> {
                 return Ok(Json::Arr(items));
             }
             loop {
-                items.push(value(p)?);
+                items.push(value(p, depth + 1)?);
                 ws(p);
                 match p.0.get(p.1) {
                     Some(b',') => p.1 += 1,
@@ -126,27 +126,61 @@ fn value(p: &mut P) -> Result<Json, String> {
             p.1 += 4;
             Ok(Json::Null)
         }
-        Some(_) => {
-            let start = p.1;
-            while p.0.get(p.1).is_some_and(|b| b"+-.eE0123456789".contains(b)) {
-                p.1 += 1;
-            }
-            std::str::from_utf8(&p.0[start..p.1])
-                .ok()
-                .and_then(|s| s.parse().ok())
-                .map(Json::Num)
-                .ok_or_else(|| format!("Bad value at byte {start}"))
-        }
+        Some(_) => number(p),
         None => Err("Unexpected end of JSON".into()),
     }
 }
+
+fn number(p: &mut P) -> Result<Json, String> {
+    let start = p.1;
+    let bad_value = || format!("Bad value at byte {start}");
+    if p.0.get(p.1) == Some(&b'-') {
+        p.1 += 1;
+    }
+    if p.0.get(p.1) == Some(&b'0') {
+        p.1 += 1;
+    } else if !digits(p) {
+        return Err(bad_value());
+    }
+    if p.0.get(p.1) == Some(&b'.') {
+        p.1 += 1;
+        if !digits(p) {
+            return Err(bad_value());
+        }
+    }
+    if matches!(p.0.get(p.1), Some(b'e' | b'E')) {
+        p.1 += 1;
+        if matches!(p.0.get(p.1), Some(b'+' | b'-')) {
+            p.1 += 1;
+        }
+        if !digits(p) {
+            return Err(bad_value());
+        }
+    }
+    let n: f64 = std::str::from_utf8(&p.0[start..p.1])
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .ok_or_else(bad_value)?;
+    if !n.is_finite() {
+        return Err(bad_value());
+    }
+    Ok(Json::Num(n))
+}
+
+fn digits(p: &mut P) -> bool {
+    let start = p.1;
+    while p.0.get(p.1).is_some_and(u8::is_ascii_digit) {
+        p.1 += 1;
+    }
+    p.1 != start
+}
+
 fn string(p: &mut P) -> Result<String, String> {
     if p.0.get(p.1) != Some(&b'"') {
         return Err(format!("Expected string at byte {}", p.1));
     }
     p.1 += 1;
     let mut out: Vec<u8> = Vec::new();
-    let mut high: Option<u32> = None;
     loop {
         let byte = *p.0.get(p.1).ok_or("Unterminated string")?;
         p.1 += 1;
@@ -162,32 +196,40 @@ fn string(p: &mut P) -> Result<String, String> {
                     b'b' => '\u{8}',
                     b'f' => '\u{c}',
                     b'u' => {
-                        let hex = p.0.get(p.1..p.1 + 4).ok_or("Short \\u escape")?;
-                        let unit = u32::from_str_radix(
-                            std::str::from_utf8(hex).map_err(|e| e.to_string())?,
-                            16,
-                        )
-                        .map_err(|e| e.to_string())?;
-                        p.1 += 4;
-                        let code = match (high.take(), unit) {
-                            (Some(h), 0xDC00..=0xDFFF) => {
-                                0x10000 + ((h - 0xD800) << 10) + (unit - 0xDC00)
+                        let high = unicode_unit(p)?;
+                        let code = if (0xD800..=0xDBFF).contains(&high) {
+                            if !p.0[p.1..].starts_with(b"\\u") {
+                                return Err("Unpaired JSON surrogate".into());
                             }
-                            (_, 0xD800..=0xDBFF) => {
-                                high = Some(unit);
-                                continue;
+                            p.1 += 2;
+                            let low = unicode_unit(p)?;
+                            if !(0xDC00..=0xDFFF).contains(&low) {
+                                return Err("Unpaired JSON surrogate".into());
                             }
-                            _ => unit,
+                            0x10000 + ((high - 0xD800) << 10) + (low - 0xDC00)
+                        } else {
+                            high
                         };
                         char::from_u32(code).ok_or("Bad \\u escape")?
                     }
-                    other => other as char,
+                    b'"' | b'\\' | b'/' => escape as char,
+                    _ => return Err("Bad JSON escape".into()),
                 };
                 out.extend_from_slice(c.encode_utf8(&mut [0; 4]).as_bytes());
             }
+            0..=0x1f => return Err("Unescaped JSON control character".into()),
             _ => out.push(byte),
         }
     }
+}
+
+fn unicode_unit(p: &mut P) -> Result<u32, String> {
+    let hex = p.0.get(p.1..p.1 + 4).ok_or("Short \\u escape")?;
+    if !hex.iter().all(u8::is_ascii_hexdigit) {
+        return Err("Bad JSON Unicode escape".into());
+    }
+    p.1 += 4;
+    u32::from_str_radix(std::str::from_utf8(hex).unwrap(), 16).map_err(|e| e.to_string())
 }
 
 #[cfg(test)]
@@ -200,5 +242,32 @@ mod tests {
         assert_eq!(json.items("a").len(), 4);
         assert_eq!(json.str("s"), "x\u{b7}\u{1f600}\n");
         assert!(parse("{\"a\":1} x").is_err());
+    }
+
+    #[test]
+    fn limits_arrays_and_objects_to_64_levels() {
+        for (start, end) in [("[", "]"), (r#"{"x":"#, "}")] {
+            assert!(parse(&format!("{}null{}", start.repeat(64), end.repeat(64))).is_ok());
+            assert!(parse(&format!("{}null{}", start.repeat(65), end.repeat(65))).is_err());
+        }
+    }
+
+    #[test]
+    fn rejects_invalid_numbers_and_string_escapes() {
+        for invalid in [
+            "+1",
+            "1.",
+            ".5",
+            "01",
+            "1e",
+            "1e9999",
+            "\"\n\"",
+            r#""\x""#,
+            r#""\uD800""#,
+            r#""\u-123""#,
+        ] {
+            assert!(parse(invalid).is_err(), "{invalid:?}");
+        }
+        assert_eq!(parse(r#""\uD83D\uDE00""#).unwrap(), Json::Str("😀".into()));
     }
 }

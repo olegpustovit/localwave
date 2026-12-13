@@ -1,0 +1,237 @@
+//! OpenSubsonic's catalog is separate from the Swift-compatible song and source-path indexes.
+use crate::catalog::{remove_missing_song, require_source_version};
+use crate::models::{supports_audio, valid_relative_path};
+use crate::repository::{query_songs, required, store_song};
+use crate::{FileAvailability, FileState, LibraryRepository, Song, Source, hash_string, song_key};
+use Value::{Integer, Null, Real, Text};
+use lw_sqlite::{Connection, Error, Result, Value};
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+const SQLITE_INTERRUPT: i32 = 9;
+
+pub struct RemoteSong {
+    pub id: String,
+    pub title: String,
+    pub artist: String,
+    pub album: String,
+    pub album_artist: String,
+    pub track: Option<i64>,
+    pub disc_number: Option<i64>,
+    pub year: Option<i64>,
+    pub duration: Option<f64>,
+    pub size: Option<i64>,
+    pub suffix: String,
+    pub sampling_rate: Option<f64>,
+    pub bit_depth: Option<i64>,
+    pub cover_art: Option<String>,
+    pub path: Option<String>,
+}
+
+impl RemoteSong {
+    pub fn is_supported(&self) -> bool {
+        valid_relative_path(&self.id)
+            && self
+                .id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
+            && self.suffix.bytes().all(|b| b.is_ascii_alphanumeric())
+            && supports_audio(&format!("x.{}", self.suffix))
+            && self.size.is_none_or(|size| size >= 0)
+    }
+}
+
+impl LibraryRepository {
+    pub fn remote_song_for_key(&self, song_key: i64) -> Result<Option<(i64, String)>> {
+        let mut found = None;
+        self.db.query(
+            "SELECT sourceId,remoteId FROM remote_songs WHERE songKey=? ORDER BY sourceId,remoteId LIMIT 1",
+            &[Integer(song_key)],
+            &mut |row| {
+                found = Some((required(row.integer(0)?)?, required(row.text(1)?)?.into()));
+                Ok(())
+            },
+        )?;
+        Ok(found)
+    }
+
+    pub fn remote_backup_candidates(&self, source_id: i64) -> Result<Vec<Song>> {
+        query_songs(
+            &self.db,
+            "WHERE NOT EXISTS(SELECT 1 FROM sources src WHERE src.id=s.sourceId AND src.type='subsonic') AND NOT EXISTS(SELECT 1 FROM remote_songs r WHERE r.songKey=s.songKey AND r.sourceId=?) ORDER BY s.id",
+            &[Integer(source_id)],
+        )
+    }
+
+    /// Convert a server date to the millisecond precision of the sources table.
+    pub fn remote_scan_time(&self, timestamp: &str) -> Result<Option<f64>> {
+        let mut time = None;
+        self.db.query(
+            "SELECT ROUND((julianday(?) - 2440587.5) * 86400000) / 1000",
+            &[Text(timestamp)],
+            &mut |row| {
+                time = row.real(0)?;
+                Ok(())
+            },
+        )?;
+        Ok(time)
+    }
+
+    pub fn set_remote_sync_error(
+        &mut self,
+        expected: &Source,
+        message: Option<&str>,
+    ) -> Result<()> {
+        self.db.transaction(|db| {
+            let id = remote_source_id(db, expected)?;
+            db.execute(
+                "UPDATE sources SET syncError=? WHERE id=?",
+                &[message.map_or(Null, Text), Integer(id)],
+            )?;
+            Ok(())
+        })
+    }
+
+    /// Commit the page batches together so readers only see complete runs. None means cancelled.
+    pub fn publish_remote_scan(
+        &mut self,
+        expected: &Source,
+        pages: &[Vec<RemoteSong>],
+        scan_count: i64,
+        last_scan: f64,
+        now: f64,
+        cancelled: &AtomicBool,
+    ) -> Result<Option<usize>> {
+        let mut keys = HashMap::new();
+        for song in pages.iter().flatten() {
+            if !song.is_supported() {
+                return Err(Error::invalid("Invalid remote song"));
+            }
+            let key = song_key(&song.artist, &song.title, &song.album);
+            if keys.insert(song.id.as_str(), key).is_some() {
+                return Err(Error::invalid("Duplicate remote song ID"));
+            }
+        }
+        let result = self.db.transaction(|db| {
+            let id = remote_source_id(db, expected)?;
+            let mut last_run = 0;
+            db.query("SELECT COALESCE(MAX(runId),0) FROM remote_songs WHERE sourceId=?", &[Integer(id)], &mut |row| {
+                last_run = required(row.integer(0)?)?;
+                Ok(())
+            })?;
+            let run = last_run.checked_add(1).ok_or_else(|| Error::invalid("Remote scan identity exhausted"))?;
+            for page in pages {
+                check_cancelled(cancelled)?;
+                db.execute_batch("SAVEPOINT remote_page")?;
+                for song in page {
+                    let key = keys[song.id.as_str()];
+                    db.execute("INSERT INTO remote_songs(sourceId,remoteId,songKey,path,size,suffix,duration,coverArt,runId) VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT(sourceId,remoteId) DO UPDATE SET songKey=excluded.songKey,path=excluded.path,size=excluded.size,suffix=excluded.suffix,duration=excluded.duration,coverArt=excluded.coverArt,runId=excluded.runId", &[
+                        Integer(id), Text(&song.id), Integer(key), song.path.as_deref().map_or(Null, Text),
+                        song.size.map_or(Null, Integer), Text(&song.suffix), song.duration.map_or(Null, Real),
+                        song.cover_art.as_deref().map_or(Null, Text), Integer(run),
+                    ])?;
+                    if same_key_present(db, id, key, &keys)? {
+                        continue;
+                    }
+                    let mut saved = query_songs(db, "WHERE s.sourceId=? AND s.relativePath=? LIMIT 1", &[Integer(id), Text(&song.id)])?
+                        .pop()
+                        .unwrap_or_else(|| Song {
+                            path_hash: hash_string(&format!("{id}/{}", song.id)),
+                            created_at: now,
+                            source_id: Some(id),
+                            relative_path: Some(song.id.clone()),
+                            source_availability: Some(FileAvailability::InCloud),
+                            ..Song::default()
+                        });
+                    saved.song_key = key;
+                    saved.title.clone_from(&song.title);
+                    saved.artist.clone_from(&song.artist);
+                    saved.album.clone_from(&song.album);
+                    saved.album_artist.clone_from(&song.album_artist);
+                    saved.track_number = song.track;
+                    saved.disc_number = song.disc_number;
+                    saved.release_year = song.year;
+                    saved.duration = song.duration;
+                    saved.file_size = song.size;
+                    saved.file_extension = Some(song.suffix.clone());
+                    saved.sample_rate = song.sampling_rate;
+                    saved.bit_depth = song.bit_depth;
+                    store_song(db, &saved, now, &mut self.song_fts, false)?;
+                }
+                db.execute_batch("RELEASE remote_page")?;
+            }
+            check_cancelled(cancelled)?;
+            db.execute("DELETE FROM remote_songs WHERE sourceId=? AND runId<>?", &[Integer(id), Integer(run)])?;
+            let removed = prune_remote_songs(db, id)?;
+            let stamp = now.max(expected.updated_at.unwrap_or(expected.created_at) + 0.001);
+            db.execute("UPDATE sources SET totalPaths=?,syncError=NULL,lastSyncedAt=strftime('%Y-%m-%dT%H:%M:%f',?,'unixepoch'),updatedAt=strftime('%Y-%m-%dT%H:%M:%f',?,'unixepoch') WHERE id=?", &[Integer(scan_count), Real(last_scan), Real(stamp), Integer(id)])?;
+            check_cancelled(cancelled)?;
+            Ok(removed)
+        });
+        self.song_fts.invalidate();
+        match result {
+            Err(error) if error.code == SQLITE_INTERRUPT => Ok(None),
+            result => result.map(Some),
+        }
+    }
+}
+
+fn check_cancelled(cancelled: &AtomicBool) -> Result<()> {
+    if cancelled.load(Ordering::Relaxed) {
+        Err(Error {
+            code: SQLITE_INTERRUPT,
+            message: "Remote scan cancelled".into(),
+        })
+    } else {
+        Ok(())
+    }
+}
+
+fn remote_source_id(db: &Connection, expected: &Source) -> Result<i64> {
+    let source = require_source_version(db, expected)?;
+    if source.source_type.as_deref() != Some("subsonic")
+        || source.last_synced_at != expected.last_synced_at
+        || source.total_paths != expected.total_paths
+    {
+        return Err(Error::invalid(
+            "This server source changed during sync; try again",
+        ));
+    }
+    required(source.id)
+}
+
+fn same_key_present(db: &Connection, id: i64, key: i64, keys: &HashMap<&str, i64>) -> Result<bool> {
+    let mut present = false;
+    db.query(
+        "SELECT sourceId,relativePath,localFilePath IS NOT NULL FROM songs WHERE songKey=?",
+        &[Integer(key)],
+        &mut |row| {
+            // A vanished or retagged ID must not suppress a new row for its old key.
+            present |= row.integer(0)? != Some(id)
+                || row.integer(2)? == Some(1)
+                || row.text(1)?.and_then(|path| keys.get(path)) == Some(&key);
+            Ok(())
+        },
+    )?;
+    Ok(present)
+}
+
+fn prune_remote_songs(db: &Connection, source_id: i64) -> Result<usize> {
+    let mut missing = Vec::new();
+    db.query("SELECT s.id,s.isFavorite,EXISTS(SELECT 1 FROM playlist_songs WHERE songId=s.id),
+        (SELECT g.id FROM songs g LEFT JOIN sources src ON src.id=g.sourceId
+         WHERE g.songKey=s.songKey AND g.id<>s.id AND (g.localFilePath IS NOT NULL OR src.type IS NOT 'subsonic'
+           OR EXISTS(SELECT 1 FROM remote_songs r WHERE r.sourceId=g.sourceId AND r.remoteId=g.relativePath))
+         ORDER BY g.id LIMIT 1)
+        FROM songs s WHERE s.sourceId=? AND s.localFilePath IS NULL AND s.fileState<>?
+          AND NOT EXISTS(SELECT 1 FROM remote_songs r WHERE r.sourceId=s.sourceId AND r.remoteId=s.relativePath)",
+        &[Integer(source_id), Integer(FileState::Copied as i64)], &mut |row| {
+            missing.push((required(row.integer(0)?)?, row.integer(1)? == Some(1), row.integer(2)? == Some(1), row.integer(3)?));
+            Ok(())
+        })?;
+    let mut removed = 0;
+    for (id, favorite, listed, twin) in missing {
+        removed += remove_missing_song(db, id, favorite, listed, twin)?;
+    }
+    Ok(removed)
+}

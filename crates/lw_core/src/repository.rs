@@ -204,7 +204,7 @@ impl LibraryRepository {
     pub fn upsert_song(&mut self, song: &Song, now: f64) -> Result<Song> {
         let result = self
             .db
-            .transaction(|db| store_song(db, song, now, &mut self.song_fts));
+            .transaction(|db| store_song(db, song, now, &mut self.song_fts, true));
         if result.is_err() {
             self.song_fts.invalidate();
         }
@@ -510,6 +510,7 @@ pub(crate) fn store_song(
     song: &Song,
     now: f64,
     fts: &mut SongSearchRows,
+    match_by_key: bool,
 ) -> Result<Song> {
     if song
         .relative_path
@@ -533,7 +534,7 @@ pub(crate) fn store_song(
             },
         )?;
     }
-    if id.is_none() {
+    if id.is_none() && match_by_key {
         db.query(
             "SELECT id FROM songs WHERE songKey=? LIMIT 1",
             &[Integer(song.song_key)],
@@ -594,7 +595,11 @@ fn store_fts(
     Ok(())
 }
 
-fn query_songs(db: &Connection, clause: &str, parameters: &[Value<'_>]) -> Result<Vec<Song>> {
+pub(crate) fn query_songs(
+    db: &Connection,
+    clause: &str,
+    parameters: &[Value<'_>],
+) -> Result<Vec<Song>> {
     let mut songs = Vec::new();
     db.query(
         &format!("SELECT {SONG_COLUMNS} FROM songs s {clause}"),

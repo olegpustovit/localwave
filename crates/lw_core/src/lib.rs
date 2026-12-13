@@ -12,6 +12,7 @@ pub mod player;
 pub mod preferences;
 pub mod query;
 pub mod queue;
+pub mod remote;
 pub mod repository;
 pub mod waveform;
 

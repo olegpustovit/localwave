@@ -1,0 +1,40 @@
+{
+  "subsonic-response": {
+    "status": "ok",
+    "version": "1.16.1",
+    "type": "navidrome",
+    "serverVersion": "0.65.0 (b2debbb3)",
+    "openSubsonic": true,
+    "searchResult3": {
+      "song": [
+        {
+          "id": "24mrCYwwVoFWZqwIFpN67r",
+          "title": "1 10 On My Own A96964F9-191C-423F-99C5-F89A816A9E5A",
+          "album": "[Unknown Album]",
+          "artist": "[Unknown Artist]",
+          "suffix": "mp3",
+          "path": "[Unknown Artist]/[Unknown Album]/1 10 On My Own A96964F9-191C-423F-99C5-F89A816A9E5A.mp3",
+          "samplingRate": 0,
+          "bitDepth": 0,
+          "displayAlbumArtist": "[Unknown Artist]"
+        },
+        {
+          "id": "08Qj2aBVTHhOjQd0t09nna",
+          "title": "FLAC Fixture",
+          "album": "Import Test",
+          "artist": "LocalWave Tests",
+          "track": 3,
+          "year": 2026,
+          "coverArt": "dc-3GoAt6KhVZ49yZvfYg4t4X:2",
+          "size": 11114,
+          "suffix": "flac",
+          "path": "Test Ensemble/Import Test/02-03 - FLAC Fixture.flac",
+          "discNumber": 2,
+          "samplingRate": 44100,
+          "bitDepth": 16,
+          "displayAlbumArtist": "Test Ensemble"
+        }
+      ]
+    }
+  }
+}

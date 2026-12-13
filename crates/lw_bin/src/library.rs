@@ -21,6 +21,7 @@ mod selection;
 pub use selection::MusicSelection;
 mod sources;
 pub use sources::SourceAccount;
+pub mod subsonic;
 mod waveform;
 pub use cache::CopySummary;
 pub use playback::PreparedPlayback;
