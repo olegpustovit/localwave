@@ -117,6 +117,7 @@ pub(super) struct Inbox {
     pub(super) ack: Option<Ack>,
     pub(super) output: Option<Output>,
     pub(super) fault: Option<io::Error>,
+    pub(super) stream_cache: Option<io::Result<crate::library::StreamCacheCopy>>,
     pub(super) status: Status,
     pub(super) closed: bool,
     pub(super) stop_requested: bool,

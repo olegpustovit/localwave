@@ -13,36 +13,49 @@ static double seconds(CMTime time) { double value = CMTimeGetSeconds(time); retu
 @interface LWPreparedPlayerItem : NSObject
 @property(nonatomic, strong) AVPlayerItem *item;
 @property(nonatomic) uint64_t token, occurrence, generation;
-@property(nonatomic) BOOL consumed, reportedFailure, reportedCompletion, reportedStart, discarded;
+@property(nonatomic) BOOL consumed, reportedFailure, reportedCompletion, reportedStart, discarded, remote;
 @end
 @implementation LWPreparedPlayerItem
 @end
 
-void *lw_player_prepare(const char *path, uint64_t token, uint64_t occurrence, int knownLocal, int (*cancelled)(void *), void *user, char **error) {
+void *lw_player_prepare(const char *path, uint64_t token, uint64_t occurrence, int knownLocal, int remote, int (*cancelled)(void *), void *user, char **error) {
     @autoreleasepool {
         if (NSThread.isMainThread) { fail(error, @"Audio preparation must run on a worker thread"); return NULL; }
         if (!token || !occurrence) { fail(error, @"Playback identities must be nonzero"); return NULL; }
         if (cancelled(user)) { fail(error, @"Audio preparation was cancelled"); return NULL; }
-        LWFileInfo info;
-        if (!lw_file_probe(path, knownLocal, &info, error)) return NULL;
-        if (info.availability == 2 || (info.provider && info.availability == 0)) { fail(error, @"Playback source is not confirmed local"); return NULL; }
-        NSURL *url = [NSURL fileURLWithPath:[NSString stringWithUTF8String:path]];
-        NSError *failure = nil;
-        NSDictionary *attributes = [NSFileManager.defaultManager attributesOfItemAtPath:url.path error:&failure];
-        if (![attributes[NSFileType] isEqual:NSFileTypeRegular]) { fail(error, failure.localizedDescription ?: @"Playback source must be a regular file"); return NULL; }
-        AVURLAsset *asset = [AVURLAsset URLAssetWithURL:url options:nil];
-        dispatch_semaphore_t ready = dispatch_semaphore_create(0);
-        [asset loadValuesAsynchronouslyForKeys:@[@"playable"] completionHandler:^{ dispatch_semaphore_signal(ready); }];
-        uint64_t deadline = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) + 3 * NSEC_PER_SEC;
-        while (dispatch_semaphore_wait(ready, dispatch_time(DISPATCH_TIME_NOW, 10 * NSEC_PER_MSEC))) {
-            if (cancelled(user) || clock_gettime_nsec_np(CLOCK_UPTIME_RAW) >= deadline) { [asset cancelLoading]; fail(error, cancelled(user) ? @"Audio preparation was cancelled" : @"Audio preparation timed out"); return NULL; }
+        NSURL *url;
+        if (remote) {
+            url = [NSURL URLWithString:[NSString stringWithUTF8String:path]];
+            if (![url.scheme isEqualToString:@"https"] || !url.host.length || url.user || url.password) {
+                fail(error, @"Invalid HTTPS playback URL"); return NULL;
+            }
+        } else {
+            LWFileInfo info;
+            if (!lw_file_probe(path, knownLocal, &info, error)) return NULL;
+            if (info.availability == 2 || (info.provider && info.availability == 0)) { fail(error, @"Playback source is not confirmed local"); return NULL; }
+            url = [NSURL fileURLWithPath:[NSString stringWithUTF8String:path]];
+            NSError *failure = nil;
+            NSDictionary *attributes = [NSFileManager.defaultManager attributesOfItemAtPath:url.path error:&failure];
+            if (![attributes[NSFileType] isEqual:NSFileTypeRegular]) { fail(error, failure.localizedDescription ?: @"Playback source must be a regular file"); return NULL; }
         }
-        if (cancelled(user)) { fail(error, @"Audio preparation was cancelled"); return NULL; }
-        if ([asset statusOfValueForKey:@"playable" error:&failure] != AVKeyValueStatusLoaded || !asset.playable) { fail(error, failure.localizedDescription ?: @"The audio file could not be decoded"); return NULL; }
+        AVURLAsset *asset = [AVURLAsset URLAssetWithURL:url options:nil];
+        // AVPlayer loads remote assets asynchronously after installation.
+        if (!remote) {
+            NSError *failure = nil;
+            dispatch_semaphore_t ready = dispatch_semaphore_create(0);
+            [asset loadValuesAsynchronouslyForKeys:@[@"playable"] completionHandler:^{ dispatch_semaphore_signal(ready); }];
+            uint64_t deadline = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) + 3 * NSEC_PER_SEC;
+            while (dispatch_semaphore_wait(ready, dispatch_time(DISPATCH_TIME_NOW, 10 * NSEC_PER_MSEC))) {
+                if (cancelled(user) || clock_gettime_nsec_np(CLOCK_UPTIME_RAW) >= deadline) { [asset cancelLoading]; fail(error, cancelled(user) ? @"Audio preparation was cancelled" : @"Audio preparation timed out"); return NULL; }
+            }
+            if (cancelled(user)) { fail(error, @"Audio preparation was cancelled"); return NULL; }
+            if ([asset statusOfValueForKey:@"playable" error:&failure] != AVKeyValueStatusLoaded || !asset.playable) { fail(error, failure.localizedDescription ?: @"The audio file could not be decoded"); return NULL; }
+        }
         LWPreparedPlayerItem *prepared = [LWPreparedPlayerItem new];
         prepared.item = [AVPlayerItem playerItemWithAsset:asset];
         prepared.token = token;
         prepared.occurrence = occurrence;
+        prepared.remote = remote != 0;
         return (__bridge_retained void *)prepared;
     }
 }
@@ -91,7 +104,10 @@ void lw_player_prepared_release(void *raw) { @autoreleasepool { id object = CFBr
     event->occurrence = item.occurrence;
     event->status = item ? (int)item.item.status : (int)self.engine.timeControlStatus;
     event->seconds = item ? seconds(item.item.duration) : 0;
-    const char *message = error.localizedDescription.UTF8String;
+    // AVFoundation errors can include the authenticated URL.
+    const char *message = kind == 6 ? "The audio engine failed"
+        : (item.remote && error) ? "Could not play audio from the server"
+        : error.localizedDescription.UTF8String;
     if (message) {
         size_t length = MIN(strlen(message), sizeof(event->message) - 1);
         while (length && ((unsigned char)message[length] & 0xc0) == 0x80) length--;

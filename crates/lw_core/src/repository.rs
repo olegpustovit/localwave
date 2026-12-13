@@ -4,7 +4,7 @@
 //! occurrences without redundant model copies; avoid correlated per-song album scans and repeated
 //! UNINDEXED FTS identifier scans during batch import.
 //!
-use crate::{FileAvailability, FileState, Song};
+use crate::{FileAvailability, FileState, Song, Source};
 use Value::{Blob, Integer, Null, Real, Text};
 use lw_sqlite::{Connection, Error, Result, Row, Value};
 use std::collections::HashMap;
@@ -481,26 +481,65 @@ impl LibraryRepository {
         if expected.file_state == FileState::Failed {
             return Ok(false);
         }
-        self.update_playback_file_state(expected, FileState::Failed)
+        self.update_playback_file(
+            expected,
+            FileState::Failed,
+            expected.local_file_path.as_deref(),
+            None,
+        )
     }
 
     pub fn recover_playback_file(&self, expected: &Song) -> Result<bool> {
         if expected.file_state != FileState::Failed || expected.local_file_path.is_none() {
             return Ok(false);
         }
-        self.update_playback_file_state(expected, FileState::Copied)
+        self.update_playback_file(
+            expected,
+            FileState::Copied,
+            expected.local_file_path.as_deref(),
+            None,
+        )
     }
 
-    fn update_playback_file_state(&self, expected: &Song, state: FileState) -> Result<bool> {
+    pub fn save_stream_cache(
+        &self,
+        expected: &Song,
+        path: &str,
+        source: &Source,
+        remote_id: &str,
+    ) -> Result<bool> {
+        let source_id = source
+            .id
+            .ok_or_else(|| Error::invalid("Unsaved server source"))?;
+        self.update_playback_file(
+            expected,
+            FileState::Copied,
+            Some(path),
+            Some((source_id, &source.dir_path, remote_id)),
+        )
+    }
+
+    fn update_playback_file(
+        &self,
+        expected: &Song,
+        state: FileState,
+        path: Option<&str>,
+        server: Option<(i64, &str, &str)>,
+    ) -> Result<bool> {
         let id = expected
             .id
             .ok_or_else(|| Error::invalid("Unsaved playback file"))?;
+        let (source, directory, remote) = server.map_or((Null, Null, Null), |(id, dir, remote)| {
+            (Integer(id), Text(dir), Text(remote))
+        });
         // An old native item must not label a replacement cache or a newer import as failed.
-        Ok(self.db.execute("UPDATE songs SET fileState=? WHERE id=? AND songKey=? AND pathHash=? AND createdAt=? AND updatedAt IS ? AND fileState=? AND localFilePath IS ? AND sourceId IS ? AND relativePath IS ? AND bookmark IS ? AND fileSize IS ? AND sourceAvailability IS ?", &[
-            Integer(state as i64), Integer(id), Integer(expected.song_key), Integer(expected.path_hash), Real(expected.created_at),
+        Ok(self.db.execute("UPDATE songs SET localFilePath=?,fileState=? WHERE id=? AND songKey=? AND pathHash=? AND createdAt=? AND updatedAt IS ? AND fileState=? AND localFilePath IS ? AND sourceId IS ? AND relativePath IS ? AND bookmark IS ? AND fileSize IS ? AND sourceAvailability IS ?
+            AND (? IS NULL OR EXISTS(SELECT 1 FROM sources src JOIN remote_songs r ON r.sourceId=src.id WHERE src.id=? AND src.type='subsonic' AND src.dirPath=? AND r.remoteId=? AND r.songKey=songs.songKey))", &[
+            path.map_or(Null, Text), Integer(state as i64), Integer(id), Integer(expected.song_key), Integer(expected.path_hash), Real(expected.created_at),
             expected.updated_at.map_or(Null, Real), Integer(expected.file_state as i64), expected.local_file_path.as_deref().map_or(Null, Text),
             expected.source_id.map_or(Null, Integer), expected.relative_path.as_deref().map_or(Null, Text), expected.bookmark.as_deref().map_or(Null, Blob),
             expected.file_size.map_or(Null, Integer), expected.source_availability.map_or(Null, |value| Text(value.as_str())),
+            source, source, directory, remote,
         ])? != 0)
     }
 }

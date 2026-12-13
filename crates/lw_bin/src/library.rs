@@ -21,10 +21,12 @@ mod selection;
 pub use selection::MusicSelection;
 mod sources;
 pub use sources::SourceAccount;
+mod stream_cache;
 pub mod subsonic;
 mod waveform;
 pub use cache::CopySummary;
 pub use playback::PreparedPlayback;
+pub(crate) use stream_cache::StreamCacheCopy;
 
 struct Root {
     bookmark: Vec<u8>,

@@ -299,6 +299,18 @@ impl Worker {
                             if next.download_ahead != self.settings.download_ahead {
                                 self.deferred = [None; 3];
                             }
+                            if next.simulate_no_network != self.settings.simulate_no_network {
+                                self.deferred = [None; 3];
+                                self.session.invalidate_upcoming();
+                                if next.simulate_no_network
+                                    && let Some(ticket) = self.session.current_ticket()
+                                    && self.library.remote_playback(ticket.token)
+                                    && let Some(retry) = self.session.retry_installed_file(ticket)
+                                {
+                                    self.seek = Some((retry.entry.id, self.native.position));
+                                    self.action(Action::Load(retry));
+                                }
+                            }
                             self.settings = next;
                             self.settings_message = self.empty.clone();
                         }

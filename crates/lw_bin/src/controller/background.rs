@@ -1,7 +1,78 @@
 //! Background cache/waveform work yields to playback preparation and controls.
 use super::*;
 
+pub(super) struct StreamTransfer {
+    cancelled: Arc<std::sync::atomic::AtomicBool>,
+    thread: std::thread::JoinHandle<()>,
+}
+
 impl Worker {
+    pub(super) fn stop_stream_cache(&mut self) {
+        if let Some(transfer) = self.stream_cache.take() {
+            transfer.cancelled.store(true, Ordering::Relaxed);
+            let _ = transfer.thread.join();
+            let result = self.shared.inbox.lock().unwrap().stream_cache.take();
+            drop(result);
+        }
+    }
+
+    pub(super) fn update_stream_cache(&mut self) {
+        let result = self.shared.inbox.lock().unwrap().stream_cache.take();
+        if let Some(result) = result {
+            // Posting the result is the transfer thread's last operation.
+            self.stream_cache = None;
+            match result.and_then(|copy| self.library.save_stream_cache(copy)) {
+                Ok(Some(song)) => {
+                    if self
+                        .session
+                        .queue()
+                        .current()
+                        .is_some_and(|entry| entry.song_id == song)
+                    {
+                        self.waveform_key = None;
+                        self.info_dirty = true;
+                    }
+                    self.storage_pending = true;
+                    self.dirty_catalog();
+                }
+                Ok(None) => {}
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                Err(error) => eprintln!("LocalWave server cache transfer: {}", error.kind()),
+            }
+        }
+        if self.settings.simulate_no_network {
+            if let Some(transfer) = &self.stream_cache {
+                transfer.cancelled.store(true, Ordering::Relaxed);
+            }
+            return;
+        }
+        if self.stream_cache.is_some() {
+            return;
+        }
+        let job = match self.library.take_stream_cache(self.native.token) {
+            Ok(Some(job)) => job,
+            Ok(None) => return,
+            Err(error) => {
+                eprintln!("LocalWave server cache request: {}", error.kind());
+                return;
+            }
+        };
+        let shared = self.shared.clone();
+        let cancelled = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stopping = cancelled.clone();
+        match std::thread::Builder::new()
+            .name("localwave-stream-cache".into())
+            .spawn(move || {
+                let result = job.download(&stopping);
+                let mut inbox = shared.inbox.lock().unwrap();
+                inbox.stream_cache = Some(result);
+                shared.changed.notify_one();
+            }) {
+            Ok(thread) => self.stream_cache = Some(StreamTransfer { cancelled, thread }),
+            Err(error) => eprintln!("LocalWave server cache worker: {}", error.kind()),
+        }
+    }
+
     pub(super) fn load_share(&mut self) {
         let Some((songs, anchor)) = self.share_pending.take() else {
             return;

@@ -58,6 +58,41 @@ pub(in crate::library) fn download(
     http::download(&url, destination, cancelled, progress)
 }
 
+pub(in crate::library) fn open_playback(
+    source: &Source,
+    remote_id: &str,
+    fallback: bool,
+    token: u64,
+    occurrence: u64,
+    cancelled: &AtomicBool,
+) -> io::Result<lw_apple_sys::player::Prepared> {
+    open_playback_with(
+        &load_server(source)?,
+        remote_id,
+        fallback,
+        token,
+        occurrence,
+        cancelled,
+    )
+}
+
+fn open_playback_with(
+    server: &Server,
+    remote_id: &str,
+    fallback: bool,
+    token: u64,
+    occurrence: u64,
+    cancelled: &AtomicBool,
+) -> io::Result<lw_apple_sys::player::Prepared> {
+    let salt = Server::salt()?;
+    let url = if fallback {
+        server.url("download", &[("id", remote_id)], &salt)
+    } else {
+        server.url("stream", &[("id", remote_id), ("format", "raw")], &salt)
+    };
+    lw_apple_sys::player::Prepared::open_remote(&url, token, occurrence, cancelled)
+}
+
 fn load_server(source: &Source) -> io::Result<Server> {
     let id = server_id(source)?;
     let password = keychain::load(SERVICE, &id.to_string())?.ok_or_else(|| {
@@ -600,29 +635,68 @@ mod tests {
         let thumb = worker.artwork_thumbnail(cover, 32).unwrap();
         assert_eq!((thumb.width, thumb.height), (8, 4));
         assert!(worker.load_settings().download_ahead);
-        assert!(!worker.may_prepare_ahead(id, 3.0).unwrap());
+        assert!(worker.may_prepare_ahead(id, 3.0).unwrap());
         let prepared = worker
-            .prepare_playback_with(
-                id,
-                1,
-                1,
-                3.0,
-                &cancelled,
-                &mut |server, remote, destination, _, _| {
-                    assert_eq!(server.id, source.id);
-                    assert_eq!(remote, "first");
-                    assert_eq!(destination.extension().unwrap(), "m4a");
-                    let audio = include_bytes!(
-                        "../../../../../Tests/LocalWaveDataTests/Fixtures/tagged-m4a.m4a"
-                    );
-                    fs::write(destination, audio)?;
-                    Ok(audio.len() as u64)
-                },
-            )
+            .prepare_playback_with(id, 1, 1, 3.0, &cancelled, false, |source, remote| {
+                assert_eq!(source.source_type.as_deref(), Some("subsonic"));
+                assert_eq!(remote, "first");
+                open_playback_with(&server, remote, false, 1, 1, &cancelled)
+            })
             .unwrap();
         assert_eq!(prepared.item.token(), 1);
-        assert_eq!(prepared.song.file_state, FileState::Copied);
-        assert!(worker.may_prepare_ahead(id, 3.0).unwrap());
+        assert!(prepared.path.is_none());
+        assert_eq!(prepared.song.file_state, FileState::BookmarkOnly);
+        assert!(worker.retry_remote_playback(1));
+        assert!(worker.take_stream_cache(1).unwrap().is_none());
+        worker.set_active_playback(Some(1)).unwrap();
+        assert!(worker.record_playback_start(1, 3.0).unwrap());
+        assert!(!worker.record_playback_start(1, 3.0).unwrap());
+        assert!(!worker.retry_remote_playback(1));
+        let job = worker.take_stream_cache(1).unwrap().unwrap();
+        assert!(worker.take_stream_cache(1).unwrap().is_none());
+        let copied = job
+            .download_with(&cancelled, &mut |server, remote, destination, _, _| {
+                assert_eq!(server.id, source.id);
+                assert_eq!(remote, "first");
+                assert_eq!(destination.extension().unwrap(), "m4a");
+                let audio = include_bytes!(
+                    "../../../../../Tests/LocalWaveDataTests/Fixtures/tagged-m4a.m4a"
+                );
+                fs::write(destination, audio)?;
+                Ok(audio.len() as u64)
+            })
+            .unwrap();
+        assert_eq!(worker.save_stream_cache(copied).unwrap(), Some(id));
+        assert!(worker.remote_playback(1));
+        assert!(!worker.record_playback_failure(1).unwrap());
+        assert_eq!(worker.enforce_cache_bytes(0).unwrap().files, 0);
+
+        worker.preferences.set_no_network(true);
+        let cached = worker
+            .prepare_playback_with(id, 2, 2, 3.0, &cancelled, false, |_, _| {
+                panic!("a cached song must open a local item")
+            })
+            .unwrap();
+        assert!(cached.path.as_ref().is_some_and(|path| path.is_file()));
+        assert_eq!(cached.song.file_state, FileState::Copied);
+        assert!(!worker.remote_playback(2));
+        let offline = worker
+            .prepare_playback_with(second.id.unwrap(), 3, 3, 3.0, &cancelled, false, |_, _| {
+                panic!("offline playback must not construct a remote item")
+            })
+            .err()
+            .unwrap();
+        assert_eq!(offline.kind(), io::ErrorKind::NotConnected);
+        assert_eq!(
+            worker
+                .repository
+                .get_song(second.id.unwrap())
+                .unwrap()
+                .unwrap()
+                .file_state,
+            FileState::BookmarkOnly
+        );
+        worker.preferences.set_no_network(false);
 
         let revised = PAGE.replace("\"duration\":118", "\"duration\":120");
         let next_status = STATUS.replace("\"lastScan\":2", "\"lastScan\":4");

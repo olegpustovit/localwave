@@ -27,7 +27,7 @@ int lw_waveform_decode(const char *path, int known_local, const LWFileInfo *expe
 void lw_sha256(const unsigned char *bytes, uint32_t length, unsigned char digest[32]);
 typedef struct { int kind, status; uint64_t generation, token, occurrence; double seconds; char message[1024]; } LWPlayerEvent;
 typedef struct { uint64_t generation, token, occurrence, queued[3]; double position, duration; float rate, volume; int status, time_control; } LWPlayerSnapshot;
-void *lw_player_prepare(const char *path, uint64_t token, uint64_t occurrence, int known_local, int (*cancelled)(void *), void *user, char **error);
+void *lw_player_prepare(const char *path, uint64_t token, uint64_t occurrence, int known_local, int remote, int (*cancelled)(void *), void *user, char **error);
 void lw_player_prepared_release(void *prepared);
 void *lw_player_create(char **error);
 int lw_player_replace(void *player, uint64_t generation, void *prepared, char **error);

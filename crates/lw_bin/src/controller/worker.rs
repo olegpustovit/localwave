@@ -62,6 +62,8 @@ pub(super) struct Worker {
     pub(super) active: Option<u64>,
     pub(super) empty_from: Option<u64>,
     pub(super) deferred: [Option<Ticket>; 3],
+    pub(super) stream_fallbacks: [Option<(Ticket, Ticket)>; 3],
+    pub(super) stream_cache: Option<super::background::StreamTransfer>,
 }
 pub(super) fn now() -> f64 {
     SystemTime::now()
@@ -150,6 +152,8 @@ impl Worker {
                 active: None,
                 empty_from: None,
                 deferred: [None; 3],
+                stream_fallbacks: [None; 3],
+                stream_cache: None,
             })
         };
         let mut worker = match setup() {
@@ -185,6 +189,7 @@ impl Worker {
                 inbox = shared.changed.wait(inbox).unwrap();
             }
         }
+        worker.stop_stream_cache();
         let _ = worker.library.release_all_playback();
         let retired = {
             let mut inbox = shared.inbox.lock().unwrap();
@@ -280,6 +285,7 @@ impl Worker {
                 self.saved.current_index = index;
             }
             self.retire()?;
+            self.update_stream_cache();
             if self.library.take_playback_file_changes() {
                 self.dirty_catalog();
             }
@@ -359,6 +365,7 @@ impl Worker {
                 && inbox.events.is_empty()
                 && inbox.ack.is_none()
                 && inbox.fault.is_none()
+                && inbox.stream_cache.is_none()
                 && !inbox.dirty
                 && inbox.retired_catalog.is_none()
             {
@@ -419,6 +426,7 @@ impl Worker {
         let volume = self.saved.volume.unwrap_or(1.0);
         if self.native.token != 0
             && (self.volume_last || self.native.volume == volume)
+            && (self.native.status == 1 || !self.library.remote_playback(self.native.token))
             && let Some(seconds) = self.queued_seek()
         {
             self.seek = None;
@@ -578,12 +586,16 @@ impl Worker {
             self.session.retry_request(ticket);
             return Ok(true);
         }
-        match self.library.prepare_playback(
+        match self.library.prepare_playback_endpoint(
             ticket.entry.song_id,
             ticket.token,
             ticket.entry.id,
             now(),
             &self.shared.cancelled,
+            self.stream_fallbacks
+                .iter()
+                .flatten()
+                .any(|(_, retry)| *retry == ticket),
         ) {
             Ok(prepared) => {
                 let slot = self

@@ -19,6 +19,7 @@
 //! Compare prepared canonical path/import version against the row before leasing; replacements
 //! retry instead of opening old bytes for a new row.
 //! Enrich deferred tags on the selected lease after submitting native playback intent.
+//! HTTPS items have no local path until a separate worker stages their cache copy.
 //!
 use super::{LibraryWorker, check, database_error, db, subsonic};
 use lw_apple_sys::{audio, player::Prepared};
@@ -31,18 +32,61 @@ use std::sync::atomic::AtomicBool;
 pub struct PreparedPlayback {
     pub item: Prepared,
     pub song: Song,
-    pub path: PathBuf,
+    pub path: Option<PathBuf>,
 }
 
 pub(super) struct Lease {
     song_id: i64,
     expected: Song,
-    path: PathBuf,
+    path: Option<PathBuf>,
+    remote: Option<(lw_core::Source, String)>,
+    fallback: bool,
     counted: bool,
     tags_pending: bool,
 }
 
 impl LibraryWorker {
+    pub(crate) fn remote_playback(&self, token: u64) -> bool {
+        self.playback_files
+            .get(&token)
+            .is_some_and(|lease| lease.path.is_none())
+    }
+
+    pub(crate) fn retry_remote_playback(&self, token: u64) -> bool {
+        self.playback_files
+            .get(&token)
+            .is_some_and(|lease| lease.path.is_none() && !lease.fallback && !lease.counted)
+    }
+
+    pub(crate) fn take_stream_cache(
+        &mut self,
+        token: u64,
+    ) -> io::Result<Option<super::stream_cache::StreamCacheJob>> {
+        let Some(lease) = self
+            .playback_files
+            .get_mut(&token)
+            .filter(|lease| lease.counted)
+        else {
+            return Ok(None);
+        };
+        let Some((source, remote_id)) = lease.remote.take() else {
+            return Ok(None);
+        };
+        let extension = self
+            .repository
+            .remote_song_suffix(source.id.unwrap(), &remote_id)
+            .map_err(db)?
+            .or_else(|| lease.expected.file_extension.clone())
+            .ok_or_else(|| io::Error::other("Server audio format is missing"))?;
+        Ok(Some(super::stream_cache::StreamCacheJob {
+            song: lease.expected.clone(),
+            source,
+            remote_id,
+            extension,
+            music: super::cache::music_root(&self.paths.documents)?,
+        }))
+    }
+
     pub fn playback_song(&self, token: u64) -> Option<&Song> {
         self.playback_files.get(&token).map(|lease| &lease.expected)
     }
@@ -72,6 +116,9 @@ impl LibraryWorker {
         };
         let result = (|| -> io::Result<Option<Song>> {
             check(cancelled)?;
+            let Some(path) = lease.path.as_deref() else {
+                return Ok(None);
+            };
             let song = &lease.expected;
             let (Some(source_id), Some(relative)) = (song.source_id, song.relative_path.as_deref())
             else {
@@ -89,7 +136,7 @@ impl LibraryWorker {
             };
             if !indexed.is_audio()
                 || !lw_core::models::valid_relative_path(relative)
-                || lease.path.parent() != Some(&super::cache::music_root(&self.paths.documents)?)
+                || path.parent() != Some(&super::cache::music_root(&self.paths.documents)?)
             {
                 return Ok(None);
             }
@@ -111,14 +158,14 @@ impl LibraryWorker {
                 return Ok(None);
             }
             let (audio, tags_read) = super::files::read_audio(
-                &lease.path,
+                path,
                 &indexed.name,
                 &self.paths.documents,
                 true,
                 cancelled,
             )?;
             if !tags_read
-                || lease.path.file_stem().and_then(|stem| stem.to_str())
+                || path.file_stem().and_then(|stem| stem.to_str())
                     != Some(lw_core::import::hex_digest(&audio.sha256).as_str())
             {
                 return Ok(None);
@@ -182,25 +229,8 @@ impl LibraryWorker {
         let Some(song) = self.repository.get_song(song_id).map_err(db)? else {
             return Ok(false);
         };
-        if self.load_settings().download_ahead {
-            let source = song
-                .source_id
-                .map(|id| self.repository.source(id))
-                .transpose()
-                .map_err(db)?
-                .flatten();
-            let is_server =
-                source.is_some_and(|source| source.source_type.as_deref() == Some("subsonic"));
-            // shortcut: defer uncached server downloads until selected, move download-ahead to a separate worker when needed.
-            if !is_server
-                && self
-                    .repository
-                    .remote_song_for_key(song.song_key)
-                    .map_err(db)?
-                    .is_none()
-            {
-                return Ok(true);
-            }
+        if self.load_settings().download_ahead && !self.preferences.no_network() {
+            return Ok(true);
         }
         let mut grant = None;
         // Unconfirmed or inaccessible future files defer until selected; they must not trigger a download.
@@ -225,6 +255,9 @@ impl LibraryWorker {
         }
         self.preferences.record_playback(lease.song_id, now)?;
         lease.counted = true;
+        if lease.path.is_none() {
+            return Ok(true);
+        }
         match self.repository.recover_playback_file(&lease.expected) {
             Ok(changed) => {
                 self.playback_file_changes |= changed;
@@ -235,8 +268,10 @@ impl LibraryWorker {
             Err(error) => eprintln!("LocalWave file recovery state: {error}"),
         }
         // Recency must never prevent playback or count the same start twice after an IO error.
-        if let Ok(root) = super::cache::music_root(&self.paths.documents) {
-            lw_apple_sys::history::touch_cache_file(&lease.path, &root, now);
+        if let (Some(path), Ok(root)) =
+            (&lease.path, super::cache::music_root(&self.paths.documents))
+        {
+            lw_apple_sys::history::touch_cache_file(path, &root, now);
         }
         Ok(true)
     }
@@ -304,17 +339,32 @@ impl LibraryWorker {
         song: &Song,
         now: f64,
         cancelled: &AtomicBool,
-        download: &mut subsonic::Download<'_>,
-    ) -> io::Result<PathBuf> {
-        let (copied, saved) =
-            self.materialize_song_with(song, now, cancelled, &mut |_, _| {}, download)?;
-        if !saved {
+    ) -> io::Result<PlaybackFile> {
+        let (server, remote_id) = if let Some(server) = self.server_source(song)? {
+            let id = song
+                .relative_path
+                .clone()
+                .ok_or_else(|| io::Error::other("Server song ID is missing"))?;
+            (server, id)
+        } else {
+            match self.materialize_local(song, now, cancelled, &mut |_, _| {}) {
+                Ok((copied, true)) => return Ok(PlaybackFile::Local(copied.path)),
+                Ok((_, false)) => return Err(stale_playback()),
+                Err(error)
+                    if error.kind() == io::ErrorKind::Interrupted || database_error(&error) =>
+                {
+                    return Err(error);
+                }
+                Err(error) => self.remote_twin(song)?.ok_or(error)?,
+            }
+        };
+        if self.preferences.no_network() {
             return Err(io::Error::new(
-                io::ErrorKind::Interrupted,
-                "Song cache changed during playback preparation",
+                io::ErrorKind::NotConnected,
+                "This song is unavailable offline",
             ));
         }
-        Ok(copied.path)
+        Ok(PlaybackFile::Remote(server, remote_id))
     }
     fn sync_playback_protection(&self) -> io::Result<()> {
         let active = self
@@ -323,11 +373,11 @@ impl LibraryWorker {
         let paths: Vec<_> = self
             .playback_files
             .values()
-            .map(|lease| lease.path.clone())
+            .filter_map(|lease| lease.path.clone())
             .collect();
         self.preferences.set_cache_protection(
             active.map(|lease| lease.song_id),
-            active.map(|lease| lease.path.as_path()),
+            active.and_then(|lease| lease.path.as_deref()),
             &paths,
         )
     }
@@ -339,13 +389,28 @@ impl LibraryWorker {
         now: f64,
         cancelled: &AtomicBool,
     ) -> io::Result<PreparedPlayback> {
+        self.prepare_playback_endpoint(song_id, token, occurrence, now, cancelled, false)
+    }
+
+    pub(crate) fn prepare_playback_endpoint(
+        &mut self,
+        song_id: i64,
+        token: u64,
+        occurrence: u64,
+        now: f64,
+        cancelled: &AtomicBool,
+        fallback: bool,
+    ) -> io::Result<PreparedPlayback> {
         self.prepare_playback_with(
             song_id,
             token,
             occurrence,
             now,
             cancelled,
-            &mut subsonic::download,
+            fallback,
+            |source, remote_id| {
+                subsonic::open_playback(source, remote_id, fallback, token, occurrence, cancelled)
+            },
         )
     }
 
@@ -356,7 +421,8 @@ impl LibraryWorker {
         occurrence: u64,
         now: f64,
         cancelled: &AtomicBool,
-        download: &mut subsonic::Download<'_>,
+        fallback: bool,
+        open_remote: impl FnOnce(&lw_core::Source, &str) -> io::Result<Prepared>,
     ) -> io::Result<PreparedPlayback> {
         check(cancelled)?;
         if token == 0
@@ -378,7 +444,7 @@ impl LibraryWorker {
             .get_song(song_id)
             .map_err(db)?
             .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "This song was removed"))?;
-        let path = (|| -> io::Result<PathBuf> {
+        let file = (|| -> io::Result<PlaybackFile> {
             let docs = self.paths.documents.canonicalize().ok();
             let candidate = song
                 .local_file_path
@@ -441,17 +507,26 @@ impl LibraryWorker {
                             && (song.bookmark.is_some()
                                 || (song.source_id.is_some() && song.relative_path.is_some())) =>
                     {
-                        self.materialize_for_playback(&song, now, cancelled, download)?
+                        return self.materialize_for_playback(&song, now, cancelled);
                     }
                     result => result?,
                 }
             } else {
-                self.materialize_for_playback(&song, now, cancelled, download)?
+                return self.materialize_for_playback(&song, now, cancelled);
             };
-            path.canonicalize()
+            Ok(PlaybackFile::Local(path))
         })()
         .inspect_err(|error| self.remember_preparation_failure(&song, error, cancelled))?;
         check(cancelled)?;
+        let (path, remote) = match file {
+            PlaybackFile::Local(path) => (
+                Some(path.canonicalize().inspect_err(|error| {
+                    self.remember_preparation_failure(&song, error, cancelled)
+                })?),
+                None,
+            ),
+            PlaybackFile::Remote(server, id) => (None, Some((server, id))),
+        };
         let latest = self
             .repository
             .get_song(song_id)
@@ -468,7 +543,10 @@ impl LibraryWorker {
             || latest.created_at != song.created_at
             || latest.updated_at != song.updated_at
             || latest.file_size != song.file_size
-            || stored.as_deref() != Some(path.as_path())
+            || match &path {
+                Some(path) => stored.as_ref() != Some(path),
+                None => latest != song,
+            }
         {
             self.playback_file_changes = true;
             return Err(io::Error::new(
@@ -485,15 +563,22 @@ impl LibraryWorker {
                 song_id,
                 expected: song.clone(),
                 path: path.clone(),
+                remote: remote.clone(),
+                fallback,
                 counted: false,
-                tags_pending: song.has_deferred_tags(),
+                tags_pending: path.is_some() && song.has_deferred_tags(),
             },
         );
         if let Err(error) = self.sync_playback_protection() {
             self.playback_files.remove(&token);
             return Err(error);
         }
-        match Prepared::open(&path, token, occurrence, true, cancelled) {
+        let item = if let Some((server, remote_id)) = remote {
+            open_remote(&server, &remote_id)
+        } else {
+            Prepared::open(path.as_deref().unwrap(), token, occurrence, true, cancelled)
+        };
+        match item {
             Ok(item) => Ok(PreparedPlayback { item, song, path }),
             Err(error) => {
                 self.playback_files.remove(&token);
@@ -503,6 +588,18 @@ impl LibraryWorker {
             }
         }
     }
+}
+
+enum PlaybackFile {
+    Local(PathBuf),
+    Remote(lw_core::Source, String),
+}
+
+fn stale_playback() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::Interrupted,
+        "Song cache changed during playback preparation",
+    )
 }
 
 fn file_failure(error: &io::Error) -> bool {
@@ -683,7 +780,13 @@ mod tests {
             let indexed = repo.source_path(source, name).unwrap().unwrap();
             let digest = lw_core::import::hex_digest(indexed.file_hash_sha256.as_deref().unwrap());
             assert_eq!(
-                prepared.path.file_stem().unwrap().to_str(),
+                prepared
+                    .path
+                    .as_ref()
+                    .unwrap()
+                    .file_stem()
+                    .unwrap()
+                    .to_str(),
                 Some(digest.as_str())
             );
             drop(prepared);
@@ -771,6 +874,8 @@ mod tests {
         assert!(
             first
                 .path
+                .as_ref()
+                .unwrap()
                 .starts_with(worker.paths.documents.canonicalize().unwrap().join("Music"))
         );
         assert_eq!(first.song.file_state, FileState::Copied);
@@ -783,7 +888,7 @@ mod tests {
         assert!(
             second
                 .cache_protection()
-                .path_protected(&first.path)
+                .path_protected(first.path.as_deref().unwrap())
                 .unwrap()
         );
         assert_eq!(worker.enforce_cache_bytes(0).unwrap().files, 0);
@@ -807,6 +912,8 @@ mod tests {
         assert_eq!(
             first
                 .path
+                .as_ref()
+                .unwrap()
                 .metadata()
                 .unwrap()
                 .modified()
@@ -835,7 +942,7 @@ mod tests {
         worker.set_active_playback(None).unwrap();
         worker.release_playback(101).unwrap();
         assert_eq!(worker.enforce_cache_bytes(0).unwrap().files, 1);
-        assert!(!first.path.exists());
+        assert!(!first.path.as_ref().unwrap().exists());
         drop((first, duplicate));
         let legacy = worker
             .repository
@@ -869,7 +976,7 @@ mod tests {
         let prepared = worker
             .prepare_playback(direct.id.unwrap(), 103, 4, 3.0, &cancel)
             .unwrap();
-        assert_ne!(prepared.path, input);
+        assert_ne!(prepared.path.as_deref(), Some(input.as_path()));
         assert!(input.exists());
         drop(prepared);
         worker.release_playback(103).unwrap();
@@ -890,7 +997,7 @@ mod tests {
         let prepared = worker
             .prepare_playback(private.id.unwrap(), 104, 5, 3.0, &cancel)
             .unwrap();
-        assert_eq!(prepared.path, added.canonicalize().unwrap());
+        assert_eq!(prepared.path, Some(added.canonicalize().unwrap()));
         let added_modified = added.metadata().unwrap().modified().unwrap();
         assert!(worker.record_playback_start(104, 105.0).unwrap());
         assert_eq!(
@@ -1018,6 +1125,8 @@ mod tests {
         assert!(
             prepared
                 .path
+                .as_ref()
+                .unwrap()
                 .starts_with(worker.paths.documents.canonicalize().unwrap())
         );
         drop(prepared);
@@ -1055,7 +1164,7 @@ mod tests {
         let prepared = worker
             .prepare_playback(moved_child.id.unwrap(), 117, 117, 3.0, &cancel)
             .unwrap();
-        assert!(prepared.path.is_file());
+        assert!(prepared.path.as_ref().unwrap().is_file());
         assert_eq!(second.history().get(id).plays, 2);
         drop(prepared);
         worker.release_playback(117).unwrap();

@@ -324,6 +324,24 @@ impl Session {
         self.rebuild_upcoming();
         true
     }
+    /// Retry this occurrence with a fresh native token, preserving the queue prefix and play intent.
+    pub fn retry_installed_file(&mut self, ticket: Ticket) -> Option<Ticket> {
+        if !self.expected(ticket) {
+            return None;
+        }
+        let index = self
+            .slots
+            .iter()
+            .position(|slot| slot.ticket == Some(ticket) && slot.installed)?;
+        if index == 0 {
+            self.begin(ticket.entry, self.transport.wants_playback());
+        } else {
+            self.slots[index..].fill(Slot::default());
+            self.rebuild_upcoming();
+        }
+        self.slots[index].ticket
+    }
+
     pub fn file_failed(&mut self, ticket: Ticket) -> Action {
         if !self.active()
             || ticket.generation != self.transport.generation()
@@ -640,6 +658,32 @@ mod tests {
             waiting: false,
         });
     }
+    #[test]
+    fn retry_replaces_a_failed_ticket_without_skipping_its_occurrence() {
+        let mut player = Session::default();
+        let current = start(&mut player, &[7, 7, 8]);
+        assert!(player.installed(current));
+        let [_, Some(next), Some(last)] = player.planned() else {
+            panic!("expected a full window")
+        };
+        assert!(player.installed(next));
+        assert!(player.installed(last));
+        let retry = player.retry_installed_file(next).unwrap();
+        assert_eq!(retry.entry, next.entry);
+        assert_ne!(retry.token, next.token);
+        assert_eq!(player.current_ticket(), Some(current));
+        assert!(player.installable(retry));
+        assert!(!player.expected(next));
+        assert!(!player.expected(last));
+        assert!(player.retry_installed_file(next).is_none());
+
+        let retry = player.retry_installed_file(current).unwrap();
+        assert_eq!(retry.entry, current.entry);
+        assert_ne!(retry.generation, current.generation);
+        assert!(player.transport().wants_playback());
+        assert_eq!(player.current_ticket(), Some(retry));
+    }
+
     #[test]
     fn duplicate_failures_visit_each_occurrence_once_and_a_good_file_resets_the_traversal() {
         let mut player = Session::default();

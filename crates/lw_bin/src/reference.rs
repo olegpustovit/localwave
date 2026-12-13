@@ -772,7 +772,7 @@ mod tests {
             .prepare_playback(song, 1, 1, 1.0, &cancelled)
             .unwrap();
         assert!(
-            audio.path.starts_with(
+            audio.path.as_deref().unwrap().starts_with(
                 base.canonicalize()
                     .unwrap()
                     .join("Documents/Reference Audio")

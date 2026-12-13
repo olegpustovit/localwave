@@ -14,7 +14,7 @@ fn cloud_identity_reads_reject_the_initial_thread() {
     assert!(lw_apple_sys::cloud::current_identity().is_err());
 }
 
-fn cached_server_track_advances_and_seeks_with_an_uncached_next_track() {
+fn cached_server_track_advances_and_seeks_offline_with_an_uncached_next_track() {
     use lw_apple_sys::preferences::{AppPaths, Preferences};
     use lw_bin::{
         controller::{Command, Controller},
@@ -57,6 +57,7 @@ fn cached_server_track_advances_and_seeks_with_an_uncached_next_track() {
             )?;
             library.save_settings(&lw_core::preferences::Settings {
                 download_ahead: true,
+                simulate_no_network: true,
                 ..Default::default()
             })?;
             let user = library.current_sources()?.user.id;
@@ -1103,8 +1104,8 @@ fn main() {
             cloud_identity_reads_reject_the_initial_thread,
         ),
         (
-            "cached_server_track_advances_and_seeks_with_an_uncached_next_track",
-            cached_server_track_advances_and_seeks_with_an_uncached_next_track,
+            "cached_server_track_advances_and_seeks_offline_with_an_uncached_next_track",
+            cached_server_track_advances_and_seeks_offline_with_an_uncached_next_track,
         ),
         (
             "media_commands_wait_for_controller_capacity_without_losing_accepted_events",

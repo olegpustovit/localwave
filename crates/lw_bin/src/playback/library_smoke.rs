@@ -275,7 +275,12 @@ pub fn run(fixture: &Path) -> io::Result<()> {
                             if prepared.song.is_favorite != 1 {
                                 return Err(error("Playback materialization lost Favorites"));
                             }
-                            installed.push((ticket, prepared.path));
+                            installed.push((
+                                ticket,
+                                prepared
+                                    .path
+                                    .ok_or_else(|| error("Expected a local playback fixture"))?,
+                            ));
                         }
                     }
                 }

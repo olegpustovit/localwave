@@ -450,10 +450,11 @@ mod tests {
             .prepare_playback(result.songs[0], 901, 1, 103.0, &cancelled)
             .unwrap();
         assert_eq!(
-            prepared.path,
+            prepared.path.as_deref().unwrap(),
             base.join("Documents/Added Files/日本語.m4a")
                 .canonicalize()
                 .unwrap()
+                .as_path()
         );
         assert!(!base.join("Documents/Music").exists());
         drop(prepared);

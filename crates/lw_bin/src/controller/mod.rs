@@ -105,6 +105,7 @@ impl Controller {
                 ack: None,
                 output: None,
                 fault: None,
+                stream_cache: None,
                 status: status.clone(),
                 closed: false,
                 stop_requested: false,

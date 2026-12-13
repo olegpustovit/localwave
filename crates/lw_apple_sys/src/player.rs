@@ -27,29 +27,51 @@ impl Prepared {
         known_local_copy: bool,
         cancelled: &AtomicBool,
     ) -> io::Result<Self> {
+        if !path.is_absolute() {
+            return Err(io::Error::other("Playback path must be absolute"));
+        }
+        let path = path
+            .to_str()
+            .ok_or_else(|| io::Error::other("Playback path is not UTF-8"))?;
+        Self::prepare(path, token, occurrence, known_local_copy, false, cancelled)
+    }
+
+    pub fn open_remote(
+        url: &str,
+        token: u64,
+        occurrence: u64,
+        cancelled: &AtomicBool,
+    ) -> io::Result<Self> {
+        Self::prepare(url, token, occurrence, false, true, cancelled)
+    }
+
+    fn prepare(
+        location: &str,
+        token: u64,
+        occurrence: u64,
+        known_local_copy: bool,
+        remote: bool,
+        cancelled: &AtomicBool,
+    ) -> io::Result<Self> {
         if cancelled.load(Ordering::Relaxed) {
             return Err(io::ErrorKind::Interrupted.into());
         }
-        if !path.is_absolute() || token == 0 || occurrence == 0 {
-            return Err(io::Error::other(
-                "Invalid prepared playback identity or path",
-            ));
+        if token == 0 || occurrence == 0 {
+            return Err(io::Error::other("Invalid prepared playback identity"));
         }
-        let path = CString::new(
-            path.to_str()
-                .ok_or_else(|| io::Error::other("Playback path is not UTF-8"))?,
-        )
-        .map_err(io::Error::other)?;
+        let location =
+            CString::new(location).map_err(|_| io::Error::other("Invalid playback location"))?;
         extern "C" fn is_cancelled(raw: *mut c_void) -> i32 {
             unsafe { &*raw.cast::<AtomicBool>() }.load(Ordering::Relaxed) as i32
         }
         let mut error = ptr::null_mut();
         let raw = unsafe {
             lw_player_prepare(
-                path.as_ptr(),
+                location.as_ptr(),
                 token,
                 occurrence,
                 known_local_copy as i32,
+                remote as i32,
                 is_cancelled,
                 ptr::from_ref(cancelled).cast_mut().cast(),
                 &mut error,
@@ -335,6 +357,7 @@ unsafe extern "C" {
         token: u64,
         occurrence: u64,
         known: i32,
+        remote: i32,
         cancelled: extern "C" fn(*mut c_void) -> i32,
         user: *mut c_void,
         error: *mut *mut c_char,

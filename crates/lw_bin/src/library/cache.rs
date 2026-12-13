@@ -459,18 +459,8 @@ impl LibraryWorker {
         download: &mut subsonic::Download<'_>,
     ) -> io::Result<(lw_apple_sys::copy::CopiedFile, bool)> {
         check(cancelled)?;
-        let id = song
-            .id
-            .ok_or_else(|| io::Error::other("Unsaved copy request"))?;
         let directory = music_root(&self.paths.documents)?;
-        let server = song
-            .source_id
-            .map(|id| self.repository.source(id))
-            .transpose()
-            .map_err(db)?
-            .flatten()
-            .filter(|source| source.source_type.as_deref() == Some("subsonic"));
-        if let Some(server) = server {
+        if let Some(server) = self.server_source(song)? {
             let remote_id = song
                 .relative_path
                 .as_deref()
@@ -479,6 +469,54 @@ impl LibraryWorker {
                 song, &server, remote_id, &directory, cancelled, progress, download,
             );
         }
+        match self.materialize_local(song, now, cancelled, progress) {
+            Err(error) if error.kind() != io::ErrorKind::Interrupted && !database_error(&error) => {
+                if let Some((server, remote_id)) = self.remote_twin(song)? {
+                    return self.materialize_remote(
+                        song, &server, &remote_id, &directory, cancelled, progress, download,
+                    );
+                }
+                Err(error)
+            }
+            result => result,
+        }
+    }
+
+    pub(super) fn server_source(&self, song: &Song) -> io::Result<Option<lw_core::Source>> {
+        Ok(song
+            .source_id
+            .map(|id| self.repository.source(id))
+            .transpose()
+            .map_err(db)?
+            .flatten()
+            .filter(|source| source.source_type.as_deref() == Some("subsonic")))
+    }
+
+    pub(super) fn remote_twin(&self, song: &Song) -> io::Result<Option<(lw_core::Source, String)>> {
+        if let Some((source_id, remote_id)) = self
+            .repository
+            .remote_song_for_key(song.song_key)
+            .map_err(db)?
+            && let Some(server) = self.repository.source(source_id).map_err(db)?
+            && server.source_type.as_deref() == Some("subsonic")
+        {
+            return Ok(Some((server, remote_id)));
+        }
+        Ok(None)
+    }
+
+    pub(super) fn materialize_local(
+        &mut self,
+        song: &Song,
+        now: f64,
+        cancelled: &AtomicBool,
+        progress: &mut dyn FnMut(i64, u64),
+    ) -> io::Result<(lw_apple_sys::copy::CopiedFile, bool)> {
+        check(cancelled)?;
+        let id = song
+            .id
+            .ok_or_else(|| io::Error::other("Unsaved copy request"))?;
+        let directory = music_root(&self.paths.documents)?;
         let mut legacy = None;
         let source = match (song.source_id, &song.relative_path) {
             (Some(source), Some(relative)) => self.source_file(source, relative, now),
@@ -511,24 +549,7 @@ impl LibraryWorker {
                 let copied = copy(access.path())?;
                 legacy = Some(access);
                 Ok(copied)
-            });
-        let copied = match copied {
-            Err(error) if error.kind() != io::ErrorKind::Interrupted && !database_error(&error) => {
-                if let Some((source_id, remote_id)) = self
-                    .repository
-                    .remote_song_for_key(song.song_key)
-                    .map_err(db)?
-                    && let Some(server) = self.repository.source(source_id).map_err(db)?
-                    && server.source_type.as_deref() == Some("subsonic")
-                {
-                    return self.materialize_remote(
-                        song, &server, &remote_id, &directory, cancelled, progress, download,
-                    );
-                }
-                return Err(error);
-            }
-            result => result?,
-        };
+            })?;
         check(cancelled)?;
         let saved = self.save_materialized(song, &copied)?;
         if saved

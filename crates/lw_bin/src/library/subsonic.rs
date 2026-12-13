@@ -10,7 +10,7 @@ use std::sync::atomic::AtomicBool;
 pub use lw_core::remote::RemoteSong;
 mod worker;
 pub use worker::BackupSummary;
-pub(super) use worker::{Download, delete_password, download, download_to_cache};
+pub(super) use worker::{Download, delete_password, download, download_to_cache, open_playback};
 
 pub(crate) fn address(source: &Source) -> (&str, &str) {
     let address = source

@@ -186,6 +186,7 @@ fn shared() -> Arc<Shared> {
             ack: None,
             output: None,
             fault: None,
+            stream_cache: None,
             status: Status::default(),
             closed: false,
             stop_requested: false,

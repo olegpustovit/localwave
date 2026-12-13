@@ -60,7 +60,14 @@ impl Worker {
                 })
                 .copied()
             {
-                self.session.reconcile_native(ticket);
+                if !self
+                    .stream_fallbacks
+                    .iter()
+                    .flatten()
+                    .any(|(failed, _)| *failed == ticket)
+                {
+                    self.session.reconcile_native(ticket);
+                }
             }
             self.session.update(Reading {
                 generation: snapshot.generation,
@@ -81,17 +88,56 @@ impl Worker {
         match event.kind {
             Kind::EngineFailed => self.session_error(io::Error::other(event.message())),
             Kind::Failed => {
-                if self.leases.iter().flatten().any(|ticket| {
+                let matches_event = |ticket: &Ticket| {
                     ticket.token == event.token()
                         && ticket.generation == event.generation()
                         && ticket.entry.id == event.occurrence()
-                }) && let Err(error) = self.library.record_playback_failure(event.token())
+                };
+                let leased = self.leases.iter().flatten().any(matches_event);
+                let ticket = self
+                    .session
+                    .planned()
+                    .into_iter()
+                    .flatten()
+                    .find(matches_event);
+                let selection = self.pending_selection();
+                if leased
+                    && !self.settings.simulate_no_network
+                    && self.library.retry_remote_playback(event.token())
+                    && let Some(failed) = ticket
+                    && let Some(mut retry) = self.session.retry_installed_file(failed)
                 {
+                    if selection == Some(failed)
+                        && self.session.current_ticket() != Some(retry)
+                        && let Action::Load(selected) = self.session.select(retry.entry.id, true)
+                    {
+                        retry = selected;
+                    }
+                    for slot in &mut self.stream_fallbacks {
+                        if slot.is_some_and(|(_, retry)| !self.session.expected(retry)) {
+                            *slot = None;
+                        }
+                    }
+                    let slot = self
+                        .stream_fallbacks
+                        .iter_mut()
+                        .find(|slot| slot.is_none())
+                        .expect("At most three playback tickets can retry");
+                    *slot = Some((failed, retry));
+                    if self.session.current_ticket() == Some(retry) {
+                        if self.seek.is_none()
+                            && self.native.token == failed.token
+                            && self.native.position > 0.0
+                        {
+                            self.seek = Some((retry.entry.id, self.native.position));
+                        }
+                        self.action(Action::Load(retry));
+                    }
+                    return;
+                }
+                if leased && let Err(error) = self.library.record_playback_failure(event.token()) {
                     eprintln!("LocalWave native file failure state: {error}");
                 }
-                let ticket = self.session.planned().into_iter().flatten().find(|ticket| {
-                    ticket.token == event.token() && ticket.generation == event.generation()
-                });
                 if let Some(ticket) = ticket {
                     let action = self.session.file_failed(ticket);
                     self.action(action);
