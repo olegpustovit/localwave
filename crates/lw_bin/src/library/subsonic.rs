@@ -8,6 +8,9 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 
 pub use lw_core::remote::RemoteSong;
+mod worker;
+pub use worker::BackupSummary;
+pub(super) use worker::{Download, delete_password, download, download_to_cache};
 
 pub trait Remote {
     fn get(&mut self, url: &str) -> io::Result<Vec<u8>>;

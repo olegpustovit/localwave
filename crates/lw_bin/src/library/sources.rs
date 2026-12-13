@@ -186,6 +186,12 @@ impl LibraryWorker {
     pub fn remove_source(&mut self, target: Target, cancelled: &AtomicBool) -> io::Result<()> {
         check(cancelled)?;
         let expected = self.source_target(target)?;
+        if expected.source_type.as_deref() == Some("subsonic") {
+            self.repository
+                .delete_source_with_locations(&expected, &[])
+                .map_err(db)?;
+            return super::subsonic::delete_password(target.source);
+        }
         let registered = file_path(&expected.dir_path)?;
         let root = self
             .roots

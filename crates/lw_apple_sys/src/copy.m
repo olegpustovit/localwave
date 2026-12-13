@@ -53,7 +53,7 @@ static BOOL identical(const char *left, const char *right, int (*cancelled)(void
     return same;
 }
 
-static int copy_stream(const char *source, NSURL *readable, NSURL *directory, BOOL preserveName, void *preferences, int (*cancelled)(void *), void *user, int (*progress)(void *, uint64_t), void *progressUser, LWCopyResult *result, char **error) {
+static int copy_stream(const char *source, NSURL *readable, NSURL *directory, BOOL preserveName, NSString *exactName, void *preferences, int (*cancelled)(void *), void *user, int (*progress)(void *, uint64_t), void *progressUser, LWCopyResult *result, char **error) {
     LWFileInfo before;
     if (!lw_file_probe(source, 0, &before, error)) return 0;
     int status = network_check(source, preferences, error);
@@ -105,7 +105,7 @@ static int copy_stream(const char *source, NSURL *readable, NSURL *directory, BO
         int closing = output; output = -1;
         if (close(closing)) return system_fail(error);
         if (cancelled(user)) return interrupted(error);
-        NSString *filename = [NSString stringWithUTF8String:source].lastPathComponent;
+        NSString *filename = exactName ?: [NSString stringWithUTF8String:source].lastPathComponent;
         if (!preserveName) {
             unsigned char digest[32]; char hex[65];
             CC_SHA256_Final(digest, &hash);
@@ -117,6 +117,7 @@ static int copy_stream(const char *source, NSURL *readable, NSURL *directory, BO
         NSURL *destination = [directory URLByAppendingPathComponent:filename];
         if (renamex_np(temporary.fileSystemRepresentation, destination.fileSystemRepresentation, RENAME_EXCL)) {
             if (errno != EEXIST) return system_fail(error);
+            if (exactName) return 2;
             if (!identical(temporary.fileSystemRepresentation, destination.fileSystemRepresentation, cancelled, user)) {
                 if (cancelled(user)) return interrupted(error);
                 if (!preserveName) return fail(error, @"The existing offline file does not match its content digest");
@@ -139,7 +140,7 @@ static int copy_stream(const char *source, NSURL *readable, NSURL *directory, BO
     }
 }
 
-int lw_file_copy(const char *source, const char *destination, int preserveName, void *preferences, int (*cancelled)(void *), void *user, int (*progress)(void *, uint64_t), void *progressUser, LWCopyResult *result, char **error) {
+int lw_file_copy(const char *source, const char *destination, int preserveName, const char *exactName, void *preferences, int (*cancelled)(void *), void *user, int (*progress)(void *, uint64_t), void *progressUser, LWCopyResult *result, char **error) {
     @autoreleasepool {
         if (NSThread.isMainThread) return fail(error, @"Offline copies must run on a worker thread");
         if (cancelled(user)) return interrupted(error);
@@ -152,7 +153,7 @@ int lw_file_copy(const char *source, const char *destination, int preserveName, 
         __block int status = 0;
         NSError *coordinationError = nil;
         [NSFileCoordinator.new coordinateReadingItemAtURL:url options:0 error:&coordinationError byAccessor:^(NSURL *readable) {
-            status = copy_stream(source, readable, directory, preserveName != 0, preferences, cancelled, user, progress, progressUser, result, error);
+            status = copy_stream(source, readable, directory, preserveName != 0, exactName ? @(exactName) : nil, preferences, cancelled, user, progress, progressUser, result, error);
         }];
         if (coordinationError) { free(result->path); result->path = NULL; if (error && *error) { free(*error); *error = NULL; } return fail(error, coordinationError.localizedDescription); }
         return status;

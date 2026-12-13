@@ -16,5 +16,5 @@ codesign -dvv "$app" 2>&1 | grep -E 'Identifier|flags|TeamIdentifier|Authority=D
 # The shipping Swift macOS target signs with the same file, so equality is the entitlement/sandbox parity check.
 codesign -d --entitlements - --xml "$app" 2>/dev/null > target/bundle/signed.entitlements
 plutil -convert xml1 -o target/bundle/expected.entitlements localwave/mac.entitlements
-diff <(plutil -p target/bundle/signed.entitlements) <(plutil -p target/bundle/expected.entitlements) && echo "entitlements match localwave/mac.entitlements (app-sandbox, user-selected read-only, app-scope bookmarks)"
+diff <(plutil -p target/bundle/signed.entitlements) <(plutil -p target/bundle/expected.entitlements) && echo "entitlements match localwave/mac.entitlements"
 spctl -a -t exec -vv "$app" || echo "spctl rejects the app until it is notarized (expected before tools/notarize-macos.sh)"

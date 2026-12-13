@@ -40,7 +40,7 @@ done
 codesign -d --entitlements - --xml "$app" 2>/dev/null | python3 -c '
 import plistlib, sys
 values = plistlib.loads(sys.stdin.buffer.read())
-for key in ("com.apple.security.app-sandbox", "com.apple.security.files.user-selected.read-only", "com.apple.security.files.bookmarks.app-scope"):
+for key in ("com.apple.security.app-sandbox", "com.apple.security.network.client", "com.apple.security.files.user-selected.read-write", "com.apple.security.files.bookmarks.app-scope"):
     assert values.get(key) is True, key
 '
 "$app/Contents/MacOS/localwave" --smoke-test -ApplePersistenceIgnoreState YES

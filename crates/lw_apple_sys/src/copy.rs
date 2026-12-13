@@ -24,6 +24,7 @@ unsafe extern "C" {
         source: *const c_char,
         destination: *const c_char,
         preserve_name: i32,
+        exact_name: *const c_char,
         preferences: *mut c_void,
         cancelled: extern "C" fn(*mut c_void) -> i32,
         user: *mut c_void,
@@ -56,7 +57,16 @@ pub fn copy_with(
     cancelled: &AtomicBool,
     progress: &mut dyn FnMut(u64) -> io::Result<()>,
 ) -> io::Result<CopiedFile> {
-    copy_impl(source, destination, false, preferences, cancelled, progress)
+    copy_impl(
+        source,
+        destination,
+        false,
+        None,
+        preferences,
+        cancelled,
+        progress,
+    )?
+    .ok_or_else(|| io::Error::other("Copy produced no file location"))
 }
 
 /// Preserve the source filename, reusing identical content or prefixing collisions with a UUID.
@@ -70,6 +80,35 @@ pub fn copy_named(
         source,
         destination,
         true,
+        None,
+        preferences,
+        cancelled,
+        &mut |_| Ok(()),
+    )?
+    .ok_or_else(|| io::Error::other("Copy produced no file location"))
+}
+
+/// Copy a coordinated source to one exact filename. None means the destination exists.
+pub fn copy_to(
+    source: &Path,
+    destination: &Path,
+    preferences: &Preferences,
+    cancelled: &AtomicBool,
+) -> io::Result<Option<CopiedFile>> {
+    let name = destination
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Expected a UTF-8 destination filename",
+            )
+        })?;
+    copy_impl(
+        source,
+        destination.parent().unwrap(),
+        true,
+        Some(name),
         preferences,
         cancelled,
         &mut |_| Ok(()),
@@ -80,10 +119,11 @@ fn copy_impl(
     source: &Path,
     destination: &Path,
     preserve_name: bool,
+    exact_name: Option<&str>,
     preferences: &Preferences,
     cancelled: &AtomicBool,
     progress: &mut dyn FnMut(u64) -> io::Result<()>,
-) -> io::Result<CopiedFile> {
+) -> io::Result<Option<CopiedFile>> {
     struct Progress<'a> {
         operation: &'a mut dyn FnMut(u64) -> io::Result<()>,
         outcome: Option<std::thread::Result<io::Result<()>>>,
@@ -108,6 +148,10 @@ fn copy_impl(
     };
     let source = path(source)?;
     let destination = path(destination)?;
+    let exact_name = exact_name
+        .map(CString::new)
+        .transpose()
+        .map_err(io::Error::other)?;
     let mut progress = Progress {
         operation: progress,
         outcome: None,
@@ -119,6 +163,9 @@ fn copy_impl(
             source.as_ptr(),
             destination.as_ptr(),
             preserve_name as i32,
+            exact_name
+                .as_ref()
+                .map_or(ptr::null(), |name| name.as_ptr()),
             preferences.raw(),
             is_cancelled,
             ptr::from_ref(cancelled).cast_mut().cast(),
@@ -128,7 +175,7 @@ fn copy_impl(
             &mut error,
         )
     };
-    let native_error = (status != 1).then(|| failure(error));
+    let native_error = (status != 1 && status != 2).then(|| failure(error));
     match progress.outcome {
         Some(Err(panic)) => std::panic::resume_unwind(panic),
         Some(Ok(Err(error))) => return Err(error),
@@ -141,17 +188,20 @@ fn copy_impl(
             _ => error,
         });
     }
+    if status == 2 {
+        return Ok(None);
+    }
     if result.path.is_null() {
         return Err(io::Error::other("Copy produced no file location"));
     }
-    Ok(CopiedFile {
+    Ok(Some(CopiedFile {
         path: unsafe { CStr::from_ptr(result.path) }
             .to_str()
             .map(PathBuf::from)
             .map_err(io::Error::other)?,
         modified: result.modified.is_finite().then_some(result.modified),
         size: (result.size >= 0).then_some(result.size),
-    })
+    }))
 }
 
 #[cfg(test)]
@@ -368,6 +418,7 @@ mod tests {
             &source,
             &cancel_dir,
             true,
+            None,
             &preferences,
             &cancelled,
             &mut |_| {

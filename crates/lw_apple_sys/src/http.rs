@@ -37,7 +37,26 @@ unsafe extern "C" {
 
 /// Fetch a bounded HTTPS response on a worker thread. Only HTTP 200 succeeds.
 pub fn get(url: &str, max_bytes: usize, cancelled: &AtomicBool) -> io::Result<Vec<u8>> {
-    let result = transfer(url, max_bytes, None, cancelled, &mut |_| {})?;
+    get_body(url, max_bytes, cancelled, None)
+}
+
+/// Fetch with a monotonic deadline, including time spent waiting for the server.
+pub fn get_until(
+    url: &str,
+    max_bytes: usize,
+    cancelled: &AtomicBool,
+    deadline: std::time::Instant,
+) -> io::Result<Vec<u8>> {
+    get_body(url, max_bytes, cancelled, Some(deadline))
+}
+
+fn get_body(
+    url: &str,
+    max_bytes: usize,
+    cancelled: &AtomicBool,
+    deadline: Option<std::time::Instant>,
+) -> io::Result<Vec<u8>> {
+    let result = transfer(url, max_bytes, None, cancelled, deadline, &mut |_| {})?;
     if result.size == 0 {
         return Ok(Vec::new());
     }
@@ -53,7 +72,7 @@ pub fn download(
     cancelled: &AtomicBool,
     progress: &mut dyn FnMut(u64),
 ) -> io::Result<u64> {
-    Ok(transfer(url, 0, Some(destination), cancelled, progress)?.size)
+    Ok(transfer(url, 0, Some(destination), cancelled, None, progress)?.size)
 }
 
 fn transfer(
@@ -61,16 +80,21 @@ fn transfer(
     max_bytes: usize,
     destination: Option<&Path>,
     cancelled: &AtomicBool,
+    deadline: Option<std::time::Instant>,
     progress: &mut dyn FnMut(u64),
 ) -> io::Result<RawResult> {
     struct Callbacks<'a> {
         cancelled: &'a AtomicBool,
+        deadline: Option<std::time::Instant>,
         progress: &'a mut dyn FnMut(u64),
         panic: Option<Box<dyn std::any::Any + Send>>,
     }
     extern "C" fn should_stop(raw: *mut c_void) -> i32 {
         let callbacks = unsafe { &*raw.cast::<Callbacks<'_>>() };
-        callbacks.cancelled.load(Ordering::Relaxed) as i32
+        (callbacks.cancelled.load(Ordering::Relaxed)
+            || callbacks
+                .deadline
+                .is_some_and(|deadline| std::time::Instant::now() >= deadline)) as i32
     }
     extern "C" fn report(raw: *mut c_void, bytes: u64) -> i32 {
         let callbacks = unsafe { &mut *raw.cast::<Callbacks<'_>>() };
@@ -98,9 +122,13 @@ fn transfer(
     if cancelled.load(Ordering::Relaxed) {
         return Err(io::Error::from(io::ErrorKind::Interrupted));
     }
+    if deadline.is_some_and(|deadline| std::time::Instant::now() >= deadline) {
+        return Err(io::ErrorKind::TimedOut.into());
+    }
     crate::require_worker_thread()?;
     let mut callbacks = Callbacks {
         cancelled,
+        deadline,
         progress,
         panic: None,
     };
@@ -129,6 +157,11 @@ fn transfer(
         std::panic::resume_unwind(panic);
     }
     Err(match status {
+        -1 if !cancelled.load(Ordering::Relaxed)
+            && deadline.is_some_and(|deadline| std::time::Instant::now() >= deadline) =>
+        {
+            io::ErrorKind::TimedOut.into()
+        }
         -1 => io::Error::new(io::ErrorKind::Interrupted, error),
         -2 => io::Error::new(io::ErrorKind::InvalidInput, error),
         _ => error,
@@ -142,6 +175,18 @@ fn invalid_input(_: std::ffi::NulError) -> io::Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn expired_deadline_stops_before_requesting_https() {
+        let cancelled = AtomicBool::new(false);
+        let deadline = std::time::Instant::now();
+        assert_eq!(
+            get_until("https://example.test/", 8, &cancelled, deadline)
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::TimedOut
+        );
+    }
 
     #[test]
     fn rejects_invalid_urls_and_destinations() {

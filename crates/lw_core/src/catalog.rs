@@ -324,6 +324,35 @@ impl LibraryRepository {
         required(self.source(id)?)
     }
 
+    /// Re-adding a server restores its credentials while preserving its library identity.
+    pub fn register_remote_source(
+        &mut self,
+        user: i64,
+        directory: &str,
+        now: f64,
+    ) -> Result<(Source, bool)> {
+        self.db.transaction(|db| {
+            require_row(db, "SELECT 1 FROM users WHERE id=?", user, "This account was removed")?;
+            let mut id = None;
+            db.query("SELECT id FROM sources WHERE userId=? AND dirPath=? AND type='subsonic' ORDER BY id LIMIT 1", &[Integer(user), Text(directory)], &mut |row| {
+                id = row.integer(0)?;
+                Ok(())
+            })?;
+            if let Some(id) = id {
+                return Ok((required(source(db, id)?)?, false));
+            }
+            let source = create_source(db, &Source {
+                dir_path: directory.into(),
+                path_id: crate::hash_string(directory),
+                user_id: user,
+                source_type: Some("subsonic".into()),
+                created_at: now,
+                ..Source::default()
+            })?;
+            Ok((source, true))
+        })
+    }
+
     pub fn set_current_source(&mut self, user_id: i64, source_id: i64) -> Result<Source> {
         self.db
             .transaction(|db| select_source(db, user_id, source_id))

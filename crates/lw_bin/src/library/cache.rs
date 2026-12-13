@@ -4,7 +4,7 @@
 //! during trimming. Reuse unchanged cache-summary Arcs; do not bypass this contract with direct
 //! defaults writes.
 //!
-use super::{LibraryWorker, check, db, text};
+use super::{LibraryWorker, check, database_error, db, subsonic, text};
 use lw_apple_sys::bookmarks::Access;
 use lw_apple_sys::preferences::{CacheProtection, Preferences};
 use lw_core::cache::{self, EvictionIO, File, Owner};
@@ -400,6 +400,16 @@ impl LibraryWorker {
         cancelled: &AtomicBool,
         progress: &mut dyn FnMut(i64, u64),
     ) -> io::Result<CopySummary> {
+        self.process_copy_queue_with(now, cancelled, progress, &mut subsonic::download)
+    }
+
+    fn process_copy_queue_with(
+        &mut self,
+        now: f64,
+        cancelled: &AtomicBool,
+        progress: &mut dyn FnMut(i64, u64),
+        download: &mut subsonic::Download<'_>,
+    ) -> io::Result<CopySummary> {
         check(cancelled)?;
         if !now.is_finite() {
             return Err(io::Error::other("Copy date must be finite"));
@@ -416,10 +426,12 @@ impl LibraryWorker {
                 summary.skipped += 1;
                 continue;
             }
-            match self.materialize_song(&song, now, cancelled, progress) {
+            match self.materialize_song_with(&song, now, cancelled, progress, download) {
                 Ok((_, true)) => summary.copied += 1,
                 Ok((_, false)) => summary.skipped += 1,
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => return Err(error),
+                Err(error) if database_error(&error) => return Err(error),
+                Err(error) if error.kind() == io::ErrorKind::NotConnected => summary.skipped += 1,
                 Err(error) => {
                     self.repository
                         .update_cached_file(
@@ -445,15 +457,43 @@ impl LibraryWorker {
         cancelled: &AtomicBool,
         progress: &mut dyn FnMut(i64, u64),
     ) -> io::Result<(lw_apple_sys::copy::CopiedFile, bool)> {
+        self.materialize_song_with(song, now, cancelled, progress, &mut subsonic::download)
+    }
+
+    fn materialize_song_with(
+        &mut self,
+        song: &Song,
+        now: f64,
+        cancelled: &AtomicBool,
+        progress: &mut dyn FnMut(i64, u64),
+        download: &mut subsonic::Download<'_>,
+    ) -> io::Result<(lw_apple_sys::copy::CopiedFile, bool)> {
+        check(cancelled)?;
         let id = song
             .id
             .ok_or_else(|| io::Error::other("Unsaved copy request"))?;
+        let directory = music_root(&self.paths.documents)?;
+        let server = song
+            .source_id
+            .map(|id| self.repository.source(id))
+            .transpose()
+            .map_err(db)?
+            .flatten()
+            .filter(|source| source.source_type.as_deref() == Some("subsonic"));
+        if let Some(server) = server {
+            let remote_id = song
+                .relative_path
+                .as_deref()
+                .ok_or_else(|| io::Error::other("Server song ID is missing"))?;
+            return self.materialize_remote(
+                song, &server, remote_id, &directory, cancelled, progress, download,
+            );
+        }
         let mut legacy = None;
         let source = match (song.source_id, &song.relative_path) {
             (Some(source), Some(relative)) => self.source_file(source, relative, now),
             _ => Err(io::Error::other("No source folder is available")),
         };
-        let directory = music_root(&self.paths.documents)?;
         let mut copy = |source: &Path| {
             lw_apple_sys::copy::copy_with(
                 source,
@@ -469,7 +509,9 @@ impl LibraryWorker {
         let copied = source
             .and_then(|source| copy(&source))
             .or_else(|source_error| {
-                if source_error.kind() == io::ErrorKind::Interrupted {
+                if source_error.kind() == io::ErrorKind::Interrupted
+                    || database_error(&source_error)
+                {
                     return Err(source_error);
                 }
                 let Some(bookmark) = song.bookmark.as_deref() else {
@@ -479,7 +521,24 @@ impl LibraryWorker {
                 let copied = copy(access.path())?;
                 legacy = Some(access);
                 Ok(copied)
-            })?;
+            });
+        let copied = match copied {
+            Err(error) if error.kind() != io::ErrorKind::Interrupted && !database_error(&error) => {
+                if let Some((source_id, remote_id)) = self
+                    .repository
+                    .remote_song_for_key(song.song_key)
+                    .map_err(db)?
+                    && let Some(server) = self.repository.source(source_id).map_err(db)?
+                    && server.source_type.as_deref() == Some("subsonic")
+                {
+                    return self.materialize_remote(
+                        song, &server, &remote_id, &directory, cancelled, progress, download,
+                    );
+                }
+                return Err(error);
+            }
+            result => result?,
+        };
         check(cancelled)?;
         let saved = self.save_materialized(song, &copied)?;
         if saved
@@ -493,6 +552,60 @@ impl LibraryWorker {
                 .map_err(db)?;
         }
         Ok((copied, saved))
+    }
+
+    fn materialize_remote(
+        &self,
+        song: &Song,
+        server: &lw_core::Source,
+        remote_id: &str,
+        directory: &Path,
+        cancelled: &AtomicBool,
+        progress: &mut dyn FnMut(i64, u64),
+        download: &mut subsonic::Download<'_>,
+    ) -> io::Result<(lw_apple_sys::copy::CopiedFile, bool)> {
+        if self.preferences.no_network() {
+            return Err(io::ErrorKind::NotConnected.into());
+        }
+        let extension = self
+            .repository
+            .remote_song_suffix(server.id.unwrap(), remote_id)
+            .map_err(db)?
+            .or_else(|| song.file_extension.clone())
+            .ok_or_else(|| io::Error::other("Server audio format is missing"))?;
+        let id = song.id.unwrap();
+        let copied = subsonic::download_to_cache(
+            server,
+            remote_id,
+            &extension,
+            directory,
+            cancelled,
+            &mut |bytes| progress(id, bytes),
+            download,
+        )?;
+        let saved = check(cancelled).and_then(|()| self.save_materialized(song, &copied));
+        if !matches!(saved, Ok(true)) {
+            // A preference failure can follow a successful row update; leave its referenced file in place.
+            let referenced = self
+                .repository
+                .get_song(id)
+                .ok()
+                .flatten()
+                .and_then(|song| song.local_file_path)
+                .is_some_and(|path| {
+                    self.paths
+                        .documents
+                        .join(path)
+                        .canonicalize()
+                        .ok()
+                        .as_deref()
+                        == Some(&copied.path)
+                });
+            if !referenced {
+                let _ = std::fs::remove_file(&copied.path);
+            }
+        }
+        Ok((copied, saved?))
     }
 
     pub(super) fn save_materialized(
@@ -539,6 +652,186 @@ mod tests {
     use std::fs;
     use std::sync::atomic::Ordering;
     use std::time::{Duration, SystemTime};
+
+    #[test]
+    fn remote_download_queue_handles_success_cancel_http_failure_and_missing_local_original() {
+        let root = std::env::temp_dir().join(format!("lw-server-copy-{}", std::process::id()));
+        struct Cleanup(PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let _cleanup = Cleanup(root.clone());
+        let documents = root.join("Documents");
+        fs::create_dir_all(&documents).unwrap();
+        let mut worker = LibraryWorker::open(
+            &root.join("library.sqlite"),
+            Preferences::open(Some(&format!("lw-server-copy-{}", std::process::id()))).unwrap(),
+            AppPaths {
+                documents: documents.clone(),
+                caches: root.join("Caches"),
+                temporary: root.join("tmp"),
+                test_database: None,
+            },
+            crate::library::headless_table_styles(),
+        )
+        .unwrap();
+        let local = worker
+            .repository
+            .create_source(&Source {
+                dir_path: root.join("Missing").to_str().unwrap().into(),
+                ..Source::default()
+            })
+            .unwrap();
+        let local_song = worker
+            .repository
+            .upsert_song(
+                &Song {
+                    song_key: lw_core::song_key("", "Fallback", ""),
+                    title: "Fallback".into(),
+                    source_id: local.id,
+                    relative_path: Some("lost.m4a".into()),
+                    ..Song::default()
+                },
+                1.0,
+            )
+            .unwrap();
+        let source = worker
+            .repository
+            .create_source(&Source {
+                dir_path: "https://user@example.test/".into(),
+                source_type: Some("subsonic".into()),
+                ..Source::default()
+            })
+            .unwrap();
+        let cancelled = AtomicBool::new(false);
+        let remote_song = |id: &str, title: &str| subsonic::RemoteSong {
+            id: id.into(),
+            title: title.into(),
+            artist: String::new(),
+            album: String::new(),
+            album_artist: String::new(),
+            track: None,
+            disc_number: None,
+            year: None,
+            duration: None,
+            size: None,
+            suffix: "flac".into(),
+            sampling_rate: None,
+            bit_depth: None,
+            cover_art: None,
+            path: None,
+        };
+        worker
+            .repository
+            .publish_remote_scan(
+                &source,
+                &[vec![
+                    remote_song("first", "First"),
+                    remote_song("fallback", "Fallback"),
+                ]],
+                2,
+                1.0,
+                1.0,
+                &cancelled,
+            )
+            .unwrap();
+        let source_id = source.id.unwrap();
+        let remote_id = worker
+            .repository
+            .song_at_source_path(source_id, "first")
+            .unwrap()
+            .unwrap()
+            .id
+            .unwrap();
+        worker.repository.mark_song_for_copy(remote_id).unwrap();
+        let fail = |_: &Source, _: &str, path: &Path, _: &AtomicBool, _: &mut dyn FnMut(u64)| {
+            fs::write(path, b"unfinished")?;
+            Err(io::Error::other("HTTP status 503"))
+        };
+        assert_eq!(
+            worker
+                .process_copy_queue_with(2.0, &cancelled, &mut |_, _| {}, &mut fail.clone())
+                .unwrap()
+                .failed
+                .len(),
+            1
+        );
+        assert_eq!(
+            worker
+                .repository
+                .get_song(remote_id)
+                .unwrap()
+                .unwrap()
+                .file_state,
+            FileState::Failed
+        );
+        assert!(!documents.join("Music/first.flac").exists());
+        worker.repository.mark_song_for_copy(remote_id).unwrap();
+        let mut download = |server: &Source,
+                            id: &str,
+                            path: &Path,
+                            _: &AtomicBool,
+                            progress: &mut dyn FnMut(u64)| {
+            assert_eq!(server.id, Some(source_id));
+            assert_eq!(path.file_name().unwrap(), format!("{id}.flac").as_str());
+            fs::write(path, b"audio bytes")?;
+            progress(11);
+            Ok(11)
+        };
+        assert_eq!(
+            worker
+                .process_copy_queue_with(
+                    3.0,
+                    &cancelled,
+                    &mut |_, _| cancelled.store(true, Ordering::Relaxed),
+                    &mut download
+                )
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::Interrupted
+        );
+        assert_eq!(
+            worker
+                .repository
+                .get_song(remote_id)
+                .unwrap()
+                .unwrap()
+                .file_state,
+            FileState::CopyPending
+        );
+        assert!(!documents.join("Music/first.flac").exists());
+        cancelled.store(false, Ordering::Relaxed);
+        let local_id = local_song.id.unwrap();
+        worker.repository.mark_song_for_copy(local_id).unwrap();
+        let mut progress = Vec::new();
+        assert_eq!(
+            worker
+                .process_copy_queue_with(
+                    4.0,
+                    &cancelled,
+                    &mut |id, bytes| progress.push((id, bytes)),
+                    &mut download
+                )
+                .unwrap()
+                .copied,
+            2
+        );
+        assert_eq!(progress, [(local_id, 11), (remote_id, 11)]);
+        for id in [local_id, remote_id] {
+            let song = worker.repository.get_song(id).unwrap().unwrap();
+            assert_eq!(song.file_state, FileState::Copied);
+            assert_eq!(
+                fs::read(documents.join(song.local_file_path.unwrap())).unwrap(),
+                b"audio bytes"
+            );
+            assert_eq!(
+                song.source_id,
+                if id == local_id { local.id } else { source.id }
+            );
+        }
+    }
 
     #[test]
     fn worker_copies_only_requests_retries_pins_and_evicts_only_unprotected_managed_files() {

@@ -63,6 +63,19 @@ impl LibraryRepository {
         )
     }
 
+    pub fn remote_song_suffix(&self, source_id: i64, remote_id: &str) -> Result<Option<String>> {
+        let mut suffix = None;
+        self.db.query(
+            "SELECT suffix FROM remote_songs WHERE sourceId=? AND remoteId=?",
+            &[Integer(source_id), Text(remote_id)],
+            &mut |row| {
+                suffix = row.text(0)?.map(str::to_owned);
+                Ok(())
+            },
+        )?;
+        Ok(suffix)
+    }
+
     /// Convert a server date to the millisecond precision of the sources table.
     pub fn remote_scan_time(&self, timestamp: &str) -> Result<Option<f64>> {
         let mut time = None;

@@ -161,6 +161,11 @@ impl LibraryWorker {
             self.roots.remove(&source_id);
             return Err(io::Error::other("This music source was removed"));
         };
+        if source.source_type.as_deref() == Some("subsonic") {
+            return Err(io::Error::other(
+                "A server source has no local music folder",
+            ));
+        }
         let registered = file_path(&source.dir_path)?;
         let bookmark = match &source.bookmark {
             Some(data) => data.clone(),
