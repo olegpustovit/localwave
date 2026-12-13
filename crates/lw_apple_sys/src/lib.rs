@@ -34,6 +34,12 @@ pub mod artwork;
 pub mod copy;
 
 #[cfg(any(target_os = "macos", target_os = "ios"))]
+pub mod http;
+
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+pub mod keychain;
+
+#[cfg(any(target_os = "macos", target_os = "ios"))]
 pub mod profile;
 
 #[cfg(any(target_os = "macos", target_os = "ios"))]
