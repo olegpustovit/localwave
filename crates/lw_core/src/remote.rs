@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 const SQLITE_INTERRUPT: i32 = 9;
 // Bump when unchanged server data needs to be interpreted again.
-const REMOTE_SYNC_FORMAT: i64 = 1;
+const REMOTE_SYNC_FORMAT: i64 = 2;
 
 pub struct RemoteSong {
     pub id: String,
@@ -161,13 +161,14 @@ impl LibraryRepository {
         })
     }
 
-    /// Commit the page batches together so readers only see complete runs. None means cancelled.
+    /// Publish the batches atomically. Without a verified scan stamp, merge without pruning.
+    /// A None result means cancelled.
     pub fn publish_remote_scan(
         &mut self,
         expected: &Source,
         pages: &[Vec<RemoteSong>],
         scan_count: i64,
-        last_scan: f64,
+        last_scan: Option<f64>,
         now: f64,
         cancelled: &AtomicBool,
     ) -> Result<Option<usize>> {
@@ -201,7 +202,7 @@ impl LibraryRepository {
                     ])?;
                     let saved = query_songs(db, "WHERE s.sourceId=? AND s.relativePath=? LIMIT 1", &[Integer(id), Text(&song.id)])?.pop();
                     // Refresh existing rows in place even when their new key matches another song.
-                    if saved.is_none() && same_key_present(db, id, song.id.as_str(), key, &keys)? {
+                    if saved.is_none() && same_key_present(db, id, song.id.as_str(), key, &keys, last_scan.is_some())? {
                         continue;
                     }
                     let mut saved = saved.unwrap_or_else(|| Song {
@@ -230,10 +231,15 @@ impl LibraryRepository {
                 db.execute_batch("RELEASE remote_page")?;
             }
             check_cancelled(cancelled)?;
-            db.execute("DELETE FROM remote_songs WHERE sourceId=? AND runId<>?", &[Integer(id), Integer(run)])?;
-            let removed = prune_remote_songs(db, id)?;
+            let removed = if last_scan.is_some() {
+                db.execute("DELETE FROM remote_songs WHERE sourceId=? AND runId<>?", &[Integer(id), Integer(run)])?;
+                prune_remote_songs(db, id)?
+            } else {
+                0
+            };
             let stamp = now.max(expected.updated_at.unwrap_or(expected.created_at) + 0.001);
-            db.execute("UPDATE sources SET totalPaths=?,syncError=NULL,lastSyncedAt=strftime('%Y-%m-%dT%H:%M:%f',?,'unixepoch'),updatedAt=strftime('%Y-%m-%dT%H:%M:%f',?,'unixepoch'),remoteSyncFormat=? WHERE id=?", &[Integer(scan_count), Real(last_scan), Real(stamp), Integer(REMOTE_SYNC_FORMAT), Integer(id)])?;
+            let sync_format = last_scan.map_or(0, |_| REMOTE_SYNC_FORMAT);
+            db.execute("UPDATE sources SET totalPaths=?,syncError=NULL,lastSyncedAt=strftime('%Y-%m-%dT%H:%M:%f',?,'unixepoch'),updatedAt=strftime('%Y-%m-%dT%H:%M:%f',?,'unixepoch'),remoteSyncFormat=? WHERE id=?", &[Integer(scan_count), last_scan.map_or(Null, Real), Real(stamp), Integer(sync_format), Integer(id)])?;
             check_cancelled(cancelled)?;
             Ok(removed)
         });
@@ -282,6 +288,7 @@ fn same_key_present(
     remote_id: &str,
     key: i64,
     keys: &HashMap<&str, i64>,
+    complete: bool,
 ) -> Result<bool> {
     let mut present = false;
     db.query(
@@ -291,7 +298,7 @@ fn same_key_present(
             // A vanished or retagged ID must not suppress a new row for its old key.
             present |= row.integer(0)? != Some(id)
                 || row.integer(2)? == Some(1)
-                || row.text(1)?.and_then(|path| keys.get(path)) == Some(&key);
+                || row.text(1)?.and_then(|path| keys.get(path)).map_or(!complete, |found| *found == key);
             Ok(())
         },
     )?;
