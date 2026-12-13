@@ -743,7 +743,7 @@ mod tests {
                     remote_song("fallback", "Fallback"),
                 ]],
                 2,
-                1.0,
+                Some(1.0),
                 1.0,
                 &cancelled,
             )

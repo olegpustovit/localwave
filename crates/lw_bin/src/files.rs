@@ -1293,8 +1293,13 @@ fn execute(
         shared.request_covers(location.source);
         return Ok(if summary.unchanged {
             "Server library is up to date.".into()
-        } else {
+        } else if summary.complete {
             format!("{} server songs indexed.", summary.songs)
+        } else {
+            format!(
+                "{} server songs indexed. The server reported a different total.",
+                summary.songs
+            )
         });
     }
     if rescan {

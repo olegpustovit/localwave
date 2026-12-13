@@ -556,6 +556,7 @@ mod tests {
     use std::collections::VecDeque;
 
     const OK: &str = r#"{"subsonic-response":{"status":"ok"}}"#;
+    const EMPTY_PAGE: &str = r#"{"subsonic-response":{"status":"ok","searchResult3":{}}}"#;
     const FAILED: &str = r#"{"subsonic-response":{"status":"failed","error":{"code":40,"message":"Wrong password"}}}"#;
     const SCANNING: &str =
         r#"{"subsonic-response":{"status":"ok","scanStatus":{"scanning":true}}}"#;
@@ -622,7 +623,7 @@ mod tests {
             &mut worker.repository,
             &source,
             &server,
-            &mut Stub([OK, STATUS, PAGE].into()),
+            &mut Stub([OK, STATUS, PAGE, EMPTY_PAGE, STATUS].into()),
             &cancelled,
             2.0,
             &mut |_| {},
@@ -792,7 +793,7 @@ mod tests {
                 .sync_server_with(
                     &source,
                     &server,
-                    &mut Stub([OK, &next_status, &revised].into()),
+                    &mut Stub([OK, &next_status, &revised, EMPTY_PAGE, &next_status].into()),
                     &cancelled,
                     &mut |_| {}
                 )
@@ -859,7 +860,7 @@ mod tests {
                     user,
                     &server,
                     &cancelled,
-                    &mut Stub([OK, OK, IDLE, PAGE].into()),
+                    &mut Stub([OK, OK, IDLE, PAGE, EMPTY_PAGE, IDLE].into()),
                     |_, _| Ok(()),
                     |id, password| {
                         assert!(id > 0);
@@ -1011,7 +1012,7 @@ mod tests {
             &mut worker.repository,
             &source,
             &server,
-            &mut Stub([OK, IDLE, PAGE].into()),
+            &mut Stub([OK, IDLE, PAGE, EMPTY_PAGE, IDLE].into()),
             &cancelled,
             1.0,
             &mut |_| {},

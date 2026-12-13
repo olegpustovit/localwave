@@ -4,6 +4,7 @@ use lw_core::{
     LibraryRepository, Song, Source,
     import::{UNKNOWN_ALBUM, UNKNOWN_ARTIST, fallback_title},
 };
+use std::collections::HashSet;
 use std::fmt::Write as _;
 use std::io::{self, Read};
 use std::net::Ipv6Addr;
@@ -252,6 +253,7 @@ pub struct SyncSummary {
     pub songs: usize,
     pub removed: usize,
     pub unchanged: bool,
+    pub complete: bool,
 }
 
 pub fn sync(
@@ -278,23 +280,11 @@ pub fn sync(
         super::check(cancelled)?;
         response(server, remote, "ping", &[])?;
         super::check(cancelled)?;
-        let status = response(server, remote, "getScanStatus", &[])?;
-        let scan = object(&status, "scanStatus")?;
-        let Some(Json::Bool(_)) = scan.get("scanning") else {
-            return Err(invalid_data("Missing Subsonic scan state"));
-        };
-        let count = integer(scan, "count");
-        let last_scan = match scan.get("lastScan") {
-            Some(Json::Num(time)) if (-62_167_219_200.0..253_402_300_800.0).contains(time) => {
-                Some(*time)
-            }
-            Some(Json::Str(time)) => repository.remote_scan_time(time).map_err(super::db)?,
-            _ => None,
-        };
+        let (count, last_scan) = idle_scan_status(repository, server, remote)?;
         super::check(cancelled)?;
         if let (Some(count), Some(last_scan), Some(previous)) =
             (count, last_scan, source.last_synced_at)
-            && source.total_paths == Some(count)
+            && source.total_paths == Some(count as i64)
             && (previous - last_scan).abs() < 0.0005
             && repository
                 .remote_sync_format_is_current(id)
@@ -306,16 +296,19 @@ pub fn sync(
                     .map_err(super::db)?;
             }
             return Ok(SyncSummary {
-                songs: count as usize,
+                songs: count,
                 removed: 0,
                 unchanged: true,
+                complete: true,
             });
         }
 
         // shortcut: stage pages in memory to keep the writer free, use a disk-backed stage if catalogs outgrow memory.
         let mut pages = Vec::new();
+        let mut ids = HashSet::new();
         let mut offset = 0;
         let mut songs = 0;
+        let page_size = PAGE_SIZE.to_string();
         loop {
             super::check(cancelled)?;
             let result = response(
@@ -324,7 +317,7 @@ pub fn sync(
                 "search3",
                 &[
                     ("query", ""),
-                    ("songCount", "500"),
+                    ("songCount", &page_size),
                     ("songOffset", &offset.to_string()),
                     ("albumCount", "0"),
                     ("artistCount", "0"),
@@ -336,22 +329,40 @@ pub fn sync(
                 None => &[],
                 _ => return Err(invalid_data("Invalid Subsonic song page")),
             };
+            if rows.is_empty() {
+                break;
+            }
+            for row in rows {
+                if let Some(id) = nonempty(row.str("id"))
+                    && !ids.insert(id.to_owned())
+                {
+                    return Err(invalid_data(
+                        "Repeated song ID while paging the server library",
+                    ));
+                }
+            }
+            offset += rows.len();
             let page: Vec<_> = rows.iter().filter_map(remote_song).collect();
             songs += page.len();
             pages.push(page);
             progress(songs);
-            if rows.len() < PAGE_SIZE {
-                break;
-            }
-            offset += PAGE_SIZE;
         }
         super::check(cancelled)?;
+        if idle_scan_status(repository, server, remote)? != (count, last_scan) {
+            return Err(io::Error::new(
+                io::ErrorKind::WouldBlock,
+                "Server library changed during sync. Rescan to try again.",
+            ));
+        }
+        super::check(cancelled)?;
+        // A server-wide count can include libraries the account cannot see.
+        let complete = count.is_none_or(|count| offset == count);
         let removed = repository
             .publish_remote_scan(
                 source,
                 &pages,
-                count.unwrap_or(songs as i64),
-                last_scan.unwrap_or(now),
+                offset as i64,
+                complete.then_some(last_scan.unwrap_or(now)),
                 now,
                 cancelled,
             )
@@ -361,15 +372,47 @@ pub fn sync(
             songs,
             removed,
             unchanged: false,
+            complete,
         })
     })();
     if let Err(error) = &result {
         super::check(cancelled)?;
-        if error.kind() != io::ErrorKind::Interrupted {
+        if !matches!(
+            error.kind(),
+            io::ErrorKind::Interrupted | io::ErrorKind::WouldBlock
+        ) {
             let _ = repository.set_remote_sync_error(source, Some(&error.to_string()));
         }
     }
     result
+}
+
+fn idle_scan_status(
+    repository: &LibraryRepository,
+    server: &Server,
+    remote: &mut dyn Remote,
+) -> io::Result<(Option<usize>, Option<f64>)> {
+    let status = response(server, remote, "getScanStatus", &[])?;
+    let scan = object(&status, "scanStatus")?;
+    match scan.get("scanning") {
+        Some(Json::Bool(false)) => {}
+        Some(Json::Bool(true)) => {
+            return Err(io::Error::new(
+                io::ErrorKind::WouldBlock,
+                "Server is still scanning…",
+            ));
+        }
+        _ => return Err(invalid_data("Missing Subsonic scan state")),
+    }
+    let count = integer(scan, "count").map(|count| count as usize);
+    let last_scan = match scan.get("lastScan") {
+        Some(Json::Num(time)) if (-62_167_219_200.0..253_402_300_800.0).contains(time) => {
+            Some(*time)
+        }
+        Some(Json::Str(time)) => repository.remote_scan_time(time).map_err(super::db)?,
+        _ => None,
+    };
+    Ok((count, last_scan))
 }
 
 fn response(
@@ -559,6 +602,8 @@ mod tests {
 
     const PING: &str = r#"{"subsonic-response":{"status":"ok"}}"#;
     const NAVIDROME: &str = include_str!("../../fixtures/navidrome-search3.json");
+    const EMPTY_PAGE: &str = r#"{"subsonic-response":{"status":"ok","searchResult3":{}}}"#;
+    const SCANNING: &str = r#"{"subsonic-response":{"status":"ok","scanStatus":{"scanning":true,"count":1,"lastScan":1}}}"#;
     const SONG: &str = r#"{"id":"remote-1","title":"Local track","artist":"Artist","album":"Album","suffix":"FLAC"}"#;
     const OTHER: &str = r#"{"id":"remote_2","path":"C:\\Music\\02 - Video.wav","suffix":"wav","duration":123,"size":2048,"albumArtist":"Performer","displayAlbumArtist":"Fallback"}"#;
 
@@ -573,9 +618,10 @@ mod tests {
             let status = format!(
                 r#"{{"subsonic-response":{{"status":"ok","scanStatus":{{"scanning":false,"count":{count},"lastScan":{last_scan}}}}}}}"#
             );
-            let replies = [PING.into(), status]
+            let replies = [PING.into(), status.clone()]
                 .into_iter()
                 .chain(pages.iter().copied().map(str::to_owned))
+                .chain([EMPTY_PAGE.into(), status])
                 .collect();
             Self {
                 replies,
@@ -1023,7 +1069,8 @@ mod tests {
             SyncSummary {
                 songs: 2,
                 removed: 0,
-                unchanged: false
+                unchanged: false,
+                complete: true,
             }
         );
         assert_eq!(repo.song_count("").unwrap(), 4);
@@ -1057,7 +1104,8 @@ mod tests {
             SyncSummary {
                 songs: 2,
                 removed: 0,
-                unchanged: true
+                unchanged: true,
+                complete: true,
             }
         );
         assert_eq!(remote.requests.len(), 2);
@@ -1207,6 +1255,87 @@ mod tests {
             remote.requests[3]
                 .ends_with("&query=&songCount=500&songOffset=500&albumCount=0&artistCount=0")
         );
+    }
+
+    #[test]
+    fn active_server_scan_defers_sync_even_with_matching_stamp_or_after_paging() {
+        let (mut repo, source, server) = setup();
+        let page = page(&[SONG]);
+        sync_now(
+            &mut repo,
+            &source,
+            &server,
+            &mut Stub::scan(1, "1", &[&page]),
+        )
+        .unwrap();
+        let id = source.id.unwrap();
+        let source = repo.source(id).unwrap().unwrap();
+
+        let mut active = Stub::scan(1, "1", &[]);
+        active.replies[1] = SCANNING.into();
+        let mut during_paging = Stub::scan(0, "2", &[]);
+        *during_paging.replies.back_mut().unwrap() = SCANNING.into();
+        for (mut remote, requests) in [(active, 2), (during_paging, 4)] {
+            let error = sync_now(&mut repo, &source, &server, &mut remote).unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
+            assert_eq!(error.to_string(), "Server is still scanning…");
+            assert_eq!(remote.requests.len(), requests);
+            assert_eq!(repo.source(id).unwrap(), Some(source.clone()));
+            assert!(repo.song_at_source_path(id, "remote-1").unwrap().is_some());
+        }
+    }
+
+    #[test]
+    fn count_shortfall_merges_without_stamping_and_retry_pages_by_raw_entries() {
+        let (mut repo, source, server) = setup();
+        let existing = page(&[SONG]);
+        sync_now(
+            &mut repo,
+            &source,
+            &server,
+            &mut Stub::scan(1, "1", &[&existing]),
+        )
+        .unwrap();
+        let id = source.id.unwrap();
+        let source = repo.source(id).unwrap().unwrap();
+        let first = page(&[OTHER]);
+        let mut remote = Stub::scan(3, "2", &[&first]);
+        let summary = sync_now(&mut repo, &source, &server, &mut remote).unwrap();
+        assert!(!summary.complete);
+        assert_eq!((summary.songs, summary.removed), (1, 0));
+        assert!(repo.song_at_source_path(id, "remote-1").unwrap().is_some());
+        assert!(repo.song_at_source_path(id, "remote_2").unwrap().is_some());
+        let source = repo.source(id).unwrap().unwrap();
+        assert_eq!(source.total_paths, Some(1));
+        assert_eq!(source.last_synced_at, None);
+        assert!(!repo.remote_sync_format_is_current(id).unwrap());
+
+        let unsupported = page(&[r#"{"id":"filtered","suffix":"txt"}"#]);
+        let mut repeated = Stub::scan(3, "2", &[&unsupported, &unsupported]);
+        assert_eq!(
+            sync_now(&mut repo, &source, &server, &mut repeated)
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::InvalidData
+        );
+        let source = repo.source(id).unwrap().unwrap();
+        let mut remote = Stub::scan(3, "2", &[&first, &unsupported, &existing]);
+        let summary = sync_now(&mut repo, &source, &server, &mut remote).unwrap();
+        assert!(summary.complete);
+        assert_eq!(summary.songs, 2);
+        for (offset, request) in remote.requests[2..6].iter().enumerate() {
+            assert!(request.contains(&format!("&songOffset={offset}&")));
+        }
+        let source = repo.source(id).unwrap().unwrap();
+        assert_eq!(source.total_paths, Some(3));
+        assert_eq!(source.last_synced_at, Some(2.0));
+        let mut remote = Stub::scan(3, "2", &[]);
+        assert!(
+            sync_now(&mut repo, &source, &server, &mut remote)
+                .unwrap()
+                .unchanged
+        );
+        assert_eq!(remote.requests.len(), 2);
     }
 
     #[test]
