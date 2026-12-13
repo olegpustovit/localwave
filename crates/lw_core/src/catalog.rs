@@ -15,6 +15,7 @@ pub(crate) fn migrate(db: &Connection) -> Result<()> {
     db.execute_batch(include_str!("catalog.sql"))?;
     for (table, column, definition) in [
         ("sources", "bookmark", "BLOB"),
+        ("sources", "remoteSyncFormat", "INTEGER NOT NULL DEFAULT 0"),
         ("source_paths", "fileSize", "INTEGER"),
     ] {
         let mut exists = false;
