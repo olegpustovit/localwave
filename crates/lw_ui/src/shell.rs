@@ -79,6 +79,8 @@ pub struct ShellState {
     folder_menu: Option<(i64, (f32, f32))>,
     files_filter: crate::FilesFilter,
     add_music: bool,
+    server_form: Option<crate::files::ServerForm>,
+    server_password_revision: i64,
     selection_revision: u64,
     pub panel_visible: bool,
     pub query: Query,
@@ -148,6 +150,8 @@ impl Default for ShellState {
             folder_menu: None,
             files_filter: crate::FilesFilter::All,
             add_music: false,
+            server_form: None,
+            server_password_revision: 0,
             selection_revision: 0,
             panel_visible: true,
             query: Query::default(),
@@ -313,6 +317,7 @@ impl ShellState {
             && self.song_menu.is_none()
             && self.source_menu.is_none()
             && self.remove_source.is_none()
+            && self.server_form.is_none()
     }
 
     #[cfg(target_os = "ios")]
@@ -614,6 +619,22 @@ impl ShellState {
                 self.add_music = true;
                 self.source_menu = None;
             }
+            Intent::ShowAddServer => {
+                self.add_music = false;
+                self.server_form = Some(Default::default());
+                self.server_password_revision = self.server_password_revision.wrapping_add(1);
+            }
+            Intent::EditServerForm(form) => {
+                if self.server_form.is_some() {
+                    self.server_form = Some(form);
+                }
+            }
+            Intent::AddServer(_) => {
+                if let Some(form) = &mut self.server_form {
+                    form.password = Some(Query::default());
+                    self.server_password_revision = self.server_password_revision.wrapping_add(1);
+                }
+            }
             Intent::CloseSongMenu => {
                 self.song_menu = None;
                 self.song_lists = false;
@@ -627,6 +648,7 @@ impl ShellState {
                 self.shortcuts_visible = false;
                 self.source_menu = None;
                 self.remove_source = None;
+                self.server_form = None;
                 self.settings_visible = false;
                 self.privacy_visible = false;
                 self.settings_menu = None;
@@ -775,6 +797,7 @@ impl ShellState {
             Intent::CloseSourceMenu => {
                 self.source_menu = None;
                 self.add_music = false;
+                self.server_form = None;
             }
             Intent::ConfirmRemoveSource(target) => {
                 self.remove_source = Some(target);
@@ -1095,6 +1118,9 @@ pub fn shell(
     }
     if state.add_music {
         files::add_music(ui, player, intent);
+    }
+    if let Some(form) = state.server_form {
+        files::add_server(ui, player, form, state.server_password_revision, intent);
     }
     if let Some((list, at)) = state.list_menu {
         lists::menu(ui, catalog, list, at, intent);

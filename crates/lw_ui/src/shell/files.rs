@@ -1,6 +1,6 @@
 use super::*;
 use crate::FilesFilter;
-use crate::files::{Folder, Location, Request, Target};
+use crate::files::{Folder, Location, Request, ServerForm, Target};
 use pxui::bodies::BodyConfig;
 
 /// The Add music sheet (`localwave-sheet` / `CHOICES`).
@@ -34,36 +34,52 @@ pub(super) fn popup(
     intent: &mut Option<Intent>,
 ) {
     let busy = player.files.is_none_or(|files| files.busy);
-    let present = player.files.is_some_and(|files| {
-        files.account == Some(target.user)
-            && files
+    let source = player
+        .files
+        .filter(|files| files.account == Some(target.user))
+        .and_then(|files| {
+            files
                 .sources
                 .iter()
-                .any(|folder| folder.id == target.source && folder.root == target.root)
-    });
+                .find(|folder| folder.id == target.source && folder.root == target.root)
+        });
+    let present = source.is_some();
+    let server = source.is_some_and(|source| source.is_server);
     // over a shown folder of this source the menu leads with Swift's administration action, Import folder
     let shown = player
         .files
         .and_then(|files| files.directory.as_ref())
         .map(|directory| directory.location)
         .filter(|location| location.source == target.source && location.user == target.user);
-    let rows = [
+    let rescan = MenuItem::new("Rescan now")
+        .id(RESCAN)
+        .disabled(!(present && !busy));
+    let remove = MenuItem::new("Remove source")
+        .id(REMOVE)
+        .disabled(!(present && !busy))
+        .danger();
+    let folder_rows = [
         MenuItem::new("Import folder")
             .id(IMPORT)
             .disabled(busy || shown.is_none()),
         MenuItem::new("Open folder").id(OPEN).disabled(!present),
-        MenuItem::new("Rescan now")
-            .id(RESCAN)
-            .disabled(!(present && !busy)),
+        rescan,
         MenuItem::new("Reconnect folder…")
             .id(RECONNECT)
             .disabled(!(present && !busy)),
-        MenuItem::new("Remove source")
-            .id(REMOVE)
-            .disabled(!(present && !busy))
-            .danger(),
+        remove,
     ];
-    let menu = ui.menu("source-menu", pxui::Point::new(at.0, at.1), &rows, &OPTIONS);
+    let server_rows = [
+        rescan,
+        MenuItem::new("Back up to server").id(BACKUP).disabled(busy),
+        remove,
+    ];
+    let (rows, style) = if server {
+        (&server_rows[..], OPTIONS.name("Server options"))
+    } else {
+        (&folder_rows[..], OPTIONS)
+    };
+    let menu = ui.menu("source-menu", pxui::Point::new(at.0, at.1), rows, &style);
     let location = Location {
         user: target.user,
         source: target.source,
@@ -73,6 +89,7 @@ pub(super) fn popup(
         Some(OPEN) => *intent = Some(Intent::Files(Request::Browse(location))),
         Some(RESCAN) => *intent = Some(Intent::Files(Request::Rescan(location))),
         Some(RECONNECT) => *intent = Some(Intent::ReconnectSource(target)),
+        Some(BACKUP) => *intent = Some(Intent::BackupSource(target)),
         Some(IMPORT) => *intent = shown.map(|location| Intent::Files(Request::Import(location))),
         Some(_) => *intent = Some(Intent::ConfirmRemoveSource(target)),
         None => {}
@@ -96,6 +113,7 @@ const REMOVE: i64 = 3;
 const PLAY: i64 = 4;
 const SHUFFLE: i64 = 5;
 const IMPORT: i64 = 6;
+const BACKUP: i64 = 7;
 
 pub(super) fn confirm_remove(
     ui: &mut Ui,
@@ -121,7 +139,11 @@ pub(super) fn confirm_remove(
     ];
     let sheet = ui.dialog(
         "remove-source",
-        "Remove folder?",
+        if folder.is_some_and(|folder| folder.is_server) {
+            "Remove server?"
+        } else {
+            "Remove folder?"
+        },
         &buttons,
         &SHEET_DIALOG.w_px(width),
         &mut |ui| {
@@ -534,7 +556,7 @@ fn source_page(
                 ui.label("Folders", PAGE_TITLE);
                 ui.label(&files.source_count, CAPTION.grow());
             });
-            // Swift's "+" opens an Add music sheet; its two choices are the picker intents.
+            // Swift's "+" opens an Add music sheet.
             if ui
                 .icon_button(
                     "add-music",
@@ -629,7 +651,11 @@ fn source_card(ui: &mut Ui, user: i64, folder: &Folder, intent: &mut Option<Inte
     };
     let card = ui.pressable(
         Key::Id(folder.id),
-        SOURCE_CARD.role(if error { Role::Group } else { Role::Button }),
+        SOURCE_CARD.role(if error || folder.is_server {
+            Role::Group
+        } else {
+            Role::Button
+        }),
         &PLAIN.look(looks),
         |ui, _| {
             let top = container(
@@ -677,15 +703,16 @@ fn source_card(ui: &mut Ui, user: i64, folder: &Folder, intent: &mut Option<Inte
                 spacer(ui, "buttons-gap", 12.0);
                 ui.id("source-buttons", |ui| {
                     ui.row(Node::row().w(Size::Grow).h_px(44.0).gap(2.0), |ui| {
-                        if ui
-                            .button(
-                                "reconnect",
-                                "Reconnect folder",
-                                &PLATE_INK
-                                    .size(Size::Grow, Size::Px(44.0))
-                                    .label(CARD_KEY.color(PAPER)),
-                            )
-                            .clicked
+                        if !folder.is_server
+                            && ui
+                                .button(
+                                    "reconnect",
+                                    "Reconnect folder",
+                                    &PLATE_INK
+                                        .size(Size::Grow, Size::Px(44.0))
+                                        .label(CARD_KEY.color(PAPER)),
+                                )
+                                .clicked
                         {
                             *intent = Some(Intent::ReconnectSource(target));
                         }
@@ -718,13 +745,26 @@ fn source_card(ui: &mut Ui, user: i64, folder: &Folder, intent: &mut Option<Inte
                     ui.label(&folder.stats, CAPTION.grow());
                     ui.label(&folder.scanned, CAPTION);
                 });
+                if folder.is_server {
+                    let options = ui.button(
+                        "source-options",
+                        "Options",
+                        &PLATE
+                            .size(Size::Px(100.0), Size::Px(44.0))
+                            .label(CARD_KEY.color(INK)),
+                    );
+                    if options.clicked {
+                        let at = ui.rect(&options.handle);
+                        *intent = Some(Intent::SourceMenu(target, (at.x, at.y + at.h)));
+                    }
+                }
             }
         },
     );
     ui.a11y_name(&card.handle, &folder.name);
     if card.secondary {
         *intent = Some(Intent::SourceMenu(target, ui.signal(&card.handle).pointer));
-    } else if !error && intent.is_none() && card.clicked {
+    } else if !error && !folder.is_server && intent.is_none() && card.clicked {
         *intent = Some(Intent::Files(Request::Browse(Location {
             user,
             source: folder.id,
@@ -1571,6 +1611,7 @@ pub(super) fn add_music(ui: &mut Ui, player: &PlayerView<'_>, intent: &mut Optio
     let buttons = [
         DialogButton::new("A folder").detail("Watched for changes. iCloud Drive, Google Drive, Dropbox, On My iPhone, USB drives, SMB servers.").disabled(!enabled),
         DialogButton::new("Some files").detail("Play them now; they join the library too.").disabled(!enabled),
+        DialogButton::new("A server…").detail("Connect an OpenSubsonic music server.").disabled(!enabled),
         DialogButton::new("Close").cancel(),
     ];
     let sheet = ui.dialog(
@@ -1585,9 +1626,95 @@ pub(super) fn add_music(ui: &mut Ui, player: &PlayerView<'_>, intent: &mut Optio
     match sheet.chosen {
         Some(0) => *intent = Some(Intent::ChooseFolder),
         Some(1) => *intent = Some(Intent::ChooseAudio),
+        Some(2) => *intent = Some(Intent::ShowAddServer),
         Some(_) => *intent = Some(Intent::CloseSourceMenu),
         None if sheet.dismissed => *intent = Some(Intent::CloseSourceMenu),
         None => {}
+    }
+}
+
+pub(super) fn add_server(
+    ui: &mut Ui,
+    player: &PlayerView<'_>,
+    mut form: ServerForm,
+    password_revision: i64,
+    intent: &mut Option<Intent>,
+) {
+    const INPUT: pxui::TextField = pxui::TextField::SEARCH.action(pxui::ReturnKey::Done);
+    const URL: pxui::SearchField = pxui::SearchField::DEFAULT
+        .action(pxui::ReturnKey::Done)
+        .name("Server URL")
+        .placeholder("https://music.example.ts.net");
+    let files = player.files;
+    let ready = files.is_some_and(|files| files.account.is_some() && !files.busy);
+    let buttons = [
+        DialogButton::new("Cancel").cancel(),
+        DialogButton::new("Add server")
+            .primary()
+            .disabled(!ready || form.credentials().is_none()),
+    ];
+    let status = if let Some(files) = files.filter(|files| files.busy) {
+        files.progress.as_str()
+    } else if form.url.is_none() || form.username.is_none() || form.password.is_none() {
+        "A field exceeds 1,024 UTF-8 bytes. Shorten it to continue."
+    } else if let Some(url) = form.url.as_ref().map(Query::as_str)
+        && !url.is_empty()
+        && !url.starts_with("https://")
+    {
+        "Use a server URL that starts with https://."
+    } else {
+        files.map_or("", |files| files.message.as_str())
+    };
+    let sheet = ui.dialog(
+        "add-server",
+        "Add Server",
+        &buttons,
+        &Dialog::DEFAULT.variant(variant::FORM).w_px(sheet_width(ui)),
+        &mut |ui| {
+            let mut edited = false;
+            ui.label("Server URL", TEXT_12.grow().h_px(16.0).color(SECONDARY));
+            if let Some(value) = ui
+                .search_field(
+                    "server-url",
+                    form.url.as_ref().map_or("", Query::as_str),
+                    &URL,
+                )
+                .changed
+            {
+                form.url = Query::new(value);
+                edited = true;
+            }
+            // The plain editor keeps undo by key. Give each submitted password a fresh key.
+            for (label, key, value) in [
+                ("Username", Key::Label("server-user"), &mut form.username),
+                ("Password", Key::Id(password_revision), &mut form.password),
+            ] {
+                let field = ui.node(key, Node::DEFAULT.w(Size::Grow).h_px(32.0));
+                ui.within(&field, &mut |ui| {
+                    if let Some(text) = ui
+                        .text_field(
+                            "input",
+                            value.as_ref().map_or("", Query::as_str),
+                            &INPUT.name(label),
+                        )
+                        .changed
+                    {
+                        *value = Query::new(text);
+                        edited = true;
+                    }
+                });
+            }
+            if edited {
+                *intent = Some(Intent::EditServerForm(form));
+            }
+            ui.label(status, TEXT_12.grow().h_px(20.0).color(SECONDARY));
+        },
+    );
+    match sheet.chosen {
+        Some(1) if ready && form.credentials().is_some() => *intent = Some(Intent::AddServer(form)),
+        Some(0) => *intent = Some(Intent::CloseSourceMenu),
+        _ if sheet.dismissed => *intent = Some(Intent::CloseSourceMenu),
+        _ => {}
     }
 }
 
@@ -1710,13 +1837,19 @@ mod tests {
                      intent: &mut Option<Intent>| {
             frame_at(size, ui, files, catalog, state, time, events, intent)
         };
-        let rect = ui
+        let node = ui
             .a11y_nodes()
             .iter()
-            .find(|node| ui.a11y_name_of(node) == name)
-            .unwrap_or_else(|| panic!("missing {name}"))
-            .rect;
-        let (x, y) = (rect.x + rect.w * 0.5, rect.y + rect.h * 0.5);
+            .filter(|node| ui.a11y_name_of(node) == name)
+            .min_by_key(|node| !node.is_role(Role::TextField))
+            .unwrap_or_else(|| panic!("missing {name}"));
+        let rect = node.rect;
+        let hit_x = if node.is_role(Role::TextField) {
+            0.75
+        } else {
+            0.5
+        };
+        let (x, y) = (rect.x + rect.w * hit_x, rect.y + rect.h * 0.5);
         let mut intent = None;
         frame(
             ui,
@@ -1755,6 +1888,177 @@ mod tests {
     }
 
     #[test]
+    fn server_form_validates_submits_clears_password_and_shows_worker_error() {
+        mem_sys::set_peer(pxui::library_counter);
+        for size in [(1440.0, 872.0), (390.0, 844.0)] {
+            let mut ui = crate::test_ui(Platform::Apple, Some(15), &[crate::FONT, crate::MONO]);
+            ui.set_a11y(true);
+            let mut files = Snapshot {
+                account: Some(42),
+                ..Default::default()
+            };
+            let catalog = Catalog::default();
+            let mut state = ShellState::default();
+            let mut time = 0.0;
+            let draw = |ui: &mut Ui, files: &Snapshot, state: &ShellState, time: &mut f64| {
+                for _ in 0..3 {
+                    frame_at(size, ui, files, &catalog, state, time, &[], &mut None);
+                }
+            };
+            let click =
+                |ui: &mut Ui, files: &Snapshot, state: &ShellState, time: &mut f64, name: &str| {
+                    click_at(size, ui, files, &catalog, state, time, name)
+                };
+            let enabled = |ui: &Ui| {
+                ui.a11y_nodes()
+                    .iter()
+                    .find(|node| {
+                        node.is_role(Role::Button) && ui.a11y_name_of(node) == "Add server"
+                    })
+                    .unwrap()
+                    .states
+                    & pxui::A11yStates::ENABLED.bits()
+                    != 0
+            };
+            state.apply(Intent::Navigate(Route::Files));
+            state.apply(Intent::ShowAddMusic);
+            draw(&mut ui, &files, &state, &mut time);
+            assert_eq!(
+                click(&mut ui, &files, &state, &mut time, "A server…"),
+                Some(Intent::ShowAddServer)
+            );
+            state.apply(Intent::ShowAddServer);
+            draw(&mut ui, &files, &state, &mut time);
+            assert!(!enabled(&ui));
+
+            // Drive the real fields to verify the retained model gets each change.
+            for (name, value) in [
+                ("Server URL", "http://music.example.ts.net"),
+                ("Username", "listener"),
+                ("Password", "fixture-secret"),
+            ] {
+                assert_eq!(click(&mut ui, &files, &state, &mut time, name), None);
+                let event = Event {
+                    text: pxui::Str::from(value),
+                    ..Event::new(Event::TEXT_INPUT)
+                };
+                let mut intent = None;
+                frame_at(
+                    size,
+                    &mut ui,
+                    &files,
+                    &catalog,
+                    &state,
+                    &mut time,
+                    &[event],
+                    &mut intent,
+                );
+                let Some(Intent::EditServerForm(form)) = intent else {
+                    panic!("field did not edit: {name}")
+                };
+                assert!(!format!("{form:?}").contains(value));
+                state.apply(Intent::EditServerForm(form));
+                draw(&mut ui, &files, &state, &mut time);
+                assert!(!enabled(&ui));
+            }
+            assert_eq!(
+                click(&mut ui, &files, &state, &mut time, "Add server"),
+                None
+            );
+            let mut form = state.server_form.unwrap();
+            form.url = Query::new("https://music.example.ts.net");
+            state.apply(Intent::EditServerForm(form));
+            draw(&mut ui, &files, &state, &mut time);
+            assert!(enabled(&ui));
+            mem_sys::local_reset();
+            draw(&mut ui, &files, &state, &mut time);
+            assert_eq!(
+                mem_sys::local_alloc_count(),
+                0,
+                "warm server form allocated"
+            );
+
+            let submit = click(&mut ui, &files, &state, &mut time, "Add server").unwrap();
+            let Intent::AddServer(submitted) = submit else {
+                panic!("expected AddServer")
+            };
+            assert_eq!(
+                submitted.credentials(),
+                Some(("https://music.example.ts.net", "listener", "fixture-secret"))
+            );
+            state.apply(submit);
+            files.message = "Server sources are not available yet".into();
+            files.revision += 1;
+            draw(&mut ui, &files, &state, &mut time);
+            assert!(!enabled(&ui));
+            let password = ui
+                .a11y_nodes()
+                .iter()
+                .find(|node| node.is_role(Role::TextField) && ui.a11y_name_of(node) == "Password")
+                .unwrap();
+            assert!(ui.a11y_value_of(password).is_none_or(str::is_empty));
+            assert!(names(&ui).contains(&files.message));
+
+            let cancel = click(&mut ui, &files, &state, &mut time, "Cancel");
+            assert_eq!(cancel, Some(Intent::CloseSourceMenu));
+            state.apply(cancel.unwrap());
+            assert!(state.server_form.is_none());
+        }
+    }
+
+    #[test]
+    fn server_card_options_offer_backup_and_regular_rescan() {
+        let mut ui = crate::test_ui(Platform::Apple, Some(15), &[crate::FONT, crate::MONO]);
+        ui.set_a11y(true);
+        let target = Target {
+            user: 42,
+            source: 17,
+            root: 19,
+        };
+        let files = Snapshot {
+            account: Some(target.user),
+            sources: Arc::from([Folder {
+                id: target.source,
+                root: target.root,
+                name: "music.example.ts.net".into(),
+                is_server: true,
+                ..Default::default()
+            }]),
+            ..Default::default()
+        };
+        let catalog = Catalog::default();
+        let mut state = ShellState::default();
+        state.apply(Intent::Navigate(Route::Files));
+        let mut time = 0.0;
+        for (label, expected) in [
+            ("Back up to server", Intent::BackupSource(target)),
+            (
+                "Rescan now",
+                Intent::Files(Request::Rescan(Location {
+                    user: target.user,
+                    source: target.source,
+                    parent: None,
+                })),
+            ),
+        ] {
+            for _ in 0..3 {
+                frame(&mut ui, &files, &catalog, &state, &mut time, &[], &mut None);
+            }
+            let menu = click(&mut ui, &files, &catalog, &state, &mut time, "Options").unwrap();
+            assert!(matches!(menu, Intent::SourceMenu(found, _) if found == target));
+            state.apply(menu);
+            for _ in 0..3 {
+                frame(&mut ui, &files, &catalog, &state, &mut time, &[], &mut None);
+            }
+            assert_eq!(
+                click(&mut ui, &files, &catalog, &state, &mut time, label),
+                Some(expected)
+            );
+            state.apply(Intent::CloseSourceMenu);
+        }
+    }
+
+    #[test]
     fn source_cards_and_folder_pages_show_swift_labels_route_actions_and_stay_allocation_free() {
         use crate::files::Glyph;
         use lw_core::{FileAvailability, FileState};
@@ -1766,6 +2070,7 @@ mod tests {
             root: id + 10,
             name: name.into(),
             path: "/Music/Library".into(),
+            is_server: false,
             count: "34 songs".into(),
             stats: "0 kept · 28 on device · 6 in cloud".into(),
             scanned: "2 min. ago".into(),

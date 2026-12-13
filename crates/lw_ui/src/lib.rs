@@ -135,6 +135,9 @@ pub enum Intent {
     PlayFile(i64),
     FilesFilter(FilesFilter),
     ShowAddMusic,
+    ShowAddServer,
+    EditServerForm(files::ServerForm),
+    AddServer(files::ServerForm),
     PlayRow(usize),
     /// Return over a multi-row selection: play exactly the selected songs in displayed order.
     PlaySelection,
@@ -258,6 +261,7 @@ pub enum Intent {
     SourceMenu(files::Target, (f32, f32)),
     CloseSourceMenu,
     ReconnectSource(files::Target),
+    BackupSource(files::Target),
     ConfirmRemoveSource(files::Target),
     CloseRemoveSource,
 }

@@ -1,4 +1,5 @@
 //! Worker-prepared source and directory labels; frames only borrow these immutable snapshots.
+use crate::browse::Query;
 use std::sync::Arc;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -36,6 +37,41 @@ pub enum Request {
     Cancel,
 }
 
+/// Bounded text for the Add Server form. Debug output omits credentials.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct ServerForm {
+    pub(crate) url: Option<Query>,
+    pub(crate) username: Option<Query>,
+    pub(crate) password: Option<Query>,
+}
+
+impl Default for ServerForm {
+    fn default() -> Self {
+        Self {
+            url: Some(Query::default()),
+            username: Some(Query::default()),
+            password: Some(Query::default()),
+        }
+    }
+}
+
+impl std::fmt::Debug for ServerForm {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ServerForm").finish_non_exhaustive()
+    }
+}
+
+impl ServerForm {
+    /// Validated form values in URL, username, password order.
+    pub fn credentials(&self) -> Option<(&str, &str, &str)> {
+        let url = self.url.as_ref()?.as_str();
+        let username = self.username.as_ref()?.as_str();
+        let password = self.password.as_ref()?.as_str();
+        (url.starts_with("https://") && !username.is_empty() && !password.is_empty())
+            .then_some((url, username, password))
+    }
+}
+
 /// A source card. Every label is prepared on the FilesWorker (Swift's wording and formats).
 #[derive(Default)]
 pub struct Folder {
@@ -43,6 +79,7 @@ pub struct Folder {
     pub root: i64,
     pub name: String,
     pub path: String,
+    pub is_server: bool,
     /// "34 songs", or "N indexed items" until the source has saved songs.
     pub count: String,
     /// "0 kept · 28 on device · 6 in cloud"; empty without saved songs.

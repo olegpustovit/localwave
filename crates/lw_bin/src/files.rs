@@ -36,7 +36,9 @@ use lw_apple_sys::{
     bookmarks::FileSelection, collation::Key, observer::FolderObserver, preferences::file_path,
 };
 use lw_core::FileAvailability;
-use lw_ui::files::{Directory, Entry, Folder, Glyph, Location, Request, Snapshot, Target};
+use lw_ui::files::{
+    Directory, Entry, Folder, Glyph, Location, Request as UiRequest, Snapshot, Target,
+};
 use std::{
     collections::{HashMap, HashSet},
     io,
@@ -95,11 +97,23 @@ impl Debounce {
     }
 }
 
+/// Server actions accepted by the worker, including owned credentials.
+pub enum Request {
+    AddServer {
+        user: i64,
+        url: String,
+        username: String,
+        password: String,
+    },
+    BackupSource(Target),
+}
+
 enum Job {
     Add {
         user: i64,
         path: FileSelection,
     },
+    Server(Request),
     Selection {
         user: Option<i64>,
         paths: Vec<PathBuf>,
@@ -122,7 +136,7 @@ enum Job {
     },
 }
 struct Inbox {
-    browse: Option<Request>,
+    browse: Option<UiRequest>,
     job: Option<Job>,
     busy: bool,
     dirty: Debounce,
@@ -183,13 +197,13 @@ impl FilesWorker {
     pub fn snapshot(&self) -> &Snapshot {
         &self.snapshot
     }
-    pub fn request(&self, request: Request) -> io::Result<()> {
+    pub fn request(&self, request: UiRequest) -> io::Result<()> {
         match request {
-            Request::Cancel => {
+            UiRequest::Cancel => {
                 self.shared.cancelled.store(true, Ordering::SeqCst);
                 Ok(())
             }
-            Request::Roots | Request::Browse(_) | Request::Locate { .. } => {
+            UiRequest::Roots | UiRequest::Browse(_) | UiRequest::Locate { .. } => {
                 let mut inbox = self.shared.inbox.lock().unwrap();
                 if inbox.closed {
                     return Err(io::ErrorKind::BrokenPipe.into());
@@ -198,14 +212,17 @@ impl FilesWorker {
                 self.shared.changed.notify_one();
                 Ok(())
             }
-            Request::Rescan(location) => self.job(Job::Rescan(location)),
-            Request::RescanAll => self.job(Job::RescanAll),
-            Request::Import(location) => self.job(Job::Import(location)),
-            Request::ImportPath { user, source, path } => {
+            UiRequest::Rescan(location) => self.job(Job::Rescan(location)),
+            UiRequest::RescanAll => self.job(Job::RescanAll),
+            UiRequest::Import(location) => self.job(Job::Import(location)),
+            UiRequest::ImportPath { user, source, path } => {
                 self.job(Job::ImportPath { user, source, path })
             }
-            Request::Remove(target) => self.job(Job::Remove(target)),
+            UiRequest::Remove(target) => self.job(Job::Remove(target)),
         }
+    }
+    pub fn request_server(&self, request: Request) -> io::Result<()> {
+        self.job(Job::Server(request))
     }
     pub fn add_folder(&self, user: i64, path: PathBuf) -> io::Result<()> {
         if !path.is_absolute() {
@@ -352,7 +369,12 @@ fn run(factory: impl FnOnce() -> io::Result<LibraryWorker>, shared: Arc<Shared>)
         Ok(library) => library,
         Err(error) => {
             snapshot.message = error.to_string();
-            shared.inbox.lock().unwrap().closed = true;
+            let pending = {
+                let mut inbox = shared.inbox.lock().unwrap();
+                inbox.closed = true;
+                inbox.job.take()
+            };
+            drop(pending);
             publish(&shared, &mut snapshot);
             return;
         }
@@ -425,11 +447,15 @@ fn run(factory: impl FnOnce() -> io::Result<LibraryWorker>, shared: Arc<Shared>)
             snapshot.progress = "Starting…".into();
             snapshot.message.clear();
             publish(&shared, &mut snapshot);
+            let server_job = matches!(job, Job::Server(_));
             let result = execute(&mut library, job, &shared, &mut snapshot);
             snapshot.busy = false;
             snapshot.progress.clear();
-            // A cancelled import can already have committed completed files.
-            snapshot.catalog_revision = snapshot.catalog_revision.wrapping_add(1);
+            // A cancelled import can already have committed completed files. Failed server stubs have no side effects.
+            let refresh = !server_job || result.is_ok();
+            if refresh {
+                snapshot.catalog_revision = snapshot.catalog_revision.wrapping_add(1);
+            }
             snapshot.message = match result {
                 Ok(message) => message,
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => {
@@ -437,7 +463,9 @@ fn run(factory: impl FnOnce() -> io::Result<LibraryWorker>, shared: Arc<Shared>)
                 }
                 Err(error) => error.to_string(),
             };
-            refresh_after_job(&mut library, &mut snapshot);
+            if refresh {
+                refresh_after_job(&mut library, &mut snapshot);
+            }
             shared.inbox.lock().unwrap().busy = false;
             sync_observers(&mut observers, &snapshot, &shared);
             publish(&shared, &mut snapshot);
@@ -463,20 +491,20 @@ fn run(factory: impl FnOnce() -> io::Result<LibraryWorker>, shared: Arc<Shared>)
     }
 }
 /// Refresh the sources and the requested page; false when it failed.
-fn answer(library: &mut LibraryWorker, snapshot: &mut Snapshot, request: Request) -> bool {
+fn answer(library: &mut LibraryWorker, snapshot: &mut Snapshot, request: UiRequest) -> bool {
     snapshot.message.clear();
-    let result = match refresh_sources(library, snapshot, matches!(request, Request::Roots)) {
+    let result = match refresh_sources(library, snapshot, matches!(request, UiRequest::Roots)) {
         Err(error) => {
             clear_account(snapshot, error);
             return false;
         }
         Ok(()) => match request {
-            Request::Roots => {
+            UiRequest::Roots => {
                 snapshot.directory = None;
                 Ok(())
             }
-            Request::Browse(location) => browse_directory(library, snapshot, location),
-            Request::Locate { user, song } => locate(library, user, song)
+            UiRequest::Browse(location) => browse_directory(library, snapshot, location),
+            UiRequest::Locate { user, song } => locate(library, user, song)
                 .and_then(|location| browse_directory(library, snapshot, location)),
             _ => unreachable!(),
         },
@@ -500,14 +528,14 @@ fn sync_observers(
         let keep = snapshot
             .sources
             .iter()
-            .any(|folder| folder.id == *id && folder.path == *path);
+            .any(|folder| !folder.is_server && folder.id == *id && folder.path == *path);
         if !keep {
             shared.inbox.lock().unwrap().dirty.forget(*id);
         }
         keep
     });
     for folder in snapshot.sources.iter() {
-        if observers.contains_key(&folder.id) {
+        if folder.is_server || observers.contains_key(&folder.id) {
             continue;
         }
         let (owner, source) = (shared.clone(), folder.id);
@@ -565,12 +593,33 @@ fn refresh_sources(
         .sources
         .into_iter()
         .map(|source| {
-            let path = file_path(&source.dir_path)?;
-            let name = path
-                .file_name()
-                .and_then(|name| name.to_str())
-                .unwrap_or("Music folder")
-                .to_owned();
+            let is_server = source.source_type.as_deref() == Some("subsonic");
+            let (name, path) = if is_server {
+                let authority = source.dir_path.strip_prefix("https://").unwrap_or_default();
+                let authority = authority.split('/').next().unwrap_or_default();
+                let address = authority.rsplit('@').next().unwrap_or_default();
+                let host = if address.starts_with('[') {
+                    address.find(']').map_or(address, |end| &address[..=end])
+                } else {
+                    address.split(':').next().unwrap_or_default()
+                };
+                (
+                    if host.is_empty() {
+                        "Music server"
+                    } else {
+                        host
+                    }
+                    .to_owned(),
+                    address.to_owned(),
+                )
+            } else {
+                let path = file_path(&source.dir_path)?;
+                let name = path
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .unwrap_or("Music folder");
+                (name.to_owned(), path.to_string_lossy().into_owned())
+            };
             let id = source
                 .id
                 .ok_or_else(|| io::Error::other("Source is not saved"))?;
@@ -594,9 +643,10 @@ fn refresh_sources(
             Ok(Folder {
                 id,
                 root: source.path_id,
+                is_server,
                 name: lw_ui::clip_owned(name),
                 path: lw_ui::clip_owned(
-                    display.map_or_else(|| path.to_string_lossy().into_owned(), |d| d.0.clone()),
+                    display.filter(|_| !is_server).map_or(path, |d| d.0.clone()),
                 ),
                 current: source.is_current,
                 count: if songs > 0 {
@@ -620,7 +670,11 @@ fn refresh_sources(
             })
         })
         .collect::<io::Result<Vec<_>>>()?;
-    snapshot.source_count = format!("{} sources, watched for changes", sources.len());
+    snapshot.source_count = if sources.iter().any(|source| source.is_server) {
+        format!("{} sources", sources.len())
+    } else {
+        format!("{} sources, watched for changes", sources.len())
+    };
     snapshot.sources = Arc::from(sources);
     Ok(())
 }
@@ -940,6 +994,20 @@ fn rescan_all(
         None => Ok("All sources rescanned.".into()),
     }
 }
+fn add_server(
+    _library: &mut LibraryWorker,
+    _user: i64,
+    _url: String,
+    _username: String,
+    _password: String,
+) -> io::Result<String> {
+    Err(io::Error::other("Server sources are not available yet"))
+}
+
+fn backup_source(_library: &mut LibraryWorker, _target: Target) -> io::Result<String> {
+    Err(io::Error::other("Server sources are not available yet"))
+}
+
 fn execute(
     library: &mut LibraryWorker,
     job: Job,
@@ -950,6 +1018,17 @@ fn execute(
         return Err(io::ErrorKind::Interrupted.into());
     }
     let (mut location, rescan, single) = match job {
+        Job::Server(request) => {
+            return match request {
+                Request::AddServer {
+                    user,
+                    url,
+                    username,
+                    password,
+                } => add_server(library, user, url, username, password),
+                Request::BackupSource(target) => backup_source(library, target),
+            };
+        }
         Job::Remove(target) => {
             library.remove_source(target, &shared.cancelled)?;
             snapshot.directory = None;
@@ -1123,6 +1202,7 @@ fn execute(
 mod tests {
     use super::*;
     use lw_apple_sys::preferences::{AppPaths, Preferences};
+    use lw_ui::files::Request;
     use std::{sync::mpsc, time::Duration};
     extern "C" fn wake() {}
     struct Cleanup(PathBuf);
@@ -1145,6 +1225,76 @@ mod tests {
                 worker.snapshot().message
             );
             std::thread::yield_now();
+        }
+    }
+
+    #[test]
+    fn server_source_requests_publish_worker_errors_and_hide_username() {
+        let base = std::env::temp_dir().join(format!("lw-files-server-{}", std::process::id()));
+        let _cleanup = Cleanup(base.clone());
+        std::fs::create_dir_all(&base).unwrap();
+        let mut worker = FilesWorker::open_quiet(
+            move || {
+                let mut library = LibraryWorker::open(
+                    &base.join("library.sqlite"),
+                    Preferences::open(Some(&format!(
+                        "localwave.files-server.{}",
+                        std::process::id()
+                    )))?,
+                    AppPaths {
+                        documents: base.join("Documents"),
+                        caches: base.join("Caches"),
+                        temporary: base.join("tmp"),
+                        test_database: None,
+                    },
+                    crate::library::headless_table_styles(),
+                )?;
+                let user = library.current_sources()?.user.id;
+                library
+                    .repository
+                    .create_source(&lw_core::Source {
+                        user_id: user,
+                        path_id: 7,
+                        dir_path: "https://listener@music.example.ts.net:443/".into(),
+                        source_type: Some("subsonic".into()),
+                        ..Default::default()
+                    })
+                    .map_err(io::Error::other)?;
+                Ok(library)
+            },
+            wake,
+            None,
+        )
+        .unwrap();
+        worker.request(Request::Roots).unwrap();
+        until(&mut worker, |snapshot| snapshot.account.is_some());
+        let user = worker.snapshot().account.unwrap();
+        let folder = &worker.snapshot().sources[0];
+        assert!(folder.is_server);
+        assert_eq!(folder.name, "music.example.ts.net");
+        assert_eq!(folder.path, "music.example.ts.net:443");
+        let target = Target {
+            user,
+            source: folder.id,
+            root: folder.root,
+        };
+        for request in [
+            super::Request::AddServer {
+                user,
+                url: "https://music.example.ts.net".into(),
+                username: "listener".into(),
+                password: "fixture-secret".into(),
+            },
+            super::Request::BackupSource(target),
+        ] {
+            let started = worker.snapshot().revision;
+            worker.request_server(request).unwrap();
+            until(&mut worker, |snapshot| {
+                snapshot.revision > started
+                    && !snapshot.busy
+                    && snapshot.message == "Server sources are not available yet"
+            });
+            assert_eq!(worker.snapshot().sources.len(), 1);
         }
     }
 
