@@ -775,6 +775,8 @@ mod tests {
 
     #[test]
     fn backup_copies_only_candidates_skips_existing_targets_and_rejects_symlink_directories() {
+        use lw_core::import::{UNKNOWN_ALBUM, UNKNOWN_ARTIST};
+
         let mut fixture = fixture("backup");
         let root = fixture.0.join("Share");
         fs::create_dir(&root).unwrap();
@@ -796,8 +798,11 @@ mod tests {
                 .repository
                 .upsert_song(
                     &Song {
-                        song_key: lw_core::song_key("", title, ""),
+                        song_key: lw_core::song_key(UNKNOWN_ARTIST, title, UNKNOWN_ALBUM),
+                        artist: UNKNOWN_ARTIST.into(),
                         title: title.into(),
+                        album: UNKNOWN_ALBUM.into(),
+                        album_artist: UNKNOWN_ARTIST.into(),
                         local_file_path: Some(text(&path).unwrap().into()),
                         ..Song::default()
                     },

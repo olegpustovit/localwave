@@ -9,6 +9,8 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 const SQLITE_INTERRUPT: i32 = 9;
+// Bump when unchanged server data needs to be interpreted again.
+const REMOTE_SYNC_FORMAT: i64 = 1;
 
 pub struct RemoteSong {
     pub id: String,
@@ -42,6 +44,19 @@ impl RemoteSong {
 }
 
 impl LibraryRepository {
+    pub fn remote_sync_format_is_current(&self, source_id: i64) -> Result<bool> {
+        let mut current = false;
+        self.db.query(
+            "SELECT 1 FROM sources WHERE id=? AND remoteSyncFormat=?",
+            &[Integer(source_id), Integer(REMOTE_SYNC_FORMAT)],
+            &mut |_| {
+                current = true;
+                Ok(())
+            },
+        )?;
+        Ok(current)
+    }
+
     pub fn remote_song_for_key(&self, song_key: i64) -> Result<Option<(i64, String)>> {
         let mut found = None;
         self.db.query(
@@ -184,19 +199,19 @@ impl LibraryRepository {
                         song.size.map_or(Null, Integer), Text(&song.suffix), song.duration.map_or(Null, Real),
                         song.cover_art.as_deref().map_or(Null, Text), Integer(run),
                     ])?;
-                    if same_key_present(db, id, song.id.as_str(), key, &keys)? {
+                    let saved = query_songs(db, "WHERE s.sourceId=? AND s.relativePath=? LIMIT 1", &[Integer(id), Text(&song.id)])?.pop();
+                    // Refresh existing rows in place even when their new key matches another song.
+                    if saved.is_none() && same_key_present(db, id, song.id.as_str(), key, &keys)? {
                         continue;
                     }
-                    let mut saved = query_songs(db, "WHERE s.sourceId=? AND s.relativePath=? LIMIT 1", &[Integer(id), Text(&song.id)])?
-                        .pop()
-                        .unwrap_or_else(|| Song {
-                            path_hash: hash_string(&format!("{id}/{}", song.id)),
-                            created_at: now,
-                            source_id: Some(id),
-                            relative_path: Some(song.id.clone()),
-                            source_availability: Some(FileAvailability::InCloud),
-                            ..Song::default()
-                        });
+                    let mut saved = saved.unwrap_or_else(|| Song {
+                        path_hash: hash_string(&format!("{id}/{}", song.id)),
+                        created_at: now,
+                        source_id: Some(id),
+                        relative_path: Some(song.id.clone()),
+                        source_availability: Some(FileAvailability::InCloud),
+                        ..Song::default()
+                    });
                     saved.song_key = key;
                     saved.title.clone_from(&song.title);
                     saved.artist.clone_from(&song.artist);
@@ -218,7 +233,7 @@ impl LibraryRepository {
             db.execute("DELETE FROM remote_songs WHERE sourceId=? AND runId<>?", &[Integer(id), Integer(run)])?;
             let removed = prune_remote_songs(db, id)?;
             let stamp = now.max(expected.updated_at.unwrap_or(expected.created_at) + 0.001);
-            db.execute("UPDATE sources SET totalPaths=?,syncError=NULL,lastSyncedAt=strftime('%Y-%m-%dT%H:%M:%f',?,'unixepoch'),updatedAt=strftime('%Y-%m-%dT%H:%M:%f',?,'unixepoch') WHERE id=?", &[Integer(scan_count), Real(last_scan), Real(stamp), Integer(id)])?;
+            db.execute("UPDATE sources SET totalPaths=?,syncError=NULL,lastSyncedAt=strftime('%Y-%m-%dT%H:%M:%f',?,'unixepoch'),updatedAt=strftime('%Y-%m-%dT%H:%M:%f',?,'unixepoch'),remoteSyncFormat=? WHERE id=?", &[Integer(scan_count), Real(last_scan), Real(stamp), Integer(REMOTE_SYNC_FORMAT), Integer(id)])?;
             check_cancelled(cancelled)?;
             Ok(removed)
         });

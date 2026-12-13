@@ -1,6 +1,9 @@
 //! OpenSubsonic request, sync and backup policy. The worker supplies transport and credentials.
 use crate::json::{Json, parse};
-use lw_core::{LibraryRepository, Song, Source, import::fallback_title};
+use lw_core::{
+    LibraryRepository, Song, Source,
+    import::{UNKNOWN_ALBUM, UNKNOWN_ARTIST, fallback_title},
+};
 use std::fmt::Write as _;
 use std::io::{self, Read};
 use std::net::Ipv6Addr;
@@ -293,6 +296,9 @@ pub fn sync(
             (count, last_scan, source.last_synced_at)
             && source.total_paths == Some(count)
             && (previous - last_scan).abs() < 0.0005
+            && repository
+                .remote_sync_format_is_current(id)
+                .map_err(super::db)?
         {
             if source.sync_error.is_some() {
                 repository
@@ -427,23 +433,38 @@ fn integer(object: &Json, key: &str) -> Option<i64> {
 fn remote_song(row: &Json) -> Option<RemoteSong> {
     let id = row.str("id");
     let path = nonempty(row.str("path"));
+    let name = path.and_then(|path| path.rsplit(['/', '\\']).find(|s| !s.is_empty()));
+    let artist_tag = row.str("artist");
+    let album_tag = row.str("album");
+    let unknown_artist = "[Unknown Artist]";
+    let unknown_album = "[Unknown Album]";
+    let artist = nonempty(artist_tag)
+        .filter(|&value| value != unknown_artist)
+        .unwrap_or(UNKNOWN_ARTIST);
+    let album = nonempty(album_tag)
+        .filter(|&value| value != unknown_album)
+        .unwrap_or(UNKNOWN_ALBUM);
+    let album_artist = [row.str("albumArtist"), row.str("displayAlbumArtist")]
+        .into_iter()
+        .find_map(|value| nonempty(value).filter(|&value| value != unknown_artist))
+        .unwrap_or(artist);
+    // Navidrome can synthesize the title from the raw filename stem for untagged files.
+    let untagged = artist_tag == unknown_artist && album_tag == unknown_album;
+    let title = nonempty(row.str("title"))
+        .filter(|title| {
+            !untagged || name.and_then(|name| Path::new(name).file_stem()?.to_str()) != Some(*title)
+        })
+        .unwrap_or_else(|| fallback_title(name.unwrap_or(id)));
     let size = match row.get("size") {
         None | Some(Json::Null) => None,
         _ => Some(integer(row, "size")?),
     };
     let song = RemoteSong {
         id: id.into(),
-        title: nonempty(row.str("title"))
-            .unwrap_or_else(|| {
-                let name = path.and_then(|path| path.rsplit(['/', '\\']).find(|s| !s.is_empty()));
-                fallback_title(name.unwrap_or(id))
-            })
-            .into(),
-        artist: row.str("artist").into(),
-        album: row.str("album").into(),
-        album_artist: nonempty(row.str("albumArtist"))
-            .unwrap_or_else(|| row.str("displayAlbumArtist"))
-            .into(),
+        title: title.into(),
+        artist: artist.into(),
+        album: album.into(),
+        album_artist: album_artist.into(),
         track: integer(row, "track"),
         disc_number: integer(row, "discNumber"),
         year: integer(row, "year"),
@@ -529,7 +550,11 @@ fn truncate(text: &str, max_bytes: usize) -> &str {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use lw_core::{FileAvailability, FileState, song_key};
+    use lw_core::{
+        FileAvailability, FileState, SourcePath,
+        import::{Audio, FileInfo, ImportIO},
+        song_key,
+    };
     use std::{collections::VecDeque, sync::atomic::Ordering};
 
     const PING: &str = r#"{"subsonic-response":{"status":"ok"}}"#;
@@ -727,8 +752,9 @@ mod tests {
             .song_at_source_path(id, "24mrCYwwVoFWZqwIFpN67r")
             .unwrap()
             .unwrap();
-        assert_eq!(first.artist, "[Unknown Artist]");
-        assert_eq!(first.album, "[Unknown Album]");
+        assert_eq!(first.artist, "Unknown Artist");
+        assert_eq!(first.album, "Unknown Album");
+        assert_eq!(first.album_artist, "Unknown Artist");
         let song = repo
             .song_at_source_path(id, "08Qj2aBVTHhOjQd0t09nna")
             .unwrap()
@@ -786,6 +812,151 @@ mod tests {
             ),
             ("Video", "Performer", Some(123.0), Some(2048))
         );
+        let literal = r#"{"id":"literal","suffix":"flac","artist":"[unknown Artist]","album":"[Unknown Album] ","albumArtist":"[Unknown Artist]","title":"02 - Literal","path":"Folder/02 - Literal.flac"}"#;
+        let parsed = remote_song(&parse(literal).unwrap()).unwrap();
+        assert_eq!(parsed.artist, "[unknown Artist]");
+        assert_eq!(parsed.album, "[Unknown Album] ");
+        assert_eq!(parsed.album_artist, "[unknown Artist]");
+        assert_eq!(parsed.title, "02 - Literal");
+        let partial = literal.replace("[Unknown Album] ", "[Unknown Album]");
+        let parsed = remote_song(&parse(&partial).unwrap()).unwrap();
+        assert_eq!(parsed.album, "Unknown Album");
+        assert_eq!(parsed.title, "02 - Literal");
+    }
+
+    #[test]
+    fn unchanged_legacy_rescan_updates_tags_and_uses_the_local_import_key() {
+        struct UntaggedFile;
+        impl ImportIO for UntaggedFile {
+            fn inspect(
+                &mut self,
+                _: &Source,
+                _: &SourcePath,
+                _: Option<&Song>,
+            ) -> io::Result<FileInfo> {
+                Ok(FileInfo {
+                    path_hash: 1,
+                    availability: FileAvailability::OnDevice,
+                    provider: false,
+                    modified: None,
+                    size: None,
+                    cached: None,
+                    bookmark_valid: false,
+                })
+            }
+            fn read(
+                &mut self,
+                _: &Source,
+                _: &SourcePath,
+                _: Option<&str>,
+                _: &AtomicBool,
+            ) -> io::Result<Audio> {
+                Ok(Audio::default())
+            }
+            fn pinned(&self, _: i64) -> bool {
+                false
+            }
+        }
+
+        let (mut repo, source, server) = setup();
+        let id = source.id.unwrap();
+        let source = repo
+            .update_source(&Source {
+                last_synced_at: Some(5.0),
+                total_paths: Some(2),
+                ..source
+            })
+            .unwrap();
+        let legacy = repo
+            .upsert_song(
+                &Song {
+                    song_key: song_key("[Unknown Artist]", "01 - Untagged", "[Unknown Album]"),
+                    artist: "[Unknown Artist]".into(),
+                    title: "01 - Untagged".into(),
+                    album: "[Unknown Album]".into(),
+                    album_artist: "[Unknown Artist]".into(),
+                    source_id: Some(id),
+                    relative_path: Some("legacy".into()),
+                    ..Song::default()
+                },
+                5.0,
+            )
+            .unwrap();
+        let local = repo
+            .create_source(&Source {
+                dir_path: "/music".into(),
+                ..Source::default()
+            })
+            .unwrap();
+        let file = SourcePath {
+            source_id: local.id.unwrap(),
+            path_id: 1,
+            relative_path: "Folder/01 - Untagged.flac".into(),
+            name: "01 - Untagged.flac".into(),
+            ..SourcePath::default()
+        };
+        repo.upsert_source_paths(std::slice::from_ref(&file))
+            .unwrap();
+        let cancelled = AtomicBool::new(false);
+        repo.import_paths(
+            &[file],
+            &mut UntaggedFile,
+            &cancelled,
+            6.0,
+            &mut |_, _, _| {},
+        )
+        .unwrap();
+        let local_song = repo
+            .song_at_source_path(local.id.unwrap(), "Folder/01 - Untagged.flac")
+            .unwrap()
+            .unwrap();
+
+        // A failed refresh must leave the format stale so the same scan can be retried.
+        assert!(
+            sync_now(
+                &mut repo,
+                &source,
+                &server,
+                &mut Stub::scan(2, "5", &["{}"])
+            )
+            .is_err()
+        );
+        let source = repo.source(id).unwrap().unwrap();
+        assert_eq!(
+            repo.get_song(legacy.id.unwrap()).unwrap(),
+            Some(legacy.clone())
+        );
+        let row = r#"{"id":"legacy","title":"01 - Untagged","artist":"[Unknown Artist]","album":"[Unknown Album]","displayAlbumArtist":"[Unknown Artist]","path":"Other Folder/01 - Untagged.flac","suffix":"flac"}"#;
+        let body = page(&[row, &row.replace("legacy", "twin")]);
+        let mut remote = Stub::scan(2, "5", &[&body]);
+        assert!(
+            !sync_now(&mut repo, &source, &server, &mut remote)
+                .unwrap()
+                .unchanged
+        );
+        assert!(remote.requests[2].contains("/rest/search3?"));
+
+        let updated = repo.get_song(legacy.id.unwrap()).unwrap().unwrap();
+        assert_eq!(updated.title, "Untagged");
+        assert_eq!(updated.artist, local_song.artist);
+        assert_eq!(updated.album, local_song.album);
+        assert_eq!(updated.album_artist, local_song.album_artist);
+        assert_eq!(updated.song_key, local_song.song_key);
+        assert_eq!(
+            repo.remote_song_for_key(local_song.song_key).unwrap(),
+            Some((id, "legacy".into()))
+        );
+        assert!(repo.remote_backup_candidates(id).unwrap().is_empty());
+        assert!(repo.song_at_source_path(id, "twin").unwrap().is_none());
+
+        let source = repo.source(id).unwrap().unwrap();
+        let mut remote = Stub::scan(2, "5", &[]);
+        assert!(
+            sync_now(&mut repo, &source, &server, &mut remote)
+                .unwrap()
+                .unchanged
+        );
+        assert_eq!(remote.requests.len(), 2);
     }
 
     #[test]

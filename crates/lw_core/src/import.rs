@@ -7,6 +7,9 @@ use std::io;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+pub const UNKNOWN_ARTIST: &str = "Unknown Artist";
+pub const UNKNOWN_ALBUM: &str = "Unknown Album";
+
 #[derive(Debug)]
 pub struct CachedFile {
     pub path: String,
@@ -228,10 +231,10 @@ impl LibraryRepository {
                     self.upsert_song(
                         &Song {
                             song_key: deferred_song_key(path.source_id, &path.relative_path),
-                            artist: "Unknown Artist".into(),
+                            artist: UNKNOWN_ARTIST.into(),
                             title: fallback_title(&path.name).into(),
-                            album: "Unknown Album".into(),
-                            album_artist: "Unknown Artist".into(),
+                            album: UNKNOWN_ALBUM.into(),
+                            album_artist: UNKNOWN_ARTIST.into(),
                             path_hash: info.path_hash,
                             source_id: Some(path.source_id),
                             relative_path: Some(path.relative_path.clone()),
@@ -301,11 +304,11 @@ impl LibraryRepository {
                             .then(|| song.local_file_path.clone())
                             .flatten()
                     });
-                    let artist = audio.artist.unwrap_or_else(|| "Unknown Artist".into());
+                    let artist = audio.artist.unwrap_or_else(|| UNKNOWN_ARTIST.into());
                     let title = audio
                         .title
                         .unwrap_or_else(|| fallback_title(&path.name).into());
-                    let album = audio.album.unwrap_or_else(|| "Unknown Album".into());
+                    let album = audio.album.unwrap_or_else(|| UNKNOWN_ALBUM.into());
                     let key = song_key(&artist, &title, &album);
                     let song = Song {
                         song_key: key,
