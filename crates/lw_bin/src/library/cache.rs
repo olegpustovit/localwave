@@ -450,17 +450,7 @@ impl LibraryWorker {
         Ok(summary)
     }
 
-    pub(super) fn materialize_song(
-        &mut self,
-        song: &Song,
-        now: f64,
-        cancelled: &AtomicBool,
-        progress: &mut dyn FnMut(i64, u64),
-    ) -> io::Result<(lw_apple_sys::copy::CopiedFile, bool)> {
-        self.materialize_song_with(song, now, cancelled, progress, &mut subsonic::download)
-    }
-
-    fn materialize_song_with(
+    pub(super) fn materialize_song_with(
         &mut self,
         song: &Song,
         now: f64,

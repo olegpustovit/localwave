@@ -76,6 +76,47 @@ impl LibraryRepository {
         Ok(suffix)
     }
 
+    /// One cover candidate and any previously saved artwork for each album missing a cover.
+    pub fn missing_remote_album_covers(&self, source: i64) -> Result<Vec<RemoteAlbumCover>> {
+        let mut albums = Vec::new();
+        self.db.query(
+            "SELECT COALESCE(NULLIF(s.albumArtist,''),s.artist),s.album,MAX(r.coverArt),MAX(s.coverArtPath)
+             FROM songs s JOIN remote_songs r ON r.sourceId=s.sourceId AND r.remoteId=s.relativePath
+             WHERE s.sourceId=? AND s.album<>''
+             GROUP BY 1,2 HAVING COUNT(*)>COUNT(s.coverArtPath) AND MAX(r.coverArt) IS NOT NULL",
+            &[Integer(source)],
+            &mut |row| {
+                albums.push(RemoteAlbumCover {
+                    artist: required(row.text(0)?)?.into(),
+                    album: required(row.text(1)?)?.into(),
+                    remote_id: required(row.text(2)?)?.into(),
+                    stored_path: row.text(3)?.map(str::to_owned),
+                });
+                Ok(())
+            },
+        )?;
+        Ok(albums)
+    }
+
+    pub fn save_remote_album_cover(
+        &self,
+        source: i64,
+        album: &RemoteAlbumCover,
+        path: &str,
+    ) -> Result<()> {
+        self.db.execute(
+            "UPDATE songs SET coverArtPath=? WHERE sourceId=? AND album=?
+             AND COALESCE(NULLIF(albumArtist,''),artist)=? AND coverArtPath IS NULL",
+            &[
+                Text(path),
+                Integer(source),
+                Text(&album.album),
+                Text(&album.artist),
+            ],
+        )?;
+        Ok(())
+    }
+
     /// Convert a server date to the millisecond precision of the sources table.
     pub fn remote_scan_time(&self, timestamp: &str) -> Result<Option<f64>> {
         let mut time = None;
@@ -143,7 +184,7 @@ impl LibraryRepository {
                         song.size.map_or(Null, Integer), Text(&song.suffix), song.duration.map_or(Null, Real),
                         song.cover_art.as_deref().map_or(Null, Text), Integer(run),
                     ])?;
-                    if same_key_present(db, id, key, &keys)? {
+                    if same_key_present(db, id, song.id.as_str(), key, &keys)? {
                         continue;
                     }
                     let mut saved = query_songs(db, "WHERE s.sourceId=? AND s.relativePath=? LIMIT 1", &[Integer(id), Text(&song.id)])?
@@ -189,6 +230,13 @@ impl LibraryRepository {
     }
 }
 
+pub struct RemoteAlbumCover {
+    pub artist: String,
+    pub album: String,
+    pub remote_id: String,
+    pub stored_path: Option<String>,
+}
+
 fn check_cancelled(cancelled: &AtomicBool) -> Result<()> {
     if cancelled.load(Ordering::Relaxed) {
         Err(Error {
@@ -213,11 +261,17 @@ fn remote_source_id(db: &Connection, expected: &Source) -> Result<i64> {
     required(source.id)
 }
 
-fn same_key_present(db: &Connection, id: i64, key: i64, keys: &HashMap<&str, i64>) -> Result<bool> {
+fn same_key_present(
+    db: &Connection,
+    id: i64,
+    remote_id: &str,
+    key: i64,
+    keys: &HashMap<&str, i64>,
+) -> Result<bool> {
     let mut present = false;
     db.query(
-        "SELECT sourceId,relativePath,localFilePath IS NOT NULL FROM songs WHERE songKey=?",
-        &[Integer(key)],
+        "SELECT sourceId,relativePath,localFilePath IS NOT NULL FROM songs WHERE songKey=? AND NOT (sourceId IS ? AND relativePath IS ?)",
+        &[Integer(key), Integer(id), Text(remote_id)],
         &mut |row| {
             // A vanished or retagged ID must not suppress a new row for its old key.
             present |= row.integer(0)? != Some(id)

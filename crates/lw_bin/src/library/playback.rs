@@ -20,7 +20,7 @@
 //! retry instead of opening old bytes for a new row.
 //! Enrich deferred tags on the selected lease after submitting native playback intent.
 //!
-use super::{LibraryWorker, check, database_error, db};
+use super::{LibraryWorker, check, database_error, db, subsonic};
 use lw_apple_sys::{audio, player::Prepared};
 use lw_core::Song;
 use std::io;
@@ -179,12 +179,29 @@ impl LibraryWorker {
         if !now.is_finite() {
             return Err(io::ErrorKind::InvalidInput.into());
         }
-        if self.load_settings().download_ahead {
-            return Ok(true);
-        }
         let Some(song) = self.repository.get_song(song_id).map_err(db)? else {
             return Ok(false);
         };
+        if self.load_settings().download_ahead {
+            let source = song
+                .source_id
+                .map(|id| self.repository.source(id))
+                .transpose()
+                .map_err(db)?
+                .flatten();
+            let is_server =
+                source.is_some_and(|source| source.source_type.as_deref() == Some("subsonic"));
+            // shortcut: defer uncached server downloads until selected, move download-ahead to a separate worker when needed.
+            if !is_server
+                && self
+                    .repository
+                    .remote_song_for_key(song.song_key)
+                    .map_err(db)?
+                    .is_none()
+            {
+                return Ok(true);
+            }
+        }
         let mut grant = None;
         // Unconfirmed or inaccessible future files defer until selected; they must not trigger a download.
         Ok(matches!(
@@ -230,6 +247,9 @@ impl LibraryWorker {
             .source_id
             .and_then(|id| self.repository.source(id).ok().flatten())
             .and_then(|source| {
+                if source.source_type.as_deref() == Some("subsonic") {
+                    return Some(subsonic::address(&source).0.to_owned());
+                }
                 let path = super::file_path(&source.dir_path).ok()?;
                 let name = path.file_name()?;
                 Some(name.to_string_lossy().into_owned())
@@ -284,8 +304,10 @@ impl LibraryWorker {
         song: &Song,
         now: f64,
         cancelled: &AtomicBool,
+        download: &mut subsonic::Download<'_>,
     ) -> io::Result<PathBuf> {
-        let (copied, saved) = self.materialize_song(song, now, cancelled, &mut |_, _| {})?;
+        let (copied, saved) =
+            self.materialize_song_with(song, now, cancelled, &mut |_, _| {}, download)?;
         if !saved {
             return Err(io::Error::new(
                 io::ErrorKind::Interrupted,
@@ -316,6 +338,25 @@ impl LibraryWorker {
         occurrence: u64,
         now: f64,
         cancelled: &AtomicBool,
+    ) -> io::Result<PreparedPlayback> {
+        self.prepare_playback_with(
+            song_id,
+            token,
+            occurrence,
+            now,
+            cancelled,
+            &mut subsonic::download,
+        )
+    }
+
+    pub(super) fn prepare_playback_with(
+        &mut self,
+        song_id: i64,
+        token: u64,
+        occurrence: u64,
+        now: f64,
+        cancelled: &AtomicBool,
+        download: &mut subsonic::Download<'_>,
     ) -> io::Result<PreparedPlayback> {
         check(cancelled)?;
         if token == 0
@@ -400,12 +441,12 @@ impl LibraryWorker {
                             && (song.bookmark.is_some()
                                 || (song.source_id.is_some() && song.relative_path.is_some())) =>
                     {
-                        self.materialize_for_playback(&song, now, cancelled)?
+                        self.materialize_for_playback(&song, now, cancelled, download)?
                     }
                     result => result?,
                 }
             } else {
-                self.materialize_for_playback(&song, now, cancelled)?
+                self.materialize_for_playback(&song, now, cancelled, download)?
             };
             path.canonicalize()
         })()

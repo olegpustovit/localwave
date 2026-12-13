@@ -111,16 +111,18 @@ int lw_artwork_store(const char *documents, const unsigned char *bytes, size_t l
             if (error) *error = strdup("Invalid artwork location or size");
             return -1;
         }
-        // Match the shipping Mac importer's PNG/JPEG signature check without decoding on import.
+        // Check the formats used by local imports and server covers without decoding on import.
         BOOL png = length >= 4 && !memcmp(bytes, "\x89PNG", 4);
         BOOL jpeg = length >= 4 && !memcmp(bytes, "\xff\xd8\xff", 3);
-        if (!png && !jpeg) return 0;
+        BOOL webp = length >= 12 && !memcmp(bytes, "RIFF", 4) && !memcmp(bytes + 8, "WEBP", 4);
+        if (!png && !jpeg && !webp) return 0;
         unsigned char digest[CC_SHA256_DIGEST_LENGTH];
         CC_SHA256(bytes, (CC_LONG)length, digest);
         char hex[65];
         for (size_t i = 0; i < sizeof(digest); i++) { hex[i * 2] = "0123456789abcdef"[digest[i] >> 4]; hex[i * 2 + 1] = "0123456789abcdef"[digest[i] & 15]; }
         hex[64] = 0;
-        NSString *path = [NSString stringWithFormat:@"CoverArt/cover-%s.%@", hex, png ? @"png" : @"jpg"];
+        NSString *extension = png ? @"png" : jpeg ? @"jpg" : @"webp";
+        NSString *path = [NSString stringWithFormat:@"CoverArt/cover-%s.%@", hex, extension];
         NSURL *destination = [[NSURL fileURLWithPath:root isDirectory:YES] URLByAppendingPathComponent:path];
         NSError *failure = nil;
         NSFileManager *manager = NSFileManager.defaultManager;

@@ -2,7 +2,7 @@
 use super::{Remote, Server, SyncSummary, backup_candidates, backup_path, object, response, sync};
 use crate::json::Json;
 use crate::library::{LibraryWorker, check, db, text};
-use lw_apple_sys::{audio, copy, http, keychain};
+use lw_apple_sys::{artwork, audio, copy, http, keychain};
 use lw_core::{Song, Source};
 use std::fs;
 use std::io;
@@ -12,6 +12,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const SERVICE: &str = "app.localwave.subsonic";
 const MAX_JSON: usize = 32 * 1024 * 1024;
+const MAX_COVER: usize = 4 * 1024 * 1024;
 
 struct HttpRemote<'a> {
     cancelled: &'a AtomicBool,
@@ -20,6 +21,17 @@ struct HttpRemote<'a> {
 
 impl Remote for HttpRemote<'_> {
     fn get(&mut self, url: &str) -> io::Result<Vec<u8>> {
+        if url
+            .split_once("/rest/")
+            .is_some_and(|(_, method)| method.starts_with("getCoverArt?"))
+        {
+            return http::get_until(
+                url,
+                MAX_COVER,
+                self.cancelled,
+                Instant::now() + Duration::from_secs(5),
+            );
+        }
         match self.deadline {
             Some(deadline) => http::get_until(url, MAX_JSON, self.cancelled, deadline),
             None => http::get(url, MAX_JSON, self.cancelled),
@@ -141,15 +153,7 @@ impl LibraryWorker {
             .repository
             .set_current_source(expected_user, id)
             .map_err(db)?;
-        sync(
-            &mut self.repository,
-            &source,
-            server,
-            remote,
-            cancelled,
-            now(),
-            &mut |_| {},
-        )?;
+        self.sync_server_with(&source, server, remote, cancelled, &mut |_| {})?;
         self.repository
             .source(id)
             .map_err(db)?
@@ -172,15 +176,57 @@ impl LibraryWorker {
             cancelled,
             deadline: None,
         };
-        sync(
+        self.sync_server_with(&source, &server, &mut remote, cancelled, progress)
+    }
+
+    fn sync_server_with(
+        &mut self,
+        source: &Source,
+        server: &Server,
+        remote: &mut dyn Remote,
+        cancelled: &AtomicBool,
+        progress: &mut dyn FnMut(usize),
+    ) -> io::Result<SyncSummary> {
+        let summary = sync(
             &mut self.repository,
-            &source,
-            &server,
-            &mut remote,
+            source,
+            server,
+            remote,
             cancelled,
             now(),
             progress,
-        )
+        )?;
+        // Also fill in artwork for catalogs saved before cover downloads were supported.
+        let id = server_id(source)?;
+        for album in self
+            .repository
+            .missing_remote_album_covers(id)
+            .map_err(db)?
+        {
+            check(cancelled)?;
+            let path = match &album.stored_path {
+                Some(path) => Some(path.clone()),
+                None => {
+                    let url = server.url(
+                        "getCoverArt",
+                        &[("id", &album.remote_id), ("size", "600")],
+                        &Server::salt()?,
+                    );
+                    let result = remote.get(&url);
+                    check(cancelled)?;
+                    result
+                        .and_then(|bytes| artwork::store(&self.paths.documents, &bytes))
+                        .ok()
+                        .flatten()
+                }
+            };
+            if let Some(path) = path {
+                self.repository
+                    .save_remote_album_cover(id, &album, &path)
+                    .map_err(db)?;
+            }
+        }
+        Ok(summary)
     }
 
     pub fn backup_server(
@@ -210,15 +256,7 @@ impl LibraryWorker {
         })?;
         if !summary.scan_timed_out {
             remote.deadline = None;
-            sync(
-                &mut self.repository,
-                &source,
-                &server,
-                &mut remote,
-                cancelled,
-                now(),
-                &mut |_| {},
-            )?;
+            self.sync_server_with(&source, &server, &mut remote, cancelled, &mut |_| {})?;
         }
         Ok(summary)
     }
@@ -408,8 +446,8 @@ mod tests {
     const IDLE: &str = r#"{"subsonic-response":{"status":"ok","scanStatus":{"scanning":false}}}"#;
     const PAGE: &str = r#"{"subsonic-response":{"status":"ok","searchResult3":{"song":[{"id":"existing","title":"Present","suffix":"flac"},{"id":"serverOnly","title":"Server only","suffix":"flac"}]}}}"#;
 
-    struct Stub(VecDeque<&'static str>);
-    impl Remote for Stub {
+    struct Stub<'a>(VecDeque<&'a str>);
+    impl Remote for Stub<'_> {
         fn get(&mut self, _: &str) -> io::Result<Vec<u8>> {
             Ok(self
                 .0
@@ -443,6 +481,167 @@ mod tests {
         )
         .unwrap();
         Fixture(root, worker)
+    }
+
+    #[test]
+    fn server_sync_delivers_album_cover_and_metadata_and_prepares_remote_audio() {
+        use lw_core::{FileAvailability, FileState};
+
+        const PAGE: &str = r#"{"subsonic-response":{"status":"ok","searchResult3":{"song":[
+            {"id":"first","title":"Track One","artist":"Soloist","album":"Score","displayAlbumArtist":"Ensemble","track":37,"discNumber":2,"year":2026,"duration":118,"size":4936243,"suffix":"m4a","samplingRate":44100,"coverArt":"mf-first"},
+            {"id":"second","title":"Track Two","artist":"Ensemble","album":"Score","track":38,"duration":119,"suffix":"m4a","coverArt":"mf-second"}
+        ]}}}"#;
+        const STATUS: &str = r#"{"subsonic-response":{"status":"ok","scanStatus":{"scanning":false,"count":2,"lastScan":2}}}"#;
+        let mut fixture = fixture("covers");
+        let worker = &mut fixture.1;
+        let user = worker.current_sources().unwrap().user.id;
+        let server = Server::new("https://example.test/", "music", "password".into()).unwrap();
+        let cancelled = AtomicBool::new(false);
+        let (source, _) = worker
+            .repository
+            .register_remote_source(user, &server.source_dir(), 1.0)
+            .unwrap();
+        // A pre-upgrade catalog can already have an unchanged scan stamp and no artwork.
+        sync(
+            &mut worker.repository,
+            &source,
+            &server,
+            &mut Stub([OK, STATUS, PAGE].into()),
+            &cancelled,
+            2.0,
+            &mut |_| {},
+        )
+        .unwrap();
+        let source = worker
+            .repository
+            .source(source.id.unwrap())
+            .unwrap()
+            .unwrap();
+        let mut stub = Stub([OK, STATUS].into());
+        let mut covers = 0;
+        struct CoverStub<'a>(&'a mut Stub<'static>, &'a mut usize);
+        impl Remote for CoverStub<'_> {
+            fn get(&mut self, url: &str) -> io::Result<Vec<u8>> {
+                if url.contains("/rest/getCoverArt?") {
+                    assert!(url.contains("&size=600"));
+                    assert!(url.contains("&id=mf-second"));
+                    *self.1 += 1;
+                    return Ok(include_bytes!(
+                        "../../../../../Tests/LocalWaveDataTests/Fixtures/artwork-rgba.png"
+                    )
+                    .to_vec());
+                }
+                self.0.get(url)
+            }
+        }
+        assert!(
+            worker
+                .sync_server_with(
+                    &source,
+                    &server,
+                    &mut CoverStub(&mut stub, &mut covers),
+                    &cancelled,
+                    &mut |_| {}
+                )
+                .unwrap()
+                .unchanged
+        );
+        assert_eq!(covers, 1);
+        assert!(
+            worker
+                .sync_server_with(
+                    &source,
+                    &server,
+                    &mut Stub([OK, STATUS].into()),
+                    &cancelled,
+                    &mut |_| {}
+                )
+                .unwrap()
+                .unchanged
+        );
+        let songs = worker
+            .repository
+            .songs_in_source(source.id.unwrap())
+            .unwrap();
+        let [first, second] = songs.as_slice() else {
+            panic!("expected two songs")
+        };
+        assert_eq!(
+            (first.track_number, first.disc_number, first.release_year),
+            (Some(37), Some(2), Some(2026))
+        );
+        assert_eq!(first.source_availability, Some(FileAvailability::InCloud));
+        assert!(first.bookmark.is_none());
+        let catalog = worker.catalog().unwrap();
+        let id = first.id.unwrap();
+        let row = catalog.row(catalog.row_index(id).unwrap());
+        assert_eq!(
+            (
+                row.title,
+                row.artist,
+                row.album_artist,
+                row.album,
+                row.format,
+                row.duration,
+                row.file_note
+            ),
+            (
+                "Track One",
+                "Soloist",
+                "Ensemble",
+                "Score",
+                "m4a",
+                "1:58",
+                "4.7 MB"
+            )
+        );
+        let cover = row.cover_art_path.unwrap();
+        assert_eq!(second.cover_art_path.as_deref(), Some(cover));
+        let thumb = worker.artwork_thumbnail(cover, 32).unwrap();
+        assert_eq!((thumb.width, thumb.height), (8, 4));
+        assert!(worker.load_settings().download_ahead);
+        assert!(!worker.may_prepare_ahead(id, 3.0).unwrap());
+        let prepared = worker
+            .prepare_playback_with(
+                id,
+                1,
+                1,
+                3.0,
+                &cancelled,
+                &mut |server, remote, destination, _, _| {
+                    assert_eq!(server.id, source.id);
+                    assert_eq!(remote, "first");
+                    assert_eq!(destination.extension().unwrap(), "m4a");
+                    let audio = include_bytes!(
+                        "../../../../../Tests/LocalWaveDataTests/Fixtures/tagged-m4a.m4a"
+                    );
+                    fs::write(destination, audio)?;
+                    Ok(audio.len() as u64)
+                },
+            )
+            .unwrap();
+        assert_eq!(prepared.item.token(), 1);
+        assert_eq!(prepared.song.file_state, FileState::Copied);
+        assert!(worker.may_prepare_ahead(id, 3.0).unwrap());
+
+        let revised = PAGE.replace("\"duration\":118", "\"duration\":120");
+        let next_status = STATUS.replace("\"lastScan\":2", "\"lastScan\":4");
+        assert!(
+            !worker
+                .sync_server_with(
+                    &source,
+                    &server,
+                    &mut Stub([OK, &next_status, &revised].into()),
+                    &cancelled,
+                    &mut |_| {}
+                )
+                .unwrap()
+                .unchanged
+        );
+        let updated = worker.repository.get_song(id).unwrap().unwrap();
+        assert_eq!(updated.duration, Some(120.0));
+        assert_eq!(updated.cover_art_path.as_deref(), Some(cover));
+        assert_eq!(updated.file_state, FileState::Copied);
     }
 
     #[test]

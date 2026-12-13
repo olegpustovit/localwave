@@ -14,6 +14,121 @@ fn cloud_identity_reads_reject_the_initial_thread() {
     assert!(lw_apple_sys::cloud::current_identity().is_err());
 }
 
+fn cached_server_track_advances_and_seeks_with_an_uncached_next_track() {
+    use lw_apple_sys::preferences::{AppPaths, Preferences};
+    use lw_bin::{
+        controller::{Command, Controller},
+        library::LibraryWorker,
+    };
+    use lw_core::{FileAvailability, FileState, Song, playback::Phase};
+    use std::{
+        sync::Arc,
+        time::{Duration, Instant},
+    };
+
+    let base = std::env::temp_dir().join(format!("lw-server-seek-{}", std::process::id()));
+    struct Cleanup(std::path::PathBuf);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let _cleanup = Cleanup(base.clone());
+    let documents = base.join("Documents");
+    std::fs::create_dir_all(documents.join("Music")).unwrap();
+    std::fs::write(
+        documents.join("Music/first.m4a"),
+        include_bytes!("../../../Tests/LocalWaveDataTests/Fixtures/tagged-m4a.m4a"),
+    )
+    .unwrap();
+    extern "C" fn wake() {}
+    let mut controller = Controller::open(
+        move || {
+            let mut library = LibraryWorker::open(
+                &base.join("library.sqlite"),
+                Preferences::open(Some(&format!("lw-server-seek-{}", std::process::id())))?,
+                AppPaths {
+                    documents,
+                    caches: base.join("Caches"),
+                    temporary: base.join("tmp"),
+                    test_database: None,
+                },
+                lw_bin::library::headless_table_styles(),
+            )?;
+            library.save_settings(&lw_core::preferences::Settings {
+                download_ahead: true,
+                ..Default::default()
+            })?;
+            let user = library.current_sources()?.user.id;
+            let (source, _) = library
+                .repository
+                .register_remote_source(user, "https://music@example.invalid/", 1.0)
+                .map_err(std::io::Error::other)?;
+            for (index, relative) in ["first", "second"].into_iter().enumerate() {
+                library
+                    .repository
+                    .upsert_song(
+                        &Song {
+                            song_key: index as i64 + 1,
+                            title: relative.into(),
+                            source_id: source.id,
+                            relative_path: Some(relative.into()),
+                            source_availability: Some(FileAvailability::InCloud),
+                            local_file_path: (index == 0).then(|| "Music/first.m4a".into()),
+                            file_state: if index == 0 {
+                                FileState::Copied
+                            } else {
+                                FileState::BookmarkOnly
+                            },
+                            file_extension: (index == 0).then(|| "m4a".into()),
+                            ..Song::default()
+                        },
+                        1.0,
+                    )
+                    .map_err(std::io::Error::other)?;
+            }
+            Ok(library)
+        },
+        wake,
+    )
+    .unwrap();
+    fn wait(controller: &mut Controller, ready: impl Fn(&Controller) -> bool) {
+        let deadline = Instant::now() + Duration::from_millis(650);
+        while !ready(controller) {
+            controller.run_loop(Duration::from_millis(2));
+            controller.poll().unwrap();
+            assert!(Instant::now() < deadline, "{:?}", controller.status());
+        }
+    }
+    wait(&mut controller, |player| {
+        player.catalog().row_index(2).is_some()
+    });
+    controller.command(Command::Volume(0.0)).unwrap();
+    controller
+        .command(Command::Configure {
+            songs: Arc::from([1, 2]),
+            start: 0,
+            autoplay: true,
+            context: None,
+        })
+        .unwrap();
+    wait(&mut controller, |player| {
+        player.status().phase == Phase::Playing && player.status().position > 0.02
+    });
+    assert_eq!(controller.native_snapshot().queued[1], 0);
+    let target = controller.status().duration / 2.0;
+    controller.command(Command::Seek(target)).unwrap();
+    wait(&mut controller, |player| {
+        player.native_snapshot().position >= target && player.status().position >= target
+    });
+    assert_eq!(controller.status().current.unwrap().song_id, 1);
+    let catalog = controller.catalog();
+    assert_eq!(
+        catalog.row(catalog.row_index(2).unwrap()).state,
+        FileState::BookmarkOnly
+    );
+}
+
 fn shuffle_all_preserves_catalog_payload_and_configures_a_real_native_queue() {
     // Installing native audio items requires the initial-thread integration host; the source is muted.
     use lw_apple_sys::preferences::{AppPaths, Preferences};
@@ -986,6 +1101,10 @@ fn main() {
         (
             "cloud_identity_reads_reject_the_initial_thread",
             cloud_identity_reads_reject_the_initial_thread,
+        ),
+        (
+            "cached_server_track_advances_and_seeks_with_an_uncached_next_track",
+            cached_server_track_advances_and_seeks_with_an_uncached_next_track,
         ),
         (
             "media_commands_wait_for_controller_capacity_without_losing_accepted_events",
