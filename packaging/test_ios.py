@@ -94,6 +94,9 @@ class IOSCommandTests(unittest.TestCase):
         for sdk, team, profile in (("iphoneos", "ABCDEFGHIJ", "release"), ("iphoneos", None, "debug"), ("iphonesimulator", None, "debug")):
             with tempfile.TemporaryDirectory() as directory:
                 root = Path(directory)
+                shared = root / "shared"
+                shared.mkdir()
+                (root / "target").symlink_to(shared)
                 for name in ("pxui/Cargo.toml", "pxui/packaging/build-sdl-ios.sh", "pxui/packaging/sdl3.lock", f"target/sdl-{sdk}/lib/libSDL3.a"):
                     path = root / name
                     path.parent.mkdir(parents=True, exist_ok=True)
@@ -106,8 +109,9 @@ class IOSCommandTests(unittest.TestCase):
                 self.assertEqual(cargo[cargo.index("--features") + 1], "pxui/static")
                 self.assertEqual(cargo[cargo.index("--target") + 1], ios.TARGETS[sdk])
                 self.assertEqual("--release" in cargo, profile == "release")
-                self.assertEqual(call.call_args_list[0].kwargs["env"]["CARGO_TARGET_DIR"], str(root / "target"))
-                self.assertEqual(xcode[xcode.index("-derivedDataPath") + 1], str(root / "target/ios"))
+                self.assertEqual(call.call_args_list[0].kwargs["env"]["CARGO_TARGET_DIR"], str(shared.resolve()))
+                self.assertEqual(xcode[xcode.index("-derivedDataPath") + 1], str(shared.resolve() / "ios"))
+                self.assertIn(f"LOCALWAVE_RUST_EXECUTABLE={shared.resolve() / ios.TARGETS[sdk] / profile / 'localwave'}", xcode)
                 if team:
                     self.assertIn("DEVELOPMENT_TEAM=ABCDEFGHIJ", xcode)
                     self.assertIn("-allowProvisioningUpdates", xcode)

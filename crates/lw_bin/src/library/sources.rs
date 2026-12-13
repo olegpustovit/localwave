@@ -124,7 +124,7 @@ impl LibraryWorker {
         )
     }
 
-    fn source_target(&mut self, target: Target) -> io::Result<Source> {
+    pub(crate) fn source_target(&mut self, target: Target) -> io::Result<Source> {
         let source = self.owned_source(target.user, target.source)?;
         if source.path_id != target.root {
             return Err(io::Error::new(
@@ -250,7 +250,7 @@ impl LibraryWorker {
     ) -> io::Result<(Vec<u8>, Access)> {
         self.folder_access_selected(folder, now, cancelled, None)
     }
-    fn folder_access_selected(
+    pub(crate) fn folder_access_selected(
         &self,
         folder: &Path,
         now: f64,

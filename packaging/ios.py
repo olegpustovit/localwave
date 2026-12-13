@@ -131,31 +131,33 @@ def rust_executable(sdk, profile):
     installed = subprocess.check_output(["rustup", "target", "list", "--installed"], text=True).splitlines()
     if target not in installed:
         subprocess.check_call(["rustup", "target", "add", target])
-    sdl = ROOT / "target" / f"sdl-{sdk}"
+    build_root = (ROOT / "target").resolve()
+    sdl = build_root / f"sdl-{sdk}"
     archive = sdl / "lib/libSDL3.a"
     inputs = [ROOT / "pxui/packaging/build-sdl-ios.sh", ROOT / "pxui/packaging/sdl3.lock"]
     if not archive.is_file() or any(path.stat().st_mtime > archive.stat().st_mtime for path in inputs):
-        subprocess.check_call([str(inputs[0]), sdk, str(ROOT / "target")])
+        subprocess.check_call([str(inputs[0]), sdk, str(build_root)])
     print(f"Building full Rust LocalWave ({profile}, {sdk})", flush=True)
     subprocess.check_call(["cargo", "build", "--locked", "-p", "lw_bin", "--bin", "localwave", "--features", "pxui/static",
                            "--target", target] + (["--release"] if profile == "release" else []),
-                          env=dict(os.environ, SDL3_DIR=str(sdl), IPHONEOS_DEPLOYMENT_TARGET="18.0", CARGO_TARGET_DIR=str(ROOT / "target")))
-    return ROOT / "target" / target / profile / "localwave"
+                          env=dict(os.environ, SDL3_DIR=str(sdl), IPHONEOS_DEPLOYMENT_TARGET="18.0", CARGO_TARGET_DIR=str(build_root)))
+    return build_root / target / profile / "localwave"
 
 
 def build(sdk, profile, bundle_id, device=None, team=None):
     binary = rust_executable(sdk, profile)
     configuration = "Release" if profile == "release" else "Debug"
+    derived = (ROOT / "target").resolve() / "ios"
     command = ["xcodebuild", "-project", str(PROJECT), "-scheme", "LocalWave", "-configuration", configuration,
                "-sdk", sdk, "-destination", f"id={device}" if device else f"generic/platform={'iOS' if sdk == 'iphoneos' else 'iOS Simulator'}",
-               "-destination-timeout", "30", "-derivedDataPath", str(ROOT / "target/ios"),
+               "-destination-timeout", "30", "-derivedDataPath", str(derived),
                f"LOCALWAVE_RUST_EXECUTABLE={binary}", f"PRODUCT_BUNDLE_IDENTIFIER={bundle_id}"]
     if team:
         command += [f"DEVELOPMENT_TEAM={team}", "CODE_SIGN_STYLE=Automatic", "CODE_SIGN_IDENTITY=Apple Development",
                     "-allowProvisioningUpdates", "-allowProvisioningDeviceRegistration"]
     else:
         command += ["CODE_SIGN_IDENTITY=-"] if sdk == "iphonesimulator" else ["CODE_SIGNING_ALLOWED=NO"]
-    products = ROOT / "target/ios/Build/Products" / f"{configuration}-{sdk}"
+    products = derived / "Build/Products" / f"{configuration}-{sdk}"
     if sdk == "iphoneos" and not team:
         # An unsigned build must not inherit a previous run's signature or provisioning profile.
         products = products.with_name(products.name + "-unsigned")

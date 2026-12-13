@@ -58,13 +58,18 @@ fn load(repository: &LibraryRepository, count: usize, identity: i64) -> lw_sqlit
         let mut source_roots = std::collections::HashMap::new();
         for source in sources {
             let Some(id) = source.id else { continue };
-            let name = lw_apple_sys::preferences::file_path(&source.dir_path)
-                .ok()
-                .and_then(|path| {
-                    path.file_name()
-                        .map(|name| name.to_string_lossy().into_owned())
-                })
-                .unwrap_or_else(|| "Music folder".into());
+            let is_server = source.source_type.as_deref() == Some("subsonic");
+            let name = if is_server {
+                super::subsonic::address(&source).0.to_owned()
+            } else {
+                lw_apple_sys::preferences::file_path(&source.dir_path)
+                    .ok()
+                    .and_then(|path| {
+                        path.file_name()
+                            .map(|name| name.to_string_lossy().into_owned())
+                    })
+                    .unwrap_or_else(|| "Music folder".into())
+            };
             source_roots.insert(id, (source.path_id, name.clone()));
             library.source_rows.push(SourceRow {
                 root: source.path_id,
@@ -78,7 +83,7 @@ fn load(repository: &LibraryRepository, count: usize, identity: i64) -> lw_sqlit
                     .total_paths
                     .map(|count| count.to_string())
                     .unwrap_or_default(),
-                reconnect: source.sync_error.is_some(),
+                reconnect: !is_server && source.sync_error.is_some(),
             });
         }
         // Swift's album "Folder" link: the first track's indexed parent directory (one query).

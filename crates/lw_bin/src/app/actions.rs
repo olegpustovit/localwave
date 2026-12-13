@@ -1,4 +1,5 @@
 use super::*;
+use lw_bin::files::Request as FilesRequest;
 
 pub(super) fn ready_source_picker(
     pending: &mut Option<(bool, u64)>,
@@ -90,6 +91,53 @@ impl App {
             (*repaint) = Some(now);
             return Ok(Some(Schedule::NextFrame));
         }
+        let server_result = match intent {
+            lw_ui::Intent::AddServer(form) => {
+                shell_state.apply(intent);
+                let result = files
+                    .snapshot()
+                    .account
+                    .zip(form.credentials())
+                    .map_or_else(
+                        || Err(std::io::ErrorKind::InvalidInput.into()),
+                        |(user, (url, username, password))| {
+                            files.request_server(FilesRequest::AddServer {
+                                user,
+                                url: url.into(),
+                                username: username.into(),
+                                password: password.into(),
+                            })
+                        },
+                    );
+                Some(result)
+            }
+            lw_ui::Intent::BackupSource(target) => {
+                shell_state.apply(lw_ui::Intent::CloseSourceMenu);
+                if !shell_state.files_visible() {
+                    shell_state.apply(lw_ui::Intent::Navigate(lw_ui::catalog::Route::Files));
+                }
+                let snapshot = files.snapshot();
+                match snapshot.sources.iter().find(|source| {
+                    snapshot.account == Some(target.user)
+                        && source.id == target.source
+                        && source.root == target.root
+                        && source.is_server
+                }) {
+                    Some(source) if !source.has_backup_folder && !snapshot.busy => None,
+                    Some(_) => Some(files.request_server(FilesRequest::BackupSource(target))),
+                    None => Some(Err(std::io::ErrorKind::NotFound.into())),
+                }
+            }
+            _ => None,
+        };
+        if let Some(result) = server_result {
+            *command_error = result
+                .err()
+                .map(|_| "Server work is busy or unavailable. Try again.");
+            *error_revision += 1;
+            *repaint = Some(now);
+            return Ok(Some(Schedule::NextFrame));
+        }
         if let lw_ui::Intent::AudioRoute(at) = intent {
             (*command_error) = lw_apple_sys::window::route_picker(at)
                 .err()
@@ -103,12 +151,14 @@ impl App {
             lw_ui::Intent::ChooseFolder
                 | lw_ui::Intent::ChooseAudio
                 | lw_ui::Intent::ReconnectSource(_)
+                | lw_ui::Intent::BackupSource(_)
         ) {
             let audio = intent == lw_ui::Intent::ChooseAudio;
             let purpose = match intent {
                 lw_ui::Intent::ReconnectSource(target) => {
                     Some(events::FolderPurpose::Reconnect(target))
                 }
+                lw_ui::Intent::BackupSource(target) => Some(events::FolderPurpose::Backup(target)),
                 _ => files.snapshot().account.map(events::FolderPurpose::Add),
             };
             shell_state.apply(lw_ui::Intent::CloseSourceMenu);
@@ -661,6 +711,8 @@ impl App {
                 lw_ui::Intent::Files(_)
                 | lw_ui::Intent::ChooseFolder
                 | lw_ui::Intent::ChooseAudio
+                | lw_ui::Intent::AddServer(_)
+                | lw_ui::Intent::BackupSource(_)
                 | lw_ui::Intent::AudioRoute(_)
                 | lw_ui::Intent::ReconnectSource(_) => {
                     unreachable!("handled above")
@@ -685,7 +737,9 @@ impl App {
                 | lw_ui::Intent::CloseFolderMenu
                 | lw_ui::Intent::ClosePageMenu
                 | lw_ui::Intent::FilesFilter(_)
-                | lw_ui::Intent::ShowAddMusic => {
+                | lw_ui::Intent::ShowAddMusic
+                | lw_ui::Intent::ShowAddServer
+                | lw_ui::Intent::EditServerForm(_) => {
                     unreachable!("handled by ShellState")
                 }
             })

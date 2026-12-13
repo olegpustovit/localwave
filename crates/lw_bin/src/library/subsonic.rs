@@ -12,6 +12,32 @@ mod worker;
 pub use worker::BackupSummary;
 pub(super) use worker::{Download, delete_password, download, download_to_cache};
 
+pub(crate) fn address(source: &Source) -> (&str, &str) {
+    let address = source
+        .dir_path
+        .strip_prefix("https://")
+        .unwrap_or_default()
+        .split('/')
+        .next()
+        .unwrap_or_default()
+        .rsplit('@')
+        .next()
+        .unwrap_or_default();
+    let host = if address.starts_with('[') {
+        address.find(']').map_or(address, |end| &address[..=end])
+    } else {
+        address.split(':').next().unwrap_or_default()
+    };
+    (
+        if host.is_empty() {
+            "Music server"
+        } else {
+            host
+        },
+        address,
+    )
+}
+
 pub trait Remote {
     fn get(&mut self, url: &str) -> io::Result<Vec<u8>>;
 }

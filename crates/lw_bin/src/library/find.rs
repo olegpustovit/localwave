@@ -344,7 +344,13 @@ pub(super) fn availability(
     sources: &HashMap<i64, Option<Source>>,
     grants: &mut HashMap<i64, Option<Access>>,
 ) -> FileAvailability {
+    let is_server = song
+        .source_id
+        .and_then(|id| sources.get(&id))
+        .and_then(Option::as_ref)
+        .is_some_and(|source| source.source_type.as_deref() == Some("subsonic"));
     if library.trust_stored_availability
+        && !is_server
         && let Some(state) = song.source_availability
     {
         return state;
@@ -367,6 +373,9 @@ pub(super) fn availability(
         if path.is_ok_and(|path| inspect(&path, true) == FileAvailability::OnDevice) {
             return FileAvailability::OnDevice;
         }
+    }
+    if is_server {
+        return FileAvailability::InCloud;
     }
     if let (Some(id), Some(relative)) = (song.source_id, song.relative_path.as_deref()) {
         let grant = grants.entry(id).or_insert_with(|| {

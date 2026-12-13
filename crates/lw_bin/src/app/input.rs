@@ -51,6 +51,9 @@ impl App {
                             events::FolderPurpose::Reconnect(target) => {
                                 files.reconnect_folder_selected(target, file)
                             }
+                            events::FolderPurpose::Backup(target) => {
+                                files.backup_folder_selected(target, file)
+                            }
                         }
                     })
                     .err()

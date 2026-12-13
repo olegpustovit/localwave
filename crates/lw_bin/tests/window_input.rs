@@ -365,29 +365,28 @@ fn native_folder_dialog_delivery_matches_owner_and_handles_cancel_failure_once()
         ))))
     );
     assert!(events::audio_selection(&mut audio_pending, &mut events).is_none());
-    let reconnect = sdl3_sys::test_util::dialog_reserve();
     let target = lw_ui::files::Target {
         user: 42,
         source: 7,
         root: 99,
     };
-    pending = Some((
-        i64::from(reconnect),
+    for purpose in [
         events::FolderPurpose::Reconnect(target),
-    ));
-    assert!(sdl3_sys::test_util::dialog_finish(
-        reconnect,
-        Some(&["/Music/Reconnected"])
-    ));
-    events.clear();
-    assert!(window.pump(&mut events));
-    assert_eq!(
-        events::folder_selection(&mut pending, &mut events),
-        Some(Ok(Some((
-            events::FolderPurpose::Reconnect(target),
-            "/Music/Reconnected".into()
-        ))))
-    );
+        events::FolderPurpose::Backup(target),
+    ] {
+        let id = sdl3_sys::test_util::dialog_reserve();
+        pending = Some((i64::from(id), purpose));
+        assert!(sdl3_sys::test_util::dialog_finish(
+            id,
+            Some(&["/Music/Selected"])
+        ));
+        events.clear();
+        assert!(window.pump(&mut events));
+        assert_eq!(
+            events::folder_selection(&mut pending, &mut events),
+            Some(Ok(Some((purpose, "/Music/Selected".into()))))
+        );
+    }
     for failed in [false, true] {
         let id = sdl3_sys::test_util::dialog_reserve();
         pending = Some((i64::from(id), events::FolderPurpose::Add(43)));

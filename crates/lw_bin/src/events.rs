@@ -15,6 +15,7 @@ use input::Event as HostEvent;
 pub enum FolderPurpose {
     Add(i64),
     Reconnect(lw_ui::files::Target),
+    Backup(lw_ui::files::Target),
 }
 
 type AudioSelection = (i64, Vec<std::path::PathBuf>);
@@ -318,20 +319,22 @@ mod tests {
             source: 12,
             root: 99,
         };
-        pending = Some((10, FolderPurpose::Reconnect(target)));
-        assert_eq!(
-            folder_selection(
-                &mut pending,
-                &mut [HostEvent::FileDialog {
-                    id: 10,
-                    result: Ok(vec!["/Music/Reconnected".into()])
-                }]
-            ),
-            Some(Ok(Some((
-                FolderPurpose::Reconnect(target),
-                "/Music/Reconnected".into()
-            ))))
-        );
+        for purpose in [
+            FolderPurpose::Reconnect(target),
+            FolderPurpose::Backup(target),
+        ] {
+            pending = Some((10, purpose));
+            assert_eq!(
+                folder_selection(
+                    &mut pending,
+                    &mut [HostEvent::FileDialog {
+                        id: 10,
+                        result: Ok(vec!["/Music/Selected".into()])
+                    }]
+                ),
+                Some(Ok(Some((purpose, "/Music/Selected".into()))))
+            );
+        }
     }
 
     #[test]

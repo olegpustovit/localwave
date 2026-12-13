@@ -1,4 +1,5 @@
-//! Generic passwords stored in the platform's data-protection Keychain.
+//! Generic passwords stored in Keychain Services. macOS uses the login keychain because
+//! the app's Developer ID and ad-hoc builds do not carry a provisioned application identifier.
 use crate::bookmarks::failure;
 use std::ffi::{CStr, CString, c_char};
 use std::{io, ptr};

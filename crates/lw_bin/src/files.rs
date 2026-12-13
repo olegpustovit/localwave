@@ -33,10 +33,15 @@
 mod format;
 use crate::library::LibraryWorker;
 use lw_apple_sys::{
-    bookmarks::FileSelection, collation::Key, observer::FolderObserver, preferences::file_path,
+    bookmarks::{Access, FileSelection},
+    collation::Key,
+    observer::FolderObserver,
+    preferences::file_path,
 };
 use lw_core::FileAvailability;
-use lw_ui::files::{Directory, Entry, Folder, Glyph, Location, Request, Snapshot, Target};
+use lw_ui::files::{
+    Directory, Entry, Folder, Glyph, Location, Request as UiRequest, Snapshot, Target,
+};
 use std::{
     collections::{HashMap, HashSet},
     io,
@@ -95,9 +100,25 @@ impl Debounce {
     }
 }
 
+/// Server actions accepted by the worker, including owned credentials.
+pub enum Request {
+    AddServer {
+        user: i64,
+        url: String,
+        username: String,
+        password: String,
+    },
+    BackupSource(Target),
+}
+
 enum Job {
     Add {
         user: i64,
+        path: FileSelection,
+    },
+    Server(Request),
+    BackupFolder {
+        target: Target,
         path: FileSelection,
     },
     Selection {
@@ -122,7 +143,7 @@ enum Job {
     },
 }
 struct Inbox {
-    browse: Option<Request>,
+    browse: Option<UiRequest>,
     job: Option<Job>,
     busy: bool,
     dirty: Debounce,
@@ -183,13 +204,13 @@ impl FilesWorker {
     pub fn snapshot(&self) -> &Snapshot {
         &self.snapshot
     }
-    pub fn request(&self, request: Request) -> io::Result<()> {
+    pub fn request(&self, request: UiRequest) -> io::Result<()> {
         match request {
-            Request::Cancel => {
+            UiRequest::Cancel => {
                 self.shared.cancelled.store(true, Ordering::SeqCst);
                 Ok(())
             }
-            Request::Roots | Request::Browse(_) | Request::Locate { .. } => {
+            UiRequest::Roots | UiRequest::Browse(_) | UiRequest::Locate { .. } => {
                 let mut inbox = self.shared.inbox.lock().unwrap();
                 if inbox.closed {
                     return Err(io::ErrorKind::BrokenPipe.into());
@@ -198,14 +219,23 @@ impl FilesWorker {
                 self.shared.changed.notify_one();
                 Ok(())
             }
-            Request::Rescan(location) => self.job(Job::Rescan(location)),
-            Request::RescanAll => self.job(Job::RescanAll),
-            Request::Import(location) => self.job(Job::Import(location)),
-            Request::ImportPath { user, source, path } => {
+            UiRequest::Rescan(location) => self.job(Job::Rescan(location)),
+            UiRequest::RescanAll => self.job(Job::RescanAll),
+            UiRequest::Import(location) => self.job(Job::Import(location)),
+            UiRequest::ImportPath { user, source, path } => {
                 self.job(Job::ImportPath { user, source, path })
             }
-            Request::Remove(target) => self.job(Job::Remove(target)),
+            UiRequest::Remove(target) => self.job(Job::Remove(target)),
         }
+    }
+    pub fn request_server(&self, request: Request) -> io::Result<()> {
+        self.job(Job::Server(request))
+    }
+    pub fn backup_folder_selected(&self, target: Target, path: FileSelection) -> io::Result<()> {
+        if !path.path().is_absolute() {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        self.job(Job::BackupFolder { target, path })
     }
     pub fn add_folder(&self, user: i64, path: PathBuf) -> io::Result<()> {
         if !path.is_absolute() {
@@ -352,7 +382,12 @@ fn run(factory: impl FnOnce() -> io::Result<LibraryWorker>, shared: Arc<Shared>)
         Ok(library) => library,
         Err(error) => {
             snapshot.message = error.to_string();
-            shared.inbox.lock().unwrap().closed = true;
+            let pending = {
+                let mut inbox = shared.inbox.lock().unwrap();
+                inbox.closed = true;
+                inbox.job.take()
+            };
+            drop(pending);
             publish(&shared, &mut snapshot);
             return;
         }
@@ -428,12 +463,12 @@ fn run(factory: impl FnOnce() -> io::Result<LibraryWorker>, shared: Arc<Shared>)
             let result = execute(&mut library, job, &shared, &mut snapshot);
             snapshot.busy = false;
             snapshot.progress.clear();
-            // A cancelled import can already have committed completed files.
+            // Cancelled imports and server jobs can already have committed changes.
             snapshot.catalog_revision = snapshot.catalog_revision.wrapping_add(1);
             snapshot.message = match result {
                 Ok(message) => message,
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => {
-                    "Cancelled. Completed imports are kept.".into()
+                    "Cancelled. Completed work is kept.".into()
                 }
                 Err(error) => error.to_string(),
             };
@@ -463,20 +498,20 @@ fn run(factory: impl FnOnce() -> io::Result<LibraryWorker>, shared: Arc<Shared>)
     }
 }
 /// Refresh the sources and the requested page; false when it failed.
-fn answer(library: &mut LibraryWorker, snapshot: &mut Snapshot, request: Request) -> bool {
+fn answer(library: &mut LibraryWorker, snapshot: &mut Snapshot, request: UiRequest) -> bool {
     snapshot.message.clear();
-    let result = match refresh_sources(library, snapshot, matches!(request, Request::Roots)) {
+    let result = match refresh_sources(library, snapshot, matches!(request, UiRequest::Roots)) {
         Err(error) => {
             clear_account(snapshot, error);
             return false;
         }
         Ok(()) => match request {
-            Request::Roots => {
+            UiRequest::Roots => {
                 snapshot.directory = None;
                 Ok(())
             }
-            Request::Browse(location) => browse_directory(library, snapshot, location),
-            Request::Locate { user, song } => locate(library, user, song)
+            UiRequest::Browse(location) => browse_directory(library, snapshot, location),
+            UiRequest::Locate { user, song } => locate(library, user, song)
                 .and_then(|location| browse_directory(library, snapshot, location)),
             _ => unreachable!(),
         },
@@ -500,14 +535,14 @@ fn sync_observers(
         let keep = snapshot
             .sources
             .iter()
-            .any(|folder| folder.id == *id && folder.path == *path);
+            .any(|folder| !folder.is_server && folder.id == *id && folder.path == *path);
         if !keep {
             shared.inbox.lock().unwrap().dirty.forget(*id);
         }
         keep
     });
     for folder in snapshot.sources.iter() {
-        if observers.contains_key(&folder.id) {
+        if folder.is_server || observers.contains_key(&folder.id) {
             continue;
         }
         let (owner, source) = (shared.clone(), folder.id);
@@ -565,12 +600,18 @@ fn refresh_sources(
         .sources
         .into_iter()
         .map(|source| {
-            let path = file_path(&source.dir_path)?;
-            let name = path
-                .file_name()
-                .and_then(|name| name.to_str())
-                .unwrap_or("Music folder")
-                .to_owned();
+            let is_server = source.source_type.as_deref() == Some("subsonic");
+            let (name, path) = if is_server {
+                let (host, address) = crate::library::subsonic::address(&source);
+                (host.to_owned(), address.to_owned())
+            } else {
+                let path = file_path(&source.dir_path)?;
+                let name = path
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .unwrap_or("Music folder");
+                (name.to_owned(), path.to_string_lossy().into_owned())
+            };
             let id = source
                 .id
                 .ok_or_else(|| io::Error::other("Source is not saved"))?;
@@ -594,9 +635,11 @@ fn refresh_sources(
             Ok(Folder {
                 id,
                 root: source.path_id,
+                is_server,
+                has_backup_folder: is_server && source.bookmark.is_some(),
                 name: lw_ui::clip_owned(name),
                 path: lw_ui::clip_owned(
-                    display.map_or_else(|| path.to_string_lossy().into_owned(), |d| d.0.clone()),
+                    display.filter(|_| !is_server).map_or(path, |d| d.0.clone()),
                 ),
                 current: source.is_current,
                 count: if songs > 0 {
@@ -620,7 +663,11 @@ fn refresh_sources(
             })
         })
         .collect::<io::Result<Vec<_>>>()?;
-    snapshot.source_count = format!("{} sources, watched for changes", sources.len());
+    snapshot.source_count = if sources.iter().any(|source| source.is_server) {
+        format!("{} sources", sources.len())
+    } else {
+        format!("{} sources, watched for changes", sources.len())
+    };
     snapshot.sources = Arc::from(sources);
     Ok(())
 }
@@ -658,6 +705,11 @@ fn browse_directory(
     location: Location,
 ) -> io::Result<()> {
     let source = library.owned_source(location.user, location.source)?;
+    if source.source_type.as_deref() == Some("subsonic") {
+        library.select_source(location.user, location.source)?;
+        snapshot.directory = None;
+        return Ok(());
+    }
     let parent = location.parent.unwrap_or(source.path_id);
     let path = if parent == source.path_id {
         None
@@ -940,6 +992,68 @@ fn rescan_all(
         None => Ok("All sources rescanned.".into()),
     }
 }
+fn backup_source(
+    library: &mut LibraryWorker,
+    target: Target,
+    selection: Option<&FileSelection>,
+    shared: &Shared,
+    snapshot: &mut Snapshot,
+) -> io::Result<String> {
+    let source = library.source_target(target)?;
+    if source.source_type.as_deref() != Some("subsonic") {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Expected a server source",
+        ));
+    }
+    let (access, bookmark) = if let Some(selection) = selection {
+        let (bookmark, access) = library.folder_access_selected(
+            selection.path(),
+            now(),
+            &shared.cancelled,
+            Some(selection),
+        )?;
+        (access, Some(bookmark))
+    } else {
+        let bookmark = source
+            .bookmark
+            .as_deref()
+            .ok_or_else(|| io::Error::other("Choose a backup folder first"))?;
+        let access = Access::resolve(bookmark)?;
+        let replacement = access.renewed_bookmark().map(<[u8]>::to_vec);
+        (access, replacement)
+    };
+    if let Some(bookmark) = bookmark {
+        let current = library.source_target(target)?;
+        if current.bookmark != source.bookmark || shared.cancelled.load(Ordering::SeqCst) {
+            return Err(io::ErrorKind::Interrupted.into());
+        }
+        if !library
+            .repository
+            .update_source_bookmark(target.source, &bookmark, source.bookmark.as_deref())
+            .map_err(io::Error::other)?
+        {
+            return Err(io::Error::other("The backup folder changed. Try again."));
+        }
+    }
+    let mut last = Instant::now();
+    snapshot.progress = "Backing up to server…".into();
+    publish(shared, snapshot);
+    let result =
+        library.backup_server(&source, access.path(), &shared.cancelled, &mut |count| {
+            if count == 1 || last.elapsed().as_millis() >= 100 {
+                snapshot.progress = format!("Backing up: {count} files checked");
+                publish(shared, snapshot);
+                last = Instant::now();
+            }
+        })?;
+    let mut message = format!("{} copied, {} skipped.", result.copied, result.skipped);
+    if result.scan_timed_out {
+        message.push_str(" The server is still scanning. Rescan later to update the library.");
+    }
+    Ok(message)
+}
+
 fn execute(
     library: &mut LibraryWorker,
     job: Job,
@@ -950,6 +1064,28 @@ fn execute(
         return Err(io::ErrorKind::Interrupted.into());
     }
     let (mut location, rescan, single) = match job {
+        Job::Server(request) => {
+            return match request {
+                Request::AddServer {
+                    user,
+                    url,
+                    username,
+                    password,
+                } => {
+                    snapshot.progress = "Connecting to server…".into();
+                    publish(shared, snapshot);
+                    library.add_server(user, &url, &username, password, &shared.cancelled)?;
+                    snapshot.directory = None;
+                    Ok("Server added.".into())
+                }
+                Request::BackupSource(target) => {
+                    backup_source(library, target, None, shared, snapshot)
+                }
+            };
+        }
+        Job::BackupFolder { target, path } => {
+            return backup_source(library, target, Some(&path), shared, snapshot);
+        }
         Job::Remove(target) => {
             library.remove_source(target, &shared.cancelled)?;
             snapshot.directory = None;
@@ -1062,6 +1198,26 @@ fn execute(
     };
     let mut source = library.owned_source(location.user, location.source)?;
     let mut last = Instant::now();
+    if source.source_type.as_deref() == Some("subsonic") {
+        if !rescan {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Server songs are imported by syncing the source",
+            ));
+        }
+        let summary = library.sync_server(&source, &shared.cancelled, &mut |count| {
+            if count <= 500 || last.elapsed().as_millis() >= 100 {
+                snapshot.progress = format!("Syncing server: {count} songs");
+                publish(shared, snapshot);
+                last = Instant::now();
+            }
+        })?;
+        return Ok(if summary.unchanged {
+            "Server library is up to date.".into()
+        } else {
+            format!("{} server songs indexed.", summary.songs)
+        });
+    }
     if rescan {
         let mut count = 0;
         source = library.scan_source(location.source, now(), &shared.cancelled, &mut |_| {
@@ -1123,6 +1279,7 @@ fn execute(
 mod tests {
     use super::*;
     use lw_apple_sys::preferences::{AppPaths, Preferences};
+    use lw_ui::files::Request;
     use std::{sync::mpsc, time::Duration};
     extern "C" fn wake() {}
     struct Cleanup(PathBuf);
@@ -1146,6 +1303,106 @@ mod tests {
             );
             std::thread::yield_now();
         }
+    }
+
+    #[test]
+    fn server_source_requests_publish_worker_errors_and_hide_username() {
+        let base = std::env::temp_dir().join(format!("lw-files-server-{}", std::process::id()));
+        let _cleanup = Cleanup(base.clone());
+        std::fs::create_dir_all(&base).unwrap();
+        let backup = base.join("Backup");
+        std::fs::create_dir(&backup).unwrap();
+        let mut worker = FilesWorker::open_quiet(
+            move || {
+                let preferences = Preferences::open(Some(&format!(
+                    "localwave.files-server.{}",
+                    std::process::id()
+                )))?;
+                preferences.set_no_network(true);
+                let mut library = LibraryWorker::open(
+                    &base.join("library.sqlite"),
+                    preferences,
+                    AppPaths {
+                        documents: base.join("Documents"),
+                        caches: base.join("Caches"),
+                        temporary: base.join("tmp"),
+                        test_database: None,
+                    },
+                    crate::library::headless_table_styles(),
+                )?;
+                let user = library.current_sources()?.user.id;
+                library
+                    .repository
+                    .create_source(&lw_core::Source {
+                        user_id: user,
+                        path_id: 7,
+                        dir_path: "https://listener@music.example.ts.net:443/".into(),
+                        source_type: Some("subsonic".into()),
+                        ..Default::default()
+                    })
+                    .map_err(io::Error::other)?;
+                Ok(library)
+            },
+            wake,
+            None,
+        )
+        .unwrap();
+        worker.request(Request::Roots).unwrap();
+        until(&mut worker, |snapshot| snapshot.account.is_some());
+        let user = worker.snapshot().account.unwrap();
+        let folder = &worker.snapshot().sources[0];
+        assert!(folder.is_server);
+        assert_eq!(folder.name, "music.example.ts.net");
+        assert_eq!(folder.path, "music.example.ts.net:443");
+        let target = Target {
+            user,
+            source: folder.id,
+            root: folder.root,
+        };
+        assert!(!folder.has_backup_folder);
+        for (request, error) in [
+            (
+                super::Request::AddServer {
+                    user,
+                    url: "https://music.example.ts.net?invalid=true".into(),
+                    username: "listener".into(),
+                    password: "fixture-secret".into(),
+                },
+                "Expected an HTTPS server URL without a query or fragment",
+            ),
+            (
+                super::Request::BackupSource(target),
+                "Choose a backup folder first",
+            ),
+        ] {
+            let started = worker.snapshot().revision;
+            worker.request_server(request).unwrap();
+            until(&mut worker, |snapshot| {
+                snapshot.revision > started && !snapshot.busy && snapshot.message == error
+            });
+            assert_eq!(worker.snapshot().sources.len(), 1);
+        }
+        let (selection, _) = sdl3_sys::test_util::file_selection(&backup).unwrap();
+        let before = worker.snapshot().catalog_revision;
+        worker.backup_folder_selected(target, selection).unwrap();
+        until(&mut worker, |snapshot| {
+            !snapshot.busy && snapshot.catalog_revision > before
+        });
+        assert!(worker.snapshot().sources[0].has_backup_folder);
+        let offline = io::Error::from(io::ErrorKind::NotConnected).to_string();
+        assert_eq!(worker.snapshot().message, offline);
+        let before = worker.snapshot().catalog_revision;
+        worker
+            .request(Request::Rescan(Location {
+                user,
+                source: target.source,
+                parent: None,
+            }))
+            .unwrap();
+        until(&mut worker, |snapshot| {
+            !snapshot.busy && snapshot.catalog_revision > before
+        });
+        assert_eq!(worker.snapshot().message, offline);
     }
 
     #[test]
