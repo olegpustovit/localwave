@@ -97,7 +97,15 @@ pub(super) fn songs(
     } else {
         collection.rows.len()
     };
-    ui.stack(Node::stack().w(Size::Grow).h(Size::Grow), |ui| {
+    // Reset the results with the query while keeping the header's editor and its focus alive.
+    let rows = ui.node(
+        Key::Id(if find_keys { state.query_revision as i64 } else { 0 }),
+        Node::stack()
+            .w(Size::Grow)
+            .h(Size::Grow)
+            .flags(if find_keys { Flags::CLIP } else { Flags::NONE }),
+    );
+    ui.within(&rows, &mut |ui| {
         let reorder = cx.selecting && cx.list.is_some();
         let list = PHONE_SONGS
             .lead(lead)
