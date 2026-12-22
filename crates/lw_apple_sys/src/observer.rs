@@ -129,3 +129,38 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn nested_write_notifies_and_releases_callback_asynchronously() {
+    use std::sync::mpsc;
+    use std::time::{Duration, Instant};
+    let root = std::env::temp_dir().join(format!("lw-observe-{}", std::process::id()));
+    let dir = root.join("Album");
+    std::fs::create_dir(&root).unwrap();
+    std::fs::create_dir(&dir).unwrap();
+    let (send, receive) = mpsc::channel();
+    let observer = FolderObserver::new(&root, move |path| {
+        let _ = send.send(path.map(Path::to_owned));
+    })
+    .unwrap();
+    // The fallback polls once per second when the desktop has used all its inotify instances.
+    let deadline = Instant::now() + Duration::from_secs(3);
+    let file = dir.join("song.flac");
+    loop {
+        std::fs::write(&file, [1]).unwrap();
+        if let Ok(path) = receive.recv_timeout(Duration::from_millis(50)) {
+            assert!(path.is_none_or(|path| path == file));
+            break;
+        }
+        assert!(Instant::now() < deadline);
+    }
+    let start = Instant::now();
+    drop(observer);
+    assert!(start.elapsed() < Duration::from_millis(50));
+    while receive.recv_timeout(Duration::from_secs(1)) != Err(mpsc::RecvTimeoutError::Disconnected)
+    {
+        assert!(Instant::now() < deadline);
+    }
+    std::fs::remove_dir_all(&root).unwrap();
+}
