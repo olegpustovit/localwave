@@ -400,6 +400,22 @@ unsafe extern "C" {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn remote_preparation_validates_authority_without_connecting() {
+        let cancel = AtomicBool::new(false);
+        for url in [
+            "file:///tmp/song",
+            "https:///song",
+            "http://user:pass@host/song",
+        ] {
+            assert!(Prepared::open_remote(url, 1, 2, &cancel).is_err());
+        }
+        for url in ["https://example.invalid/song", "http://127.0.0.1/song"] {
+            Prepared::open_remote(url, 1, 2, &cancel).unwrap();
+        }
+    }
+
     #[test]
     fn native_items_prepare_on_workers_and_reject_invalid_cancelled_corrupt_and_cloud_inputs() {
         let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
