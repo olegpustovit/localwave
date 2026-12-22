@@ -3,9 +3,9 @@ use super::{Workload, drive};
 use crate::app::App;
 use lw_bin::{
     controller::{Command, Controller},
+    host::Window,
     library::LibraryWorker,
 };
-use pxui_sdl::Window;
 use std::path::Path;
 
 pub(crate) const LIST_NAME: &str = "Qualification mix";
@@ -85,7 +85,7 @@ pub(crate) fn wait_ready(
     smoke: bool,
     workload: Option<Workload>,
 ) -> Result<Option<i64>, String> {
-    if cfg!(target_os = "macos") && (smoke || workload.is_some()) {
+    if cfg!(not(target_os = "ios")) && (smoke || workload.is_some()) {
         let deadline = window.time() + 5.0;
         loop {
             player.poll().map_err(|error| error.to_string())?;

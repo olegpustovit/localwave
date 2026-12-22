@@ -13,3 +13,10 @@ rustflags = ["-Clink-arg=-Wl,-rpath,@executable_path", "-Clink-arg=-Wl,-rpath,@e
 
 [target.x86_64-apple-darwin]
 rustflags = ["-Clink-arg=-Wl,-rpath,@executable_path", "-Clink-arg=-Wl,-rpath,@executable_path/..", "-Clink-arg=-Wl,-rpath,@executable_path/../Frameworks"]
+
+# The dynamic libpxui: target/<profile>/localwave and target/<profile>/deps/* find it in target/<profile>.
+[target.x86_64-unknown-linux-gnu]
+rustflags = ["-Clink-arg=-Wl,-rpath,$ORIGIN", "-Clink-arg=-Wl,-rpath,$ORIGIN/.."]
+
+[target.aarch64-unknown-linux-gnu]
+rustflags = ["-Clink-arg=-Wl,-rpath,$ORIGIN", "-Clink-arg=-Wl,-rpath,$ORIGIN/.."]

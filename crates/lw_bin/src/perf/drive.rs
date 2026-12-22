@@ -3,7 +3,7 @@ use super::{MEASURED_FRAMES, Perf, WARMUP_FRAMES, Workload};
 use crate::gpu::Graphics;
 use input::Event as HostEvent;
 use pxui::{FrameIn, Ui};
-use pxui_sdl::app::Schedule;
+use lw_bin::host::{Extent, Schedule};
 
 pub(crate) struct Frame {
     workload: Option<Workload>,
@@ -31,7 +31,7 @@ pub(crate) struct Frame {
 }
 
 pub(crate) struct Build {
-    interval: Option<mem_sys::profile::FrameInterval>,
+    interval: Option<lw_bin::host::profile::FrameInterval>,
     cpu_started: u64,
     layouts: u64,
     allocations_before: u64,
@@ -68,14 +68,14 @@ impl Frame {
         if self.workload.is_some() {
             self.started = Some((
                 std::time::Instant::now(),
-                mem_sys::profile::thread_cpu_time_ns().map_err(|error| error.to_string())?,
+                lw_bin::host::profile::thread_cpu_time_ns().map_err(|error| error.to_string())?,
             ));
         }
         Ok(())
     }
     pub(crate) fn cpu_time(&self) -> Result<u64, String> {
         if self.trace_frames && self.workload.is_some() {
-            mem_sys::profile::thread_cpu_time_ns().map_err(|error| error.to_string())
+            lw_bin::host::profile::thread_cpu_time_ns().map_err(|error| error.to_string())
         } else {
             Ok(0)
         }
@@ -99,7 +99,7 @@ impl Frame {
             // Drawable/slot acquisition is display pacing; the rest of the frame is work users feel.
             self.timing.work_wall = self.timing.frame_wall.saturating_sub(acquire.as_micros());
             let ended =
-                mem_sys::profile::thread_cpu_time_ns().map_err(|error| error.to_string())?;
+                lw_bin::host::profile::thread_cpu_time_ns().map_err(|error| error.to_string())?;
             self.timing.frame_cpu = (ended - cpu) / 1000;
             if self.trace_frames {
                 self.timing.phase_cpu[..7].copy_from_slice(
@@ -226,7 +226,7 @@ impl Frame {
             _ => {}
         }
     }
-    pub(crate) fn require_extent(&self, extent: pxui_sdl::Extent) -> Result<(), String> {
+    pub(crate) fn require_extent(&self, extent: Extent) -> Result<(), String> {
         if self.workload.is_some() && extent.logical != (1440, 872) {
             return Err("Performance qualification requires a 1440x872 logical window".into());
         }
@@ -270,9 +270,9 @@ impl Frame {
         };
         let interval = self
             .trace_frames
-            .then(|| mem_sys::profile::FrameInterval::begin(self.index as u64 + 1));
+            .then(|| lw_bin::host::profile::FrameInterval::begin(self.index as u64 + 1));
         let cpu_started = if self.workload.is_some() {
-            mem_sys::profile::thread_cpu_time_ns().map_err(|error| error.to_string())?
+            lw_bin::host::profile::thread_cpu_time_ns().map_err(|error| error.to_string())?
         } else {
             0
         };
@@ -340,7 +340,7 @@ impl Frame {
         self.allocations_before = build.allocations_before;
         self.allocations_after = self.allocations();
         let cpu = if self.workload.is_some() {
-            (mem_sys::profile::thread_cpu_time_ns().map_err(|error| error.to_string())?
+            (lw_bin::host::profile::thread_cpu_time_ns().map_err(|error| error.to_string())?
                 - build.cpu_started)
                 / 1000
         } else {
@@ -1215,7 +1215,7 @@ mod tests {
         );
         normal.require_waveform(false).unwrap();
         normal
-            .require_extent(pxui_sdl::Extent {
+            .require_extent(Extent {
                 logical: (390, 844),
                 drawable: (1170, 2532),
             })
@@ -1245,7 +1245,7 @@ mod tests {
         assert!(perf.inject(0, false).require_waveform(false).is_err());
         assert!(
             perf.inject(0, false)
-                .require_extent(pxui_sdl::Extent {
+                .require_extent(Extent {
                     logical: (390, 844),
                     drawable: (1170, 2532)
                 })

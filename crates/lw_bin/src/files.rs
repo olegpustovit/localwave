@@ -1692,7 +1692,7 @@ mod tests {
             });
             assert_eq!(worker.snapshot().sources.len(), 1);
         }
-        let (selection, _) = sdl3_sys::test_util::file_selection(&backup).unwrap();
+        let (selection, _) = crate::host::test_grants::file_selection(&backup).unwrap();
         let before = worker.snapshot().catalog_revision;
         worker.backup_folder_selected(target, selection).unwrap();
         until(&mut worker, |snapshot| {
@@ -1785,7 +1785,7 @@ mod tests {
         worker.request(Request::Roots).unwrap();
         until(&mut worker, |snapshot| snapshot.account.is_some());
         let user = worker.snapshot().account.unwrap();
-        let (selection, _) = sdl3_sys::test_util::file_selection(&music).unwrap();
+        let (selection, _) = crate::host::test_grants::file_selection(&music).unwrap();
         worker.add_folder_selected(user, selection).unwrap();
         until(&mut worker, |snapshot| {
             snapshot.catalog_revision == 1 && !snapshot.busy
@@ -1944,7 +1944,7 @@ mod tests {
         until(&mut worker, |snapshot| snapshot.account.is_some());
         let user = worker.snapshot().account.unwrap();
         for (index, folder) in folders.iter().enumerate() {
-            let (selection, _) = sdl3_sys::test_util::file_selection(folder).unwrap();
+            let (selection, _) = crate::host::test_grants::file_selection(folder).unwrap();
             worker.add_folder_selected(user, selection).unwrap();
             until(&mut worker, |snapshot| {
                 snapshot.catalog_revision == index as u64 + 1 && !snapshot.busy
@@ -2141,15 +2141,13 @@ mod tests {
         worker.request(Request::Roots).unwrap();
         until(&mut worker, |snapshot| snapshot.account.is_some());
         let user = worker.snapshot().account.unwrap();
-        let (selection, identity) = sdl3_sys::test_util::file_selection(&music).unwrap();
+        let (selection, identity) = crate::host::test_grants::file_selection(&music).unwrap();
         worker.add_folder_selected(user, selection).unwrap();
         until(&mut worker, |snapshot| {
             snapshot.catalog_revision == 1 && !snapshot.busy
         });
         assert_eq!(worker.snapshot().sources.len(), 1);
-        let (seen, calls, starts, stops) = sdl3_sys::test_util::file_selection_status();
-        assert_eq!((seen, calls), (identity, 1));
-        assert_eq!(starts, stops);
+        crate::host::test_grants::assert_used(identity, 1);
         assert!(
             worker.snapshot().message.starts_with("1 imported"),
             "{}",
@@ -2373,16 +2371,14 @@ mod tests {
         };
         let moved = base.join("Reconnected music 名前");
         std::fs::rename(&music, &moved).unwrap();
-        let (selection, identity) = sdl3_sys::test_util::file_selection(&moved).unwrap();
+        let (selection, identity) = crate::host::test_grants::file_selection(&moved).unwrap();
         worker.reconnect_folder_selected(target, selection).unwrap();
         until(&mut worker, |snapshot| {
             snapshot.catalog_revision == 4 && !snapshot.busy
         });
         assert_eq!(worker.snapshot().sources.len(), 1);
         assert_eq!(worker.snapshot().sources[0].id, target.source);
-        let (seen, calls, starts, stops) = sdl3_sys::test_util::file_selection_status();
-        assert_eq!((seen, calls), (identity, 2));
-        assert_eq!(starts, stops);
+        crate::host::test_grants::assert_used(identity, 2);
         assert_ne!(worker.snapshot().sources[0].root, target.root);
         assert_eq!(
             worker.snapshot().directory.as_ref().unwrap().entries.len(),
@@ -2447,7 +2443,7 @@ mod tests {
         let paths = vec![moved.join("02.flac"), moved.join("Album/01.flac")];
         let grants: Vec<_> = paths
             .iter()
-            .map(|path| sdl3_sys::test_util::file_selection(path).unwrap())
+            .map(|path| crate::host::test_grants::file_selection(path).unwrap())
             .collect();
         let identity = grants[1].1;
         assert!(
@@ -2465,9 +2461,7 @@ mod tests {
         until(&mut worker, |snapshot| {
             snapshot.catalog_revision == 8 && !snapshot.busy
         });
-        let (seen, calls, starts, stops) = sdl3_sys::test_util::file_selection_status();
-        assert_eq!((seen, calls), (identity, 4));
-        assert_eq!(starts, stops);
+        crate::host::test_grants::assert_used(identity, 4);
         assert!(
             worker.snapshot().message.contains("selected tracks added"),
             "{}",

@@ -52,6 +52,7 @@ dependencies = [
  "pxui",
  "pxui_host",
  "pxui_sdl",
+ "pxui_wayland",
  "sdl3_sys",
 ]
 

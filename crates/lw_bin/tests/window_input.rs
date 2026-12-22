@@ -1,3 +1,4 @@
+#[cfg(any(target_os = "macos", target_os = "ios"))]
 #[path = "../src/events.rs"]
 #[allow(unused_imports)] // The harness-free target omits events.rs's libtest functions.
 mod events;
@@ -434,6 +435,7 @@ fn removing_a_source_keeps_current_native_item_metadata_and_cache_lease_until_re
     .unwrap();
 }
 
+#[cfg(any(target_os = "macos", target_os = "ios"))]
 fn native_folder_dialog_delivery_matches_owner_and_handles_cancel_failure_once() {
     // Initial-thread AppKit/SDL startup can exceed one second; no real picker or timed wait is used.
     let mut window = pxui_sdl::Window::open_with(
@@ -764,11 +766,21 @@ fn native_media_callbacks_metadata_artwork_and_warm_delivery_are_isolated_and_bo
 }
 
 fn worker_artwork_uploads_render_warm_and_refresh_without_replaying_covers() {
-    // ImageIO, real Metal presentation and its frame fences require this main-thread integration process.
+    // ImageIO, real GPU presentation and its frame fences require this main-thread integration process.
+    if !compositor() {
+        return;
+    }
     mem_sys::set_peer(pxui::library_counter);
-    let mut window =
-        pxui_sdl::Window::open_with("LocalWave artwork check", 1440, 872, false, true, true)
-            .unwrap();
+    // Linux Graphics never draws a hidden window.
+    let mut window = lw_bin::host::Window::open_with(
+        "LocalWave artwork check",
+        1440,
+        872,
+        false,
+        cfg!(not(target_os = "linux")),
+        true,
+    )
+    .unwrap();
     let mut ui = pxui::Ui::new(
         &pxui::UiDesc::new(pxui::Platform::Apple)
             .font_size(15.0)
@@ -782,7 +794,7 @@ fn worker_artwork_uploads_render_warm_and_refresh_without_replaying_covers() {
     static DECODED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     extern "C" fn wake() {
         DECODED.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        pxui_sdl::wake();
+        lw_bin::host::wake();
     }
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../Tests/LocalWaveDataTests/Fixtures/artwork-rgba.png");
@@ -869,6 +881,7 @@ fn worker_artwork_uploads_render_warm_and_refresh_without_replaying_covers() {
             &mut |ui| lw_ui::shell(ui, &player, frame as f64, &catalog, &state, &mut None),
         )
         .unwrap();
+        invited(&mut window);
         assert!(graphics.draw(&mut window, &ui, None).unwrap());
         assert!(
             ui.layers()
@@ -927,6 +940,7 @@ fn worker_artwork_uploads_render_warm_and_refresh_without_replaying_covers() {
             image_quads, 0,
             "cleared artwork must not leave image instances"
         );
+        invited(&mut window);
         assert!(graphics.draw(&mut window, &ui, None).unwrap());
     }
     drop(worker);
@@ -934,6 +948,7 @@ fn worker_artwork_uploads_render_warm_and_refresh_without_replaying_covers() {
     window.destroy().unwrap();
 }
 
+#[cfg(any(target_os = "macos", target_os = "ios"))]
 fn native_window_resizes_enables_zoom_and_measures_titlebar_clearance() {
     // Native AppKit/SDL startup and window geometry require a main-thread integration process.
     let mut window =
@@ -967,6 +982,7 @@ fn native_window_resizes_enables_zoom_and_measures_titlebar_clearance() {
     );
 }
 
+#[cfg(any(target_os = "macos", target_os = "ios"))]
 fn system_preferences_use_appkit_notifications_and_cached_warm_reads() {
     extern "C" fn wake() {}
     let mut window =
@@ -998,6 +1014,7 @@ fn system_preferences_use_appkit_notifications_and_cached_warm_reads() {
     window.destroy().unwrap();
 }
 
+#[cfg(any(target_os = "macos", target_os = "ios"))]
 // SDL startup and real event routing require a main-thread integration process, bounded by cargo t.
 fn real_numeric_input_and_ui_build_allocate_nothing_when_warm() {
     let mut position;
@@ -1085,8 +1102,119 @@ fn real_numeric_input_and_ui_build_allocate_nothing_when_warm() {
     window.destroy().unwrap();
 }
 
+/// Linux windows open only in the private compositor the caller vouches for, never on the desktop.
+fn compositor() -> bool {
+    let private = cfg!(not(target_os = "linux"))
+        || std::env::var_os("LOCALWAVE_TEST_COMPOSITOR").is_some_and(|value| value == "1");
+    if !private {
+        println!("RAYS_TEST_SKIP: set LOCALWAVE_TEST_COMPOSITOR=1 inside a headless compositor");
+    }
+    private
+}
+
+/// Waits out the Wayland frame in flight; other hosts wait inside the draw.
+fn invited(window: &mut lw_bin::host::Window) {
+    #[cfg(target_os = "linux")]
+    {
+        let deadline = window.time() + 1.0;
+        while !window.frame_ready() {
+            assert!(window.time() < deadline, "no frame callback");
+            window.wait(Some(deadline));
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = window;
+}
+
+#[cfg(target_os = "linux")]
+fn linux_loop_paces_frames_sleeps_when_idle_wakes_from_workers_and_finishes_once() {
+    use lw_bin::host::{Schedule, Signal, run_with_density, wake};
+    use std::{cell::RefCell, rc::Rc, time::Duration};
+    if !compositor() {
+        return;
+    }
+    #[derive(Default)]
+    struct Seen {
+        frames: usize,
+        draws: usize,
+        idle: Option<(f64, usize)>,
+        woken: bool,
+        finishes: usize,
+    }
+    let seen = Rc::new(RefCell::new(Seen::default()));
+    let log = seen.clone();
+    let mut parts = None;
+    let result = run_with_density(
+        "LocalWave loop check",
+        320,
+        240,
+        true,
+        Box::new(move |window, signal| {
+            let mut seen = log.borrow_mut();
+            match signal {
+                Signal::Initialize => {
+                    let mut ui = pxui::Ui::new(&pxui::UiDesc::DEFAULT).unwrap();
+                    let graphics = gpu::Graphics::open(window, &mut ui).unwrap();
+                    parts = Some((graphics, ui, pxui_host::Platform::default(), Vec::new()));
+                    return Ok(Schedule::NextFrame);
+                }
+                Signal::Finish => {
+                    seen.finishes += 1;
+                    let (graphics, ..) = parts.take().unwrap();
+                    graphics.close().unwrap();
+                    assert!(window.visible().is_ok(), "resources close before the window");
+                    return Ok(Schedule::Exit);
+                }
+                Signal::Frame => {}
+                other => panic!("{other:?} in a visible window"),
+            }
+            let (graphics, ui, platform, events) = parts.as_mut().unwrap();
+            events.clear();
+            assert!(lw_bin::host::pump(platform, window, events).unwrap());
+            seen.frames += 1;
+            if seen.draws < 4 {
+                assert!(window.frame_ready(), "a frame is sent only when invited");
+                let text = format!("Frame {}", seen.draws);
+                ui.frame(&pxui::FrameIn::new(320.0, 240.0), &mut |ui| {
+                    ui.label(&text, pxui::Label::DEFAULT);
+                })
+                .unwrap();
+                seen.draws += usize::from(graphics.draw(window, ui, None).unwrap());
+                return Ok(Schedule::NextFrame);
+            }
+            let now = window.time();
+            let Some((until, frames)) = seen.idle else {
+                seen.idle = Some((now + 0.3, seen.frames));
+                return Ok(Schedule::WaitUntil(Some(now + 0.3)));
+            };
+            if now < until {
+                return Ok(Schedule::WaitUntil(Some(until)));
+            }
+            // The last present's callback and stray compositor events may wake it, never a poll.
+            assert!(seen.frames - frames < 6, "{} idle wakes", seen.frames - frames);
+            if !seen.woken {
+                seen.woken = true;
+                std::thread::spawn(|| {
+                    std::thread::sleep(Duration::from_millis(20));
+                    assert!(wake());
+                });
+                return Ok(Schedule::WaitUntil(None));
+            }
+            Err("stop".into())
+        }),
+    );
+    assert_eq!(result, Err("stop".into()), "a callback error survives cleanup");
+    let seen = seen.borrow();
+    assert_eq!((seen.draws, seen.woken, seen.finishes), (4, true, 1));
+}
+
 fn main() {
     harness::run(&[
+        #[cfg(target_os = "linux")]
+        (
+            "linux_loop_paces_frames_sleeps_when_idle_wakes_from_workers_and_finishes_once",
+            linux_loop_paces_frames_sleeps_when_idle_wakes_from_workers_and_finishes_once,
+        ),
         (
             "shuffle_all_preserves_catalog_payload_and_configures_a_real_native_queue",
             shuffle_all_preserves_catalog_payload_and_configures_a_real_native_queue,
@@ -1095,6 +1223,7 @@ fn main() {
             "removing_a_source_keeps_current_native_item_metadata_and_cache_lease_until_retirement",
             removing_a_source_keeps_current_native_item_metadata_and_cache_lease_until_retirement,
         ),
+        #[cfg(any(target_os = "macos", target_os = "ios"))]
         (
             "native_folder_dialog_delivery_matches_owner_and_handles_cancel_failure_once",
             native_folder_dialog_delivery_matches_owner_and_handles_cancel_failure_once,
@@ -1119,14 +1248,17 @@ fn main() {
             "worker_artwork_uploads_render_warm_and_refresh_without_replaying_covers",
             worker_artwork_uploads_render_warm_and_refresh_without_replaying_covers,
         ),
+        #[cfg(any(target_os = "macos", target_os = "ios"))]
         (
             "native_window_resizes_enables_zoom_and_measures_titlebar_clearance",
             native_window_resizes_enables_zoom_and_measures_titlebar_clearance,
         ),
+        #[cfg(any(target_os = "macos", target_os = "ios"))]
         (
             "system_preferences_use_appkit_notifications_and_cached_warm_reads",
             system_preferences_use_appkit_notifications_and_cached_warm_reads,
         ),
+        #[cfg(any(target_os = "macos", target_os = "ios"))]
         (
             "real_numeric_input_and_ui_build_allocate_nothing_when_warm",
             real_numeric_input_and_ui_build_allocate_nothing_when_warm,

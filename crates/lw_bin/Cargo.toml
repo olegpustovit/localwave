@@ -25,13 +25,20 @@ lw_sqlite = { path = "../lw_sqlite" }
 lw_apple_sys = { path = "../lw_apple_sys" }
 mem_sys = { path = "../../pxui/crates/open/mem_sys" }
 pxui = { path = "../../pxui/crates/public/pxui" }
-pxui_sdl = { path = "../../pxui/crates/open/pxui_sdl" }
 input = { path = "../../pxui/crates/open/input" }
 pxui_host = { path = "../../pxui/crates/host/pxui_host" }
+
+[target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies]
+pxui_sdl = { path = "../../pxui/crates/open/pxui_sdl" }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+pxui_wayland = { path = "../../pxui/crates/open/pxui_wayland" }
 
 [dev-dependencies]
 mem_sys = { path = "../../pxui/crates/open/mem_sys", features = ["counting"] }
 lw_apple_sys = { path = "../lw_apple_sys", features = ["interop-test"] }
+
+[target.'cfg(any(target_os = "macos", target_os = "ios"))'.dev-dependencies]
 sdl3_sys = { path = "../../pxui/crates/open/sdl3_sys", features = ["test-util"] }
 
 [[test]]

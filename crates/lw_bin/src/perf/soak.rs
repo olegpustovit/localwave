@@ -2,8 +2,8 @@
 use super::{Workload, drive, measured};
 use input::Event;
 use lw_bin::controller::{Command, Controller, Status};
+use lw_bin::host::{Schedule, Window};
 use lw_core::{playback::Phase, preferences::Signal, queue::RepeatMode};
-use pxui_sdl::{Window, app::Schedule};
 use std::time::{Duration, Instant};
 
 const PHASES: [&str; 3] = ["playback", "scroll", "churn"];
@@ -78,7 +78,7 @@ impl Frame {
 }
 
 fn thread_cpu_ns() -> Result<u64, String> {
-    mem_sys::profile::thread_cpu_time_ns().map_err(|error| error.to_string())
+    lw_bin::host::profile::thread_cpu_time_ns().map_err(|error| error.to_string())
 }
 
 struct Timing {

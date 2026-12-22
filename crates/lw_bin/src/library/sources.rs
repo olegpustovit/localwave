@@ -415,7 +415,7 @@ mod tests {
             })
             .unwrap();
         let cancel = AtomicBool::new(false);
-        let (selection, identity) = sdl3_sys::test_util::file_selection(&original).unwrap();
+        let (selection, identity) = crate::host::test_grants::file_selection(&original).unwrap();
         let registered = worker
             .register_folder_for_user_selected(
                 &user,
@@ -426,9 +426,7 @@ mod tests {
                 Some(&selection),
             )
             .unwrap();
-        let (seen, calls, starts, stops) = sdl3_sys::test_util::file_selection_status();
-        assert_eq!((seen, calls), (identity, 1));
-        assert_eq!(starts, stops);
+        crate::host::test_grants::assert_used(identity, 1);
         assert_eq!(registered.id, legacy.id);
         assert_eq!(registered.dir_path, url);
         assert!(registered.is_current);

@@ -1,7 +1,7 @@
 //! Parsed themes are retained; system changes select a value without parsing in the frame loop.
+use crate::host::PreferencesSnapshot as Snapshot;
 use lw_core::preferences::{Appearance, Settings, Signal};
 use pxui::{ThemeHandle, Ui};
-use pxui_sdl::PreferencesSnapshot as Snapshot;
 
 fn prepare_theme(source: &str, accent: &str, dark: bool) -> Result<ThemeHandle, pxui::Error> {
     let mut text = String::with_capacity(source.len() + 80);
