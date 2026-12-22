@@ -5,22 +5,28 @@
 #include <sys/stat.h>
 
 #define PCM "audio/x-raw,format=F32LE,layout=interleaved,rate=48000,channels=2"
+#define LEAD (190 * GST_MSECOND)
 
-typedef struct {
+typedef struct Item {
+    struct Item *retired_next;
     gatomicrefcount refs;
     GstElement *decoder, *sink;
     GstBus *bus;
     uint64_t token, occurrence;
     int status;
-    gboolean decoding, remote, consumed, started, fed, eos, seek;
-    double duration, offset;
+    gboolean remote, consumed, started;
+    double duration;
+    // Only the pump touches decoder progress once an item is installed.
+    gboolean loading, decoding, fed, eos, seek;
+    double offset;
     GstClockTime start, end;
 } Item;
 
 typedef struct {
     GMutex lock;
     GCond changed;
-    GThread *thread;
+    Item *retired;
+    gboolean dirty, flush, fake;
     GstElement *output, *source, *volume;
     GstBus *bus;
     Item *items[3];
@@ -39,9 +45,8 @@ static int fail(char **error, const char *reason) {
     return 0;
 }
 
-void lw_player_prepared_release(void *raw) {
+static void destroy_item(void *raw) {
     Item *item = raw;
-    if (!item || !g_atomic_ref_count_dec(&item->refs)) return;
     if (item->decoder) gst_element_set_state(item->decoder, GST_STATE_NULL);
     gst_clear_object(&item->bus);
     gst_clear_object(&item->decoder);
@@ -49,13 +54,20 @@ void lw_player_prepared_release(void *raw) {
     g_free(item);
 }
 
-static gboolean ready(Item *item) {
+void lw_player_prepared_release(void *raw) {
+    Item *item = raw;
+    if (!item || !g_atomic_ref_count_dec(&item->refs)) return;
+    // A rejected or superseded preparation can have its last Rust owner on the UI thread.
+    if (lw_is_main_thread()) gst_call_async(destroy_item, item);
+    else destroy_item(item);
+}
+
+static gboolean ready(Item *item, double *seconds) {
     g_autoptr(GstSample) sample = gst_app_sink_try_pull_preroll(GST_APP_SINK(item->sink), 0);
     if (!sample) return FALSE;
     gint64 duration;
     if (gst_element_query_duration(item->decoder, GST_FORMAT_TIME, &duration) && duration > 0)
-        item->duration = (double)duration / GST_SECOND;
-    item->status = 1;
+        *seconds = (double)duration / GST_SECOND;
     return TRUE;
 }
 
@@ -102,7 +114,10 @@ void *lw_player_prepare(const char *path, uint64_t token, uint64_t occurrence, i
         if (g_get_monotonic_time() >= deadline) { reason = "Audio preparation timed out"; break; }
         GstStateChangeReturn result = gst_element_get_state(item->decoder, NULL, NULL, 10 * GST_MSECOND);
         if (result == GST_STATE_CHANGE_ASYNC) continue;
-        if (result == GST_STATE_CHANGE_SUCCESS && ready(item)) return item;
+        if (result == GST_STATE_CHANGE_SUCCESS && ready(item, &item->duration)) {
+            item->status = 1;
+            return item;
+        }
         break;
     }
 failed:
@@ -137,17 +152,15 @@ static void state(Player *p, int control) {
     push(p, 5, NULL);
 }
 
-static void reset_output(Player *p) {
-    gst_element_set_state(p->output, GST_STATE_NULL);
-    p->running = FALSE;
-    p->frames = 0;
-    for (unsigned i = 0; i < p->count; i++) {
-        Item *item = p->items[i];
-        if (item->fed || item->eos) item->seek = TRUE;
-        item->fed = item->eos = FALSE;
-        item->offset = i ? 0 : p->position;
-        item->start = item->end = 0;
-    }
+static void changed(Player *p) {
+    p->dirty = TRUE;
+    g_cond_signal(&p->changed);
+}
+
+// Keep the pump's current snapshot alive until it returns to the lock.
+static void retire(Player *p, Item *item) {
+    item->retired_next = p->retired;
+    p->retired = item;
 }
 
 static void advance(Player *p, gboolean finished) {
@@ -158,18 +171,23 @@ static void advance(Player *p, gboolean finished) {
     p->items[p->count] = NULL;
     p->position = 0;
     if (!p->count) p->playing = FALSE;
-    if (!finished || !p->count || !p->items[0]->fed) reset_output(p);
+    if (finished) old->fed = FALSE;
+    if (!finished || !p->count || !p->items[0]->fed) p->flush = TRUE;
     if (p->count && p->items[0]->status == 2) p->playing = FALSE;
     push(p, 1, p->items[0]);
     if (!p->playing) state(p, 0);
-    lw_player_prepared_release(old);
+    retire(p, old);
 }
 
-static void failed(Player *p, Item *item) {
-    if (item->status == 2) return;
-    item->status = 2;
-    push(p, 3, item);
-    if (item == p->items[0]) p->playing = FALSE;
+static void report(Player *p, Item *item, int status, double duration) {
+    g_autoptr(GMutexLocker) lock = g_mutex_locker_new(&p->lock);
+    for (unsigned i = 0; i < p->count; i++) {
+        if (p->items[i] != item || item->status == status) continue;
+        item->status = status;
+        item->duration = duration;
+        push(p, status == 1 ? 4 : 3, item);
+        if (!i && status == 2) p->playing = FALSE;
+    }
 }
 
 static gboolean error_pending(GstBus *bus) {
@@ -183,11 +201,11 @@ static GstClockTime timestamp(Player *p) {
 
 // A single clocked sink consumes contiguous PCM across independently prerolled decoders.
 // Decoder EOS marks a boundary. Only crossing it on the output clock finishes the item.
-static gboolean feed(Player *p, Item *item) {
+static gboolean feed(Player *p, Item *item, gboolean *failure) {
     g_autoptr(GstSample) sample = gst_app_sink_try_pull_sample(GST_APP_SINK(item->sink), 0);
     if (!sample) {
         if (gst_app_sink_is_eos(GST_APP_SINK(item->sink))) {
-            if (error_pending(item->bus)) failed(p, item);
+            if (error_pending(item->bus)) report(p, item, 2, item->duration);
             else {
                 item->eos = TRUE;
                 item->end = timestamp(p);
@@ -205,93 +223,208 @@ static gboolean feed(Player *p, Item *item) {
     GST_BUFFER_DURATION(buffer) = timestamp(p) - start;
     GST_BUFFER_OFFSET(buffer) = GST_BUFFER_OFFSET_END(buffer) = GST_BUFFER_OFFSET_NONE;
     if (start) GST_BUFFER_FLAG_UNSET(buffer, GST_BUFFER_FLAG_DISCONT);
-    if (gst_app_src_push_buffer(GST_APP_SRC(p->source), buffer) != GST_FLOW_OK) p->failed = TRUE;
+    if (gst_app_src_push_buffer(GST_APP_SRC(p->source), buffer) != GST_FLOW_OK) *failure = TRUE;
     return TRUE;
 }
 
 static void service_item(Player *p, Item *item) {
     if (item->status == 2) return;
-    if (error_pending(item->bus)) { failed(p, item); return; }
+    if (error_pending(item->bus)) goto failed;
     if (!item->status) {
+        if (!item->loading) {
+            item->loading = TRUE;
+            if (gst_element_set_state(item->decoder, GST_STATE_PAUSED) == GST_STATE_CHANGE_FAILURE) goto failed;
+        }
         GstStateChangeReturn result = gst_element_get_state(item->decoder, NULL, NULL, 0);
         if (result == GST_STATE_CHANGE_ASYNC) return;
-        if (result != GST_STATE_CHANGE_SUCCESS || !ready(item)) { failed(p, item); return; }
-        push(p, 4, item);
+        double duration = 0;
+        if (result != GST_STATE_CHANGE_SUCCESS || !ready(item, &duration)) goto failed;
+        report(p, item, 1, duration);
     }
     if (item->seek) {
         if (item->duration > 0) item->offset = MIN(item->duration, item->offset);
-        if (item == p->items[0]) p->position = item->offset;
         if (!gst_element_seek_simple(item->decoder, GST_FORMAT_TIME, GST_SEEK_FLAG_FLUSH | GST_SEEK_FLAG_ACCURATE,
-                                     (gint64)(item->offset * GST_SECOND))) {
-            failed(p, item);
-            return;
-        }
+                                     (gint64)(item->offset * GST_SECOND))) goto failed;
         item->seek = FALSE;
-        push(p, 5, NULL);
+        g_autoptr(GMutexLocker) lock = g_mutex_locker_new(&p->lock);
+        if (item == p->items[0] && !p->flush) {
+            p->position = item->offset;
+            push(p, 5, NULL);
+        }
     }
     if (item->decoding) return;
     item->decoding = TRUE;
-    if (gst_element_set_state(item->decoder, GST_STATE_PLAYING) == GST_STATE_CHANGE_FAILURE) failed(p, item);
+    if (gst_element_set_state(item->decoder, GST_STATE_PLAYING) != GST_STATE_CHANGE_FAILURE) return;
+failed:
+    report(p, item, 2, item->duration);
+}
+
+// The decoder handles the actual seek. appsrc only restarts its PCM timeline at zero.
+static gboolean rewind_pcm(GstAppSrc *src, guint64 offset, gpointer data) {
+    (void)src; (void)data;
+    return offset == 0;
+}
+
+static void reset_output(Player *p, Item **items, unsigned count, double position) {
+    if (!count || (p->frames && !gst_element_seek_simple(p->output, GST_FORMAT_TIME, GST_SEEK_FLAG_FLUSH, 0))) {
+        gst_element_set_state(p->output, GST_STATE_NULL);
+        p->running = FALSE;
+    }
+    p->frames = 0;
+    for (unsigned i = 0; i < count; i++) {
+        Item *item = items[i];
+        double target = i ? 0 : position;
+        if (item->fed || item->eos || item->offset != target) item->seek = TRUE;
+        item->fed = item->eos = FALSE;
+        item->offset = target;
+        item->start = item->end = 0;
+    }
+}
+
+static gboolean open_output(Player *p) {
+    gst_init(NULL, NULL);
+    const char *sink = p->fake ? "fakesink sync=true" : "autoaudiosink";
+    g_autofree char *description = g_strconcat("appsrc name=pcm stream-type=seekable format=time caps=", PCM,
+        " ! volume name=level ! audioconvert ! audioresample ! ", sink, NULL);
+    g_autoptr(GError) problem = NULL;
+    GstElement *output = gst_parse_launch(description, &problem);
+    if (!output || problem) {
+        gst_clear_object(&output);
+        return FALSE;
+    }
+    p->output = output;
+    p->source = gst_bin_get_by_name(GST_BIN(output), "pcm");
+    p->volume = gst_bin_get_by_name(GST_BIN(output), "level");
+    p->bus = gst_element_get_bus(output);
+    g_signal_connect(p->source, "seek-data", G_CALLBACK(rewind_pcm), NULL);
+    return TRUE;
 }
 
 static gpointer pump(gpointer raw) {
     Player *p = raw;
+    float applied = 1;
+    gboolean opened = open_output(p);
     g_mutex_lock(&p->lock);
-    while (!p->closed) {
-        gboolean loading = FALSE;
-        for (unsigned i = 0; i < p->count; i++) {
-            service_item(p, p->items[i]);
-            loading |= !p->items[i]->status;
+    if (!opened && !p->closed) {
+        p->failed = TRUE;
+        p->playing = FALSE;
+        push(p, 6, NULL);
+    }
+    for (;;) {
+        Item *items[3];
+        memcpy(items, p->items, sizeof(items));
+        Item *item = items[0], *retired = g_steal_pointer(&p->retired);
+        unsigned count = p->count;
+        gboolean playing = p->playing, flush = p->flush, closed = p->closed;
+        double position = p->position;
+        float level = p->level;
+        p->dirty = p->flush = FALSE;
+        g_mutex_unlock(&p->lock);
+
+        for (Item *old = retired; old; old = old->retired_next) flush |= old->fed;
+        if (opened && flush) reset_output(p, items, count, position);
+        while (retired) {
+            Item *next = retired->retired_next;
+            lw_player_prepared_release(retired);
+            retired = next;
         }
-        if (!p->failed && error_pending(p->bus)) p->failed = TRUE;
-        if (p->failed && p->playing) {
+        if (closed) break;
+        if (!opened) {
+            g_mutex_lock(&p->lock);
+            if (!p->dirty) g_cond_wait(&p->changed, &p->lock);
+            continue;
+        }
+        if (level != applied) {
+            g_object_set(p->volume, "volume", (double)level, NULL);
+            applied = level;
+        }
+        gboolean loading = FALSE;
+        for (unsigned i = 0; i < count; i++) {
+            service_item(p, items[i]);
+            loading |= !items[i]->status;
+        }
+        gboolean failure = error_pending(p->bus);
+        gboolean run = playing && item && item->status == 1 && !failure;
+        if (run != p->running) {
+            if (gst_element_set_state(p->output, run ? GST_STATE_PLAYING : GST_STATE_PAUSED) == GST_STATE_CHANGE_FAILURE)
+                failure = TRUE;
+            p->running = run;
+        }
+        GstClockTime now = run ? gst_element_get_current_running_time(p->output) : 0;
+        gboolean clocked = run && p->frames && GST_CLOCK_TIME_IS_VALID(now) &&
+            gst_element_get_state(p->output, NULL, NULL, 0) == GST_STATE_CHANGE_SUCCESS;
+        if (!clocked) now = 0;
+        if (run) {
+            // Device open or a remote seek can outlive the queue it was started for.
+            g_mutex_lock(&p->lock);
+            if (p->dirty && !failure) continue;
+            g_mutex_unlock(&p->lock);
+            for (unsigned i = 0; i < count && timestamp(p) < now + LEAD; i++) {
+                Item *next = items[i];
+                if (next->status != 1) break;
+                while (!next->eos && !failure && timestamp(p) < now + LEAD && feed(p, next, &failure)) {}
+                if (!next->eos) break;
+            }
+        }
+        g_mutex_lock(&p->lock);
+        if (p->closed) continue;
+        if (failure && !p->failed) {
+            p->failed = TRUE;
             p->playing = FALSE;
             push(p, 6, NULL);
+            continue;
         }
-        Item *item = p->items[0];
-        if (!p->playing || !item || item->status != 1) {
-            if (p->running) gst_element_set_state(p->output, GST_STATE_PAUSED);
-            p->running = FALSE;
+        if (p->dirty || (run && !p->playing)) continue;
+        if (!run) {
             state(p, p->playing ? 1 : 0);
             if (!loading) { g_cond_wait(&p->changed, &p->lock); continue; }
         } else {
-            if (!p->running) {
-                if (gst_element_set_state(p->output, GST_STATE_PLAYING) == GST_STATE_CHANGE_FAILURE) {
-                    p->failed = TRUE;
-                    continue;
-                }
-                p->running = TRUE;
-            }
-            GstClockTime now = gst_element_get_current_running_time(p->output);
-            gboolean clocked = p->frames && GST_CLOCK_TIME_IS_VALID(now) &&
-                gst_element_get_state(p->output, NULL, NULL, 0) == GST_STATE_CHANGE_SUCCESS;
-            if (!clocked) now = 0;
             if (item->eos && now >= item->end) { advance(p, TRUE); continue; }
             if (item->fed && now >= item->start) {
                 p->position = item->offset + (double)(MIN(now, timestamp(p)) - item->start) / GST_SECOND;
                 if (item->duration > 0) p->position = MIN(item->duration, p->position);
-            }
-            for (unsigned i = 0; i < p->count && timestamp(p) < now + 40 * GST_MSECOND; i++) {
-                Item *next = p->items[i];
-                if (next->status != 1) break;
-                while (!next->eos && !p->failed && timestamp(p) < now + 40 * GST_MSECOND && feed(p, next)) {}
-                if (!next->eos) break;
             }
             if (clocked && item->fed && !item->started) {
                 item->started = TRUE;
                 push(p, 7, item);
             }
             if (item->fed && !item->eos && now > timestamp(p) + 10 * GST_MSECOND) {
-                // A network stall must freeze track time instead of replaying late buffers in a burst.
+                // Keep the decoder at its network stall point while restarting the output clock.
                 item->fed = FALSE;
-                reset_output(p);
+                item->offset = p->position;
+                p->flush = TRUE;
                 state(p, 1);
+                continue;
             } else if (clocked) state(p, 2);
         }
         g_cond_wait_until(&p->changed, &p->lock, g_get_monotonic_time() + 10000);
     }
-    g_mutex_unlock(&p->lock);
+    gst_clear_object(&p->source);
+    gst_clear_object(&p->volume);
+    gst_clear_object(&p->output);
+    gst_clear_object(&p->bus);
+    g_mutex_clear(&p->lock);
+    g_cond_clear(&p->changed);
+    g_free(p);
     return NULL;
+}
+
+static Player *create(gboolean fake, char **error) {
+    Player *p = g_new0(Player, 1);
+    p->level = 1;
+    p->fake = fake;
+    g_mutex_init(&p->lock);
+    g_cond_init(&p->changed);
+    GThread *thread = g_thread_try_new("lw-audio", pump, p, NULL);
+    if (!thread) {
+        g_mutex_clear(&p->lock);
+        g_cond_clear(&p->changed);
+        g_free(p);
+        fail(error, "The audio engine failed");
+        return NULL;
+    }
+    g_thread_unref(thread);
+    return p;
 }
 
 void *lw_player_create(char **error) {
@@ -299,49 +432,28 @@ void *lw_player_create(char **error) {
         fail(error, "The native queue player belongs to the main thread");
         return NULL;
     }
-    gst_init(NULL, NULL);
-    const char *sink = g_getenv("LW_AUDIO_FAKESINK") ? "fakesink sync=true" : "autoaudiosink";
-    g_autofree char *description = g_strconcat("appsrc name=pcm format=time caps=", PCM,
-        " ! volume name=level ! audioconvert ! audioresample ! ", sink, NULL);
-    g_autoptr(GError) problem = NULL;
-    GstElement *output = gst_parse_launch(description, &problem);
-    if (!output || problem) {
-        gst_clear_object(&output);
-        fail(error, "The audio engine failed");
-        return NULL;
-    }
-    Player *p = g_new0(Player, 1);
-    p->output = output;
-    p->source = gst_bin_get_by_name(GST_BIN(output), "pcm");
-    p->volume = gst_bin_get_by_name(GST_BIN(output), "level");
-    p->bus = gst_element_get_bus(output);
-    p->level = 1;
-    g_mutex_init(&p->lock);
-    g_cond_init(&p->changed);
-    p->thread = g_thread_new("lw-audio", pump, p);
-    return p;
+    return create(g_getenv("LW_AUDIO_FAKESINK") != NULL, error);
 }
+
+#ifdef LW_INTEROP_TEST
+void *lw_player_test_create(void) { return create(TRUE, NULL); }
+#endif
 
 static void attach(Player *p, Item *item) {
     item->consumed = TRUE;
     g_atomic_ref_count_inc(&item->refs);
     p->items[p->count++] = item;
-    if (item->remote && gst_element_set_state(item->decoder, GST_STATE_PAUSED) == GST_STATE_CHANGE_FAILURE)
-        failed(p, item);
     if (item->status == 1) push(p, 4, item);
-    g_cond_signal(&p->changed);
+    changed(p);
 }
 
 static void truncate_queue(Player *p, unsigned count) {
-    gboolean flush = FALSE;
     while (p->count > count) {
-        Item *old = p->items[--p->count];
-        flush |= old->fed;
+        retire(p, p->items[--p->count]);
         p->items[p->count] = NULL;
-        lw_player_prepared_release(old);
     }
-    if (flush || !count) reset_output(p);
-    g_cond_signal(&p->changed);
+    if (!count) p->flush = TRUE;
+    changed(p);
 }
 
 static void stop(Player *p) {
@@ -413,10 +525,10 @@ void lw_player_set_wake(void *raw, void (*wake)(void)) {
 void lw_player_play(void *raw) {
     Player *p = raw;
     g_autoptr(GMutexLocker) lock = g_mutex_locker_new(&p->lock);
-    if (!p->count || p->overflow || p->items[0]->status == 2) return;
+    if (p->playing || !p->count || p->overflow || p->failed || p->items[0]->status == 2) return;
     p->playing = TRUE;
     if (!p->control) state(p, 1);
-    g_cond_signal(&p->changed);
+    changed(p);
 }
 
 void lw_player_pause(void *raw) {
@@ -424,7 +536,7 @@ void lw_player_pause(void *raw) {
     g_autoptr(GMutexLocker) lock = g_mutex_locker_new(&p->lock);
     p->playing = FALSE;
     state(p, 0);
-    g_cond_signal(&p->changed);
+    changed(p);
 }
 
 void lw_player_stop(void *raw) {
@@ -437,7 +549,7 @@ void lw_player_advance(void *raw) {
     Player *p = raw;
     g_autoptr(GMutexLocker) lock = g_mutex_locker_new(&p->lock);
     if (p->count) advance(p, FALSE);
-    g_cond_signal(&p->changed);
+    changed(p);
 }
 
 void lw_player_seek(void *raw, double seconds) {
@@ -446,16 +558,16 @@ void lw_player_seek(void *raw, double seconds) {
     if (!p->count || !isfinite(seconds)) return;
     Item *item = p->items[0];
     p->position = CLAMP(seconds, 0, item->duration > 0 ? item->duration : G_MAXINT64 / GST_SECOND);
-    reset_output(p);
-    item->seek = TRUE;
-    g_cond_signal(&p->changed);
+    p->flush = TRUE;
+    changed(p);
 }
 
 void lw_player_volume(void *raw, float volume) {
     Player *p = raw;
     g_autoptr(GMutexLocker) lock = g_mutex_locker_new(&p->lock);
+    if (p->level == volume) return;
     p->level = volume;
-    g_object_set(p->volume, "volume", (double)volume, NULL);
+    changed(p);
 }
 
 void lw_player_snapshot(void *raw, LWPlayerSnapshot *s) {
@@ -487,17 +599,11 @@ int lw_player_event(void *raw, LWPlayerEvent *event) {
 void lw_player_release(void *raw) {
     Player *p = raw;
     g_mutex_lock(&p->lock);
+    // The pump owns teardown. No callback may outlive the UI handle.
+    p->wake = NULL;
     p->closed = TRUE;
     stop(p);
     g_mutex_unlock(&p->lock);
-    g_thread_join(p->thread);
-    gst_object_unref(p->source);
-    gst_object_unref(p->volume);
-    gst_object_unref(p->output);
-    gst_object_unref(p->bus);
-    g_mutex_clear(&p->lock);
-    g_cond_clear(&p->changed);
-    g_free(p);
 }
 
 void lw_player_run_loop(double seconds) {

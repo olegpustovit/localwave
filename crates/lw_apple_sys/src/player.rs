@@ -400,6 +400,62 @@ unsafe extern "C" {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(all(target_os = "linux", feature = "interop-test"))]
+    #[test]
+    fn queued_pcm_is_flushed_on_seek_and_late_replacement() {
+        unsafe extern "C" {
+            fn lw_player_test_create() -> *mut c_void;
+        }
+        // This worker-only constructor always selects a synchronized fake sink.
+        let mut player = Player {
+            raw: NonNull::new(unsafe { lw_player_test_create() }).unwrap(),
+            _thread: PhantomData,
+        };
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../Tests/LocalWaveDataTests/Fixtures/tagged-m4a.m4a");
+        let prepare =
+            |id| Prepared::open(&fixture, id, id, false, &AtomicBool::new(false)).unwrap();
+        let [first, second, third] = [1, 2, 3].map(prepare);
+        player.set_volume(0.0).unwrap();
+        player.replace(1, first).unwrap();
+        assert!(player.append(1, 1, &second).unwrap());
+        player.seek(0.4).unwrap();
+        player.seek(0.78).unwrap();
+        assert_eq!(player.snapshot().position, 0.78);
+        player.play();
+        let deadline = std::time::Instant::now() + Duration::from_secs(1);
+        while player.snapshot().position < 0.86 {
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::yield_now();
+        }
+        assert!(player.upcoming(1, 1, [Some(third), None]).unwrap());
+        let mut finished = false;
+        loop {
+            assert!(std::time::Instant::now() < deadline);
+            let Some(event) = player.event().unwrap() else {
+                std::thread::yield_now();
+                continue;
+            };
+            match event.kind {
+                Kind::Failed | Kind::EngineFailed => panic!("{}", event.message()),
+                Kind::Finished => {
+                    assert_eq!(event.token(), 1);
+                    finished = true;
+                }
+                Kind::Started if event.token() != 1 => {
+                    assert!(finished);
+                    assert_eq!(event.token(), 3);
+                    break;
+                }
+                _ => {}
+            }
+        }
+        assert!(!player.trim(1, 1, 0).unwrap());
+        assert_eq!(player.snapshot().queued, [3, 0, 0]);
+        player.stop();
+        assert_eq!(player.snapshot().queued, [0; 3]);
+    }
+
     #[cfg(target_os = "linux")]
     #[test]
     fn remote_preparation_validates_authority_without_connecting() {
