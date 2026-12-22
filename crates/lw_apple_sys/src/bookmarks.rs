@@ -203,3 +203,22 @@ mod tests {
         assert!(create(Path::new("/invalid\0path")).is_err());
     }
 }
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn renamed_folder_renews_and_replacement_does_not_inherit_grant() {
+    let root = std::env::temp_dir().join(format!("lw-grant-{}", std::process::id()));
+    std::fs::create_dir(&root).unwrap();
+    let first = root.join("first");
+    let moved = root.join("moved");
+    std::fs::create_dir(&first).unwrap();
+    let data = create(&first).unwrap();
+    std::fs::rename(&first, &moved).unwrap();
+    std::fs::create_dir(&first).unwrap();
+    let access = Access::resolve(&data).unwrap();
+    assert_eq!(access.path(), moved);
+    let renewed = access.renewed_bookmark().unwrap();
+    assert_eq!(Access::resolve(renewed).unwrap().path(), moved);
+    std::fs::remove_dir_all(&root).unwrap();
+    assert!(Access::resolve(renewed).is_err());
+}
