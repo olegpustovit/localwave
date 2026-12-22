@@ -9,6 +9,17 @@ pub use apple::*;
 #[cfg(target_os = "linux")]
 pub use linux::*;
 
+/// Finishes submitted work and releases the window's graphics before the window goes.
+pub fn close(graphics: pxui_host::Graphics) -> Result<(), String> {
+    // pxui's Vulkan `Graphics::close` refuses an epoch that has already completed, which every drawn
+    // frame has: its drop waits and releases the same resources.
+    #[cfg(target_os = "linux")]
+    drop(graphics);
+    #[cfg(not(target_os = "linux"))]
+    graphics.close().map_err(|error| error.to_string())?;
+    Ok(())
+}
+
 /// Picker grants for tests. Only Apple selections carry an access scope whose use can be counted.
 #[cfg(test)]
 pub(crate) mod test_grants {

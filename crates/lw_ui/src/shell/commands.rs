@@ -311,8 +311,9 @@ const _: () = {
     }
 };
 
-/// The palette's picker: the results are the field body's to size, no `/` before the query.
-const PALETTE: pxui::Picker = pxui::Picker::DEFAULT.slash(false);
+/// The palette's picker: the results are the field body's to size, no `/` before the query. pxui builds only the rows inside
+/// `limit` rows of the kit's height, so the limit must cover the body's 420 points.
+const PALETTE: pxui::Picker = pxui::Picker::DEFAULT.slash(false).limit(24);
 /// The palette's status where its results would be (searching, no matches, a query too long): 48 points over the empty results.
 const PALETTE_STATUS: Label = TEXT_14.grow().h_px(48.0).color(SECONDARY);
 

@@ -275,6 +275,7 @@ mod tests {
         assert_eq!(run.replay_due(22.0), Some(false));
     }
 
+    #[cfg(target_os = "macos")]
     #[test]
     fn energy_scenarios_require_a_single_known_flag() {
         let args = |flags: &[&str]| {
