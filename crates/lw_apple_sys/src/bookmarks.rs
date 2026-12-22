@@ -109,6 +109,18 @@ impl Access {
         access.path = decoded?;
         Ok(access)
     }
+    #[cfg(target_os = "linux")]
+    pub fn revalidate(&self) -> io::Result<()> {
+        unsafe extern "C" {
+            fn lw_bookmark_current(raw: *mut c_void) -> i32;
+        }
+        if unsafe { lw_bookmark_current(self.raw) } == 0 {
+            return Err(io::Error::other(
+                "Source folder changed or was unmounted. Reconnect its source folder.",
+            ));
+        }
+        Ok(())
+    }
     pub fn path(&self) -> &Path {
         &self.path
     }
@@ -221,4 +233,92 @@ fn renamed_folder_renews_and_replacement_does_not_inherit_grant() {
     assert_eq!(Access::resolve(renewed).unwrap().path(), moved);
     std::fs::remove_dir_all(&root).unwrap();
     assert!(Access::resolve(renewed).is_err());
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn replaced_folder_renews_on_same_mount_but_invalidates_live_access() {
+    let root = std::env::temp_dir().join(format!("lw-replace-{}", std::process::id()));
+    std::fs::create_dir(&root).unwrap();
+    let folder = root.join("Music");
+    std::fs::create_dir(&folder).unwrap();
+    let saved = create(&folder).unwrap();
+    let live = Access::resolve(&saved).unwrap();
+    std::fs::create_dir(root.join("old")).unwrap();
+    std::fs::rename(&folder, root.join("old/Music")).unwrap();
+    std::fs::create_dir(&folder).unwrap();
+    assert!(live.revalidate().is_err());
+    let replacement = Access::resolve(&saved).unwrap();
+    assert_eq!(replacement.path(), folder);
+    assert_eq!(
+        replacement.renewed_bookmark().unwrap(),
+        create(&folder).unwrap()
+    );
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn bookmark_survives_device_renumbering_but_rejects_empty_mount_point() {
+    use std::os::unix::fs::MetadataExt;
+    use std::process::Command;
+    const CHILD: &str = "LW_TEST_PRIVATE_MOUNT";
+    if std::env::var_os(CHILD).is_none() {
+        let status = Command::new("unshare")
+            .args(["-Urm", "--"])
+            .arg(std::env::current_exe().unwrap())
+            .arg("bookmark_survives_device_renumbering_but_rejects_empty_mount_point")
+            .env(CHILD, "1")
+            .status()
+            .unwrap();
+        assert!(status.success());
+        return;
+    }
+    let root = std::env::temp_dir().join(format!("lw-mount-{}", std::process::id()));
+    std::fs::create_dir(&root).unwrap();
+    let mount = || {
+        assert!(
+            Command::new("mount")
+                .args(["-t", "tmpfs", "none"])
+                .arg(&root)
+                .status()
+                .unwrap()
+                .success()
+        )
+    };
+    let unmount = || {
+        assert!(
+            Command::new("umount")
+                .args(["-l"])
+                .arg(&root)
+                .status()
+                .unwrap()
+                .success()
+        )
+    };
+    mount();
+    let hold = std::fs::File::open(&root).unwrap();
+    let saved = create(&root).unwrap();
+    let live = Access::resolve(&saved).unwrap();
+    unmount();
+    assert!(root.is_dir());
+    assert!(Access::resolve(&saved).is_err());
+    mount();
+    assert_ne!(
+        root.metadata().unwrap().dev(),
+        hold.metadata().unwrap().dev()
+    );
+    assert_eq!(
+        root.metadata().unwrap().ino(),
+        hold.metadata().unwrap().ino()
+    );
+    assert!(live.revalidate().is_err());
+    assert!(
+        Access::resolve(&saved)
+            .unwrap()
+            .renewed_bookmark()
+            .is_none()
+    );
+    unmount();
+    std::fs::remove_dir(root).unwrap();
 }
