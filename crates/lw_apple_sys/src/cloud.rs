@@ -36,7 +36,7 @@ pub fn current_identity() -> io::Result<Option<String>> {
     take(encoded, error, success)
 }
 
-#[cfg(all(test, feature = "interop-test"))]
+#[cfg(all(test, feature = "interop-test", not(target_os = "linux")))]
 mod tests {
     use super::*;
     unsafe extern "C" {
@@ -63,4 +63,10 @@ mod tests {
             }
         }
     }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn no_icloud_account_on_linux() {
+    assert_eq!(current_identity().unwrap(), None);
 }
