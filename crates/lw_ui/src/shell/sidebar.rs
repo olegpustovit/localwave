@@ -67,7 +67,7 @@ const SEARCH: pxui::Button = pxui::Button::DEFAULT
     .icon_size(16.0)
     .gap(8.0)
     .label(TEXT_14.grow().color(SECONDARY))
-    .accessory("⌘K")
+    .accessory(crate::commands::label("⌘K", "Ctrl+K"))
     .accessory_label(MONO_11.color(SECONDARY));
 /// The shortcuts key: "?" in Geist Mono 11 on the panel fill in a hairline box, 5 points before "shortcuts".
 const SHORTCUT_KEY: Label = MONO_11.color(SECONDARY);

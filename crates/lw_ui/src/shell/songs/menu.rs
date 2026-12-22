@@ -46,7 +46,7 @@ pub(in crate::shell) fn popup(
         routes.map(|_| MenuItem::new("Go to album").id(ALBUM)),
         routes.map(|_| MenuItem::new("Go to artist").id(ARTIST)),
         cfg!(not(target_os = "ios")).then_some(
-            MenuItem::new("Show in Finder")
+            MenuItem::new(crate::commands::label("Show in Finder", "Show in file manager"))
                 .id(REVEAL)
                 .disabled(!sourced),
         ),
@@ -61,7 +61,7 @@ pub(in crate::shell) fn popup(
         ),
         row.filter(|row| row.state == lw_core::FileState::Failed)
             .map(|_| MenuItem::new("Retry download").id(RETRY)),
-        Some(
+        cfg!(not(target_os = "linux")).then_some(
             MenuItem::new("Share…")
                 .id(SHARE)
                 .disabled(!(sourced && !sharing)),

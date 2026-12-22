@@ -1194,20 +1194,24 @@ fn track_menu_follows_swift_order_enablement_submenu_and_right_click_without_all
     run(&mut ui, &state, &mut frame, &mut intent);
     state.apply(Intent::SongMenu(0, 1, all, (500.0, 200.0)));
     run(&mut ui, &state, &mut frame, &mut intent);
-    let expected = [
+    let reveal = crate::commands::label("Show in Finder", "Show in file manager");
+    let mut expected = vec![
         ("Play", true),
         ("Play next", true),
         ("Add to queue", true),
         ("Add to list", true),
         ("Go to album", true),
         ("Go to artist", true),
-        ("Show in Finder", false),
+        (reveal, false),
         ("Favorite", true),
         ("Keep offline", true),
         ("Share…", false),
         ("Edit info…", true),
         ("Delete…", true),
     ];
+    if cfg!(target_os = "linux") {
+        expected.retain(|item| item.0 != "Share…");
+    }
     let names = |items: &[(String, bool)]| {
         items
             .iter()
@@ -1275,7 +1279,7 @@ fn track_menu_follows_swift_order_enablement_submenu_and_right_click_without_all
             .map(|i| i.color)
             .unwrap()
     };
-    assert_ne!(ink(&ui, "Show in Finder"), ink(&ui, "Play"), "disabled ink");
+    assert_ne!(ink(&ui, reveal), ink(&ui, "Play"), "disabled ink");
     let next = row(&ui, "Play next");
     let filled = |ui: &Ui| {
         ui.layers()
@@ -1339,7 +1343,7 @@ fn track_menu_follows_swift_order_enablement_submenu_and_right_click_without_all
     assert!(
         failed
             .iter()
-            .any(|item| item.0 == "Show in Finder" && item.1)
+            .any(|item| item.0 == reveal && item.1)
             || cfg!(target_os = "ios")
     );
     assert!(!failed.iter().any(|item| item.0 == "Remove from list"));
@@ -1353,22 +1357,26 @@ fn track_menu_follows_swift_order_enablement_submenu_and_right_click_without_all
         order.iter().position(|name| name == "Retry download"),
         order.iter().position(|name| name == "Share…"),
     );
-    assert_eq!(share, retry.map(|index| index + 1), "Share follows Retry");
-    assert!(items(&ui).iter().any(|item| item.0 == "Share…" && item.1));
-    activate(&mut ui, "Share…");
-    run(&mut ui, &state, &mut frame, &mut intent);
-    assert_eq!(intent, Some(Intent::ShareSong(2, (500.0, 200.0))));
-    // A share in flight disables the item, as Swift's `sharing` flag does.
-    frame.wire.time += 0.01;
-    crate::testing::frame(&mut ui, &frame, &mut |ui| {
-        let busy = PlayerView {
-            sharing: true,
-            ..Default::default()
-        };
-        shell(ui, &busy, 0.0, &catalog, &state, &mut None)
-    })
-    .unwrap();
-    assert!(items(&ui).iter().any(|item| item.0 == "Share…" && !item.1));
+    if cfg!(target_os = "linux") {
+        assert_eq!(share, None, "Linux has no share sheet");
+    } else {
+        assert_eq!(share, retry.map(|index| index + 1), "Share follows Retry");
+        assert!(items(&ui).iter().any(|item| item.0 == "Share…" && item.1));
+        activate(&mut ui, "Share…");
+        run(&mut ui, &state, &mut frame, &mut intent);
+        assert_eq!(intent, Some(Intent::ShareSong(2, (500.0, 200.0))));
+        // A share in flight disables the item, as Swift's `sharing` flag does.
+        frame.wire.time += 0.01;
+        crate::testing::frame(&mut ui, &frame, &mut |ui| {
+            let busy = PlayerView {
+                sharing: true,
+                ..Default::default()
+            };
+            shell(ui, &busy, 0.0, &catalog, &state, &mut None)
+        })
+        .unwrap();
+        assert!(items(&ui).iter().any(|item| item.0 == "Share…" && !item.1));
+    }
     state.apply(Intent::CloseSongMenu);
     // Inside a playlist: Remove from list, and that list is not offered as a target.
     state.apply(Intent::SongMenu(0, 1, morning, (500.0, 200.0)));
@@ -2205,7 +2213,7 @@ fn onboarding_and_route_empty_states_show_their_text_without_warm_allocations() 
         press(&mut ui, "Explore the library", 11.0),
         Some(Intent::Navigate(Route::Albums))
     );
-    let help = "Install the Google Drive app, then in Files tap Browse → ⋯ → Edit and turn on Google Drive.";
+    let help = super::super::onboarding::DRIVE_HELP;
     assert!(!has(&show(&mut ui, &empty, &state, &player), help));
     assert_eq!(press(&mut ui, "Google Drive not in the list?", 12.0), None);
     assert!(has(&show(&mut ui, &empty, &state, &player), help));

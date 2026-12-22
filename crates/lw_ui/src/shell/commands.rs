@@ -456,18 +456,19 @@ pub(super) fn palette_view(
 }
 
 pub(super) fn shortcuts(ui: &mut Ui, inset: f32, intent: &mut Option<Intent>) {
+    use crate::commands::label;
     const ROWS: [(&str, &str); 12] = [
         ("Play / pause", "Space"),
-        ("Seek 5 s · 30 s", "← →  ·  ⌥← ⌥→"),
-        ("Previous / next song", "⇧← ⇧→"),
-        ("Search and commands", "⌘K or /"),
-        ("Play selected song", "Return"),
+        ("Seek 5 s · 30 s", label("← →  ·  ⌥← ⌥→", "← →  ·  Alt+← Alt+→")),
+        ("Previous / next song", label("⇧← ⇧→", "Shift+← Shift+→")),
+        ("Search and commands", label("⌘K or /", "Ctrl+K or /")),
+        ("Play selected song", label("Return", "Enter")),
         ("Move selection", "↑ ↓"),
         ("Shuffle · repeat", "S · R"),
         ("Small player / full panel", "I"),
         ("Favorite current song", "L"),
-        ("Volume", "⌘↑ ⌘↓"),
-        ("Back", "⌘["),
+        ("Volume", label("⌘↑ ⌘↓", "Ctrl+↑ Ctrl+↓")),
+        ("Back", label("⌘[", "Ctrl+[")),
         ("Close panels", "Esc"),
     ];
     let pxui::ViewSize { width, height } = ui.view_size();

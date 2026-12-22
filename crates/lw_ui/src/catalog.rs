@@ -923,10 +923,8 @@ impl Catalog {
     /// Called on the catalog worker: frames only select and scale prepared table measurements. `styles` were resolved on the UI
     /// thread (`TableStyles::resolve`).
     pub fn prepare_tables(&mut self, styles: &TableStyles) -> Result<(), String> {
-        let mut text = pxui::Text::new(&[crate::FONT, crate::MONO])
-            .map_err(|_| "Unable to create library text metrics".to_owned())?;
-        text.enable_system_fonts()
-            .map_err(|code| format!("Library font fallback failed ({code})"))?;
+        let mut text = crate::fonts::measuring()
+            .map_err(|code| format!("Unable to create library text metrics ({code})"))?;
         let mut width = |value: &str, style: &pxui::TextStyle| {
             text.width(value, style, 0.0)
                 .map_err(|code| format!("Library text measurement failed ({code})"))

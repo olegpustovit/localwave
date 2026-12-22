@@ -200,8 +200,7 @@ pub(super) fn open(
     let mut ui = Ui::new(&desc).map_err(|error| format!("UI creation failed ({error})"))?;
     let fixture_workload = soak.map(|_| perf::Workload::ListDialogs).or(workload);
     perf::setup::configure_ui(&mut ui, fixture_workload);
-    ui.text_service()
-        .enable_system_fonts()
+    lw_ui::fonts::enable(&mut ui)
         .map_err(|code| format!("System fonts failed ({code}): {}", ui.last_error()))?;
     let mut themes = lw_bin::appearance::Themes::new(&mut ui)
         .map_err(|error| format!("Theme setup failed ({error}): {}", ui.last_error()))?;
@@ -447,6 +446,7 @@ impl App {
         let graphics = graphics_slot
             .as_mut()
             .ok_or("App graphics have already closed")?;
+        lw_ui::commands::keep_space(ui, events);
         let wire = encoded.encode(events);
         let clock = frame.begin(ui)?;
         let scale = window.scale() as f32;

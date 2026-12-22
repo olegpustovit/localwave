@@ -78,10 +78,62 @@ impl Command {
             (KeyCode::Char('i'), Mods::ANY) => "I",
             (KeyCode::Char('l'), Mods::ANY) => "L",
             (KeyCode::Char('?'), Mods::ANY) => "?",
-            (KeyCode::Char('o'), Mods::META) => "⌘O",
-            (KeyCode::Char(','), Mods::META) => "⌘,",
+            (KeyCode::Char('o'), Mods::META) => label("⌘O", "Ctrl+O"),
+            (KeyCode::Char(','), Mods::META) => label("⌘,", "Ctrl+,"),
             _ => "",
         }
+    }
+}
+
+/// Copy that names Apple's keys or apps, and its Linux wording.
+pub const fn label(apple: &'static str, linux: &'static str) -> &'static str {
+    if cfg!(target_os = "linux") {
+        linux
+    } else {
+        apple
+    }
+}
+
+/// The app's shortcut modifier: Command on Apple, Control elsewhere.
+pub(crate) fn shortcut_mods(ui: &pxui::Ui) -> Mods {
+    if ui.platform() == pxui::Platform::Apple {
+        Mods::META
+    } else {
+        Mods::CTRL
+    }
+}
+
+/// The modifier no shortcut uses on this platform.
+pub(crate) fn foreign_key(ui: &pxui::Ui) -> KeyCode {
+    if ui.platform() == pxui::Platform::Apple {
+        KeyCode::Ctrl
+    } else {
+        KeyCode::Meta
+    }
+}
+
+/// Keeps Space as Play / pause off Apple too. There a focused list, and the songs list with nothing
+/// focused, takes a plain Space to select its row, but leaves Control chords to the app. Buttons act on
+/// Space whatever is held. Call with a frame's events before encoding them.
+pub fn keep_space(ui: &pxui::Ui, events: &mut Vec<input::Event>) {
+    use input::{Event, Key};
+    if ui.platform() == pxui::Platform::Apple || ui.text_input_focused() {
+        return;
+    }
+    let mut control = ui.key_down(KeyCode::Ctrl);
+    let mut index = 0;
+    while index < events.len() {
+        match events[index] {
+            Event::KeyPressed(Key::Ctrl) => control = true,
+            Event::KeyReleased(Key::Ctrl) | Event::FocusLost => control = false,
+            Event::KeyPressed(Key::Space) if !control => {
+                events.insert(index, Event::KeyPressed(Key::Ctrl));
+                events.insert(index + 2, Event::KeyReleased(Key::Ctrl));
+                index += 2;
+            }
+            _ => {}
+        }
+        index += 1;
     }
 }
 

@@ -7,6 +7,7 @@
 //!
 use super::*;
 use crate::SettingsMenu;
+use crate::commands::label;
 use lw_core::preferences::{Appearance, Change, Signal};
 use pxui::bodies::BodyConfig;
 
@@ -309,7 +310,7 @@ pub(super) fn view(
             for (index, (title, body)) in [
                 ("LocalWave", "A music player for your files."),
                 ("Your library stays on this device", "LocalWave stores song metadata, artwork, playlists, Favorites, playback settings, folder bookmarks and cached audio locally. It does not send your music or listening history to the developer and includes no advertising or analytics service."),
-                ("Files and iCloud Drive", "Files you select from iCloud Drive or another provider may need downloading through that provider. LocalWave does not receive your Apple Account password."),
+                (label("Files and iCloud Drive", "Files and cloud folders"), label("Files you select from iCloud Drive or another provider may need downloading through that provider. LocalWave does not receive your Apple Account password.", "Files you select from a synced or mounted cloud folder may need downloading through its provider. LocalWave does not receive that account’s password.")),
                 ("Removing your data", "Removing a library entry removes its database record; cached audio or artwork may remain. Removing LocalWave’s local app data erases its library and logs. Your original files stay where they are."),
             ].into_iter().enumerate() {
                 ui.id(index as u64, |ui| { ui.column(Node::column().w(Size::Grow).h(Size::Fit).gap(8.0).pad(16.0), |ui| {

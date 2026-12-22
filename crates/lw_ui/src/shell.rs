@@ -13,6 +13,7 @@
 //!
 use crate::browse::{Query, Request, Scope, Sort};
 use crate::catalog::{Catalog, Route};
+use crate::commands::{foreign_key, shortcut_mods};
 use crate::{Intent, PlayerView, Selection};
 use pxui::theme::ColorToken;
 use pxui::ui::*;
@@ -865,7 +866,9 @@ fn global_shortcut(
 ) -> Option<Intent> {
     use crate::commands::Command;
     // Extra modifiers held at the end of the frame select a different shortcut.
+    let command = shortcut_mods(ui);
     let pressed = |key: KeyCode, mods: Mods| {
+        let mods = if mods == Mods::META { command } else { mods };
         let exact = [
             (KeyCode::Meta, Mods::META),
             (KeyCode::Alt, Mods::ALT),
@@ -882,13 +885,13 @@ fn global_shortcut(
     // ⇧⌘O is Add Files. Shift uses the held state, and Command uses the press.
     if ui.key_down(KeyCode::Shift)
         && !ui.key_down(KeyCode::Alt)
-        && !ui.key_down(KeyCode::Ctrl)
-        && (ui.key_pressed(KeyCode::Char('o'), Mods::META)
-            || ui.key_pressed(KeyCode::Char('O'), Mods::META))
+        && !ui.key_down(foreign_key(ui))
+        && (ui.key_pressed(KeyCode::Char('o'), command)
+            || ui.key_pressed(KeyCode::Char('O'), command))
     {
         return Some(Intent::ChooseAudio);
     }
-    for command in [
+    for action in [
         Command::PlayPause,
         Command::Shuffle,
         Command::Repeat,
@@ -896,9 +899,9 @@ fn global_shortcut(
         Command::Panel,
         Command::Favorite,
     ] {
-        let (key, modifier) = command.key()?;
+        let (key, modifier) = action.key()?;
         if pressed(key, modifier) {
-            if command == Command::Favorite {
+            if action == Command::Favorite {
                 // No current song: the key is consumed by nothing.
                 let id = player.current_id?;
                 let on = catalog
@@ -906,7 +909,7 @@ fn global_shortcut(
                     .is_some_and(|i| catalog.row(i).favorite);
                 return Some(Intent::SetFavorite { song: id, on: !on });
             }
-            return Some(match command {
+            return Some(match action {
                 Command::PlayPause if player.playing => Intent::Pause,
                 Command::PlayPause => Intent::Play,
                 Command::Shuffle => Intent::Shuffle,
@@ -965,8 +968,8 @@ fn global_shortcut(
 }
 
 fn back_pressed(ui: &Ui) -> bool {
-    ui.key_pressed(KeyCode::Char('['), Mods::META)
-        && ![KeyCode::Shift, KeyCode::Alt, KeyCode::Ctrl]
+    ui.key_pressed(KeyCode::Char('['), shortcut_mods(ui))
+        && ![KeyCode::Shift, KeyCode::Alt, foreign_key(ui)]
             .into_iter()
             .any(|key| ui.key_down(key))
 }
@@ -1002,9 +1005,9 @@ fn selection_shortcut(ui: &Ui, catalog: &Catalog, state: &ShellState) -> Option<
     // ⇧⌘N: New List from Selection (the name dialog carries the selected songs).
     if down(KeyCode::Shift)
         && !down(KeyCode::Alt)
-        && !down(KeyCode::Ctrl)
-        && (ui.key_pressed(KeyCode::Char('n'), Mods::META)
-            || ui.key_pressed(KeyCode::Char('N'), Mods::META))
+        && !down(foreign_key(ui))
+        && (ui.key_pressed(KeyCode::Char('n'), shortcut_mods(ui))
+            || ui.key_pressed(KeyCode::Char('N'), shortcut_mods(ui)))
     {
         return state
             .selected_song_ids(catalog)
@@ -1266,7 +1269,7 @@ pub fn shell(
             }
         });
     }
-    let settings_shortcut = ui.key_pressed(KeyCode::Char(','), Mods::META);
+    let settings_shortcut = ui.key_pressed(KeyCode::Char(','), shortcut_mods(ui));
     if !state.commands_visible && !state.shortcuts_visible && settings_shortcut {
         *intent = Some(Intent::ShowSettings);
     }
@@ -1285,8 +1288,8 @@ pub fn shell(
         };
     }
     if !state.commands_visible && !state.shortcuts_visible && !state.queue_visible {
-        if ui.key_pressed(KeyCode::Char('k'), Mods::META)
-            || ui.key_pressed(KeyCode::Char('K'), Mods::META)
+        if ui.key_pressed(KeyCode::Char('k'), shortcut_mods(ui))
+            || ui.key_pressed(KeyCode::Char('K'), shortcut_mods(ui))
             || (!ui.text_input_focused() && ui.key_pressed(KeyCode::Char('/'), Mods::ANY))
         {
             *intent = Some(Intent::ShowCommands);

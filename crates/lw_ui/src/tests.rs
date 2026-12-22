@@ -3456,7 +3456,7 @@ fn empty_palette_lists_swift_commands_over_the_live_page_without_a_worker_round_
         ("Play / pause", "Space"),
         ("Shuffle on or off", "S"),
         ("Cycle repeat", "R"),
-        ("Add folder or files…", "⌘O"),
+        ("Add folder or files…", commands::Command::AddMusic.hint()),
         ("Simulate no network on / off", ""),
         ("Switch light / dark", ""),
         ("Minimise or restore the player", "I"),
@@ -3978,4 +3978,80 @@ fn import_status_banner_shows_app_wide_respects_safe_areas_and_stays_passive_and
     run(&mut ui, &desktop_frame, &files, &mut None);
     assert_eq!(ui.draw_revision(), idle_rev);
     assert!(ui.output().repaint_at.is_infinite());
+}
+
+/// Off Apple the shortcuts take Control, Super selects none of them, and Space still plays with the songs list as the
+/// default key target.
+#[test]
+fn control_shortcuts_and_space_reach_the_app_off_apple() {
+    use catalog::Route;
+    use input::{Event, Key};
+
+    let catalog = prepared(vec![lw_core::Song {
+        id: Some(1),
+        title: "Track".into(),
+        ..Default::default()
+    }]);
+    let player = PlayerView {
+        initialized: true,
+        current_id: Some(1),
+        duration: 100.0,
+        ..PlayerView::default()
+    };
+    let state = ShellState::default();
+    let mut ui = crate::test_ui(Platform::Other, Some(15), &[FONT, MONO]);
+    let mut tick = 0;
+    let mut press = |mods: &[Key], key: Key| {
+        let mut events: Vec<_> = mods.iter().cloned().map(Event::KeyPressed).collect();
+        events.extend([Event::KeyPressed(key.clone()), Event::KeyReleased(key)]);
+        let mut chosen = None;
+        for mut events in [
+            events,
+            mods.iter().cloned().map(Event::KeyReleased).collect(),
+        ] {
+            commands::keep_space(&ui, &mut events);
+            let wire: Vec<_> = events
+                .iter()
+                .map(|event| match event {
+                    Event::KeyPressed(key) => (input::wire::KEY_PRESSED, key),
+                    Event::KeyReleased(key) => (input::wire::KEY_RELEASED, key),
+                    other => panic!("{other:?}"),
+                })
+                .map(|(kind, key)| pxui::Event {
+                    kind,
+                    code: key.code(),
+                    ..Default::default()
+                })
+                .collect();
+            tick += 1;
+            let frame = FrameIn::new(1440.0, 872.0)
+                .time(tick as f64 / 60.0)
+                .events(&wire);
+            let mut intent = None;
+            ui.frame(&frame, &mut |ui| {
+                shell(ui, &player, 40.0, &catalog, &state, &mut intent)
+            })
+            .unwrap();
+            chosen = chosen.or(intent);
+        }
+        chosen
+    };
+    press(&[], Key::Escape);
+    let ch = Key::KeyChar;
+    for (mods, key, expected) in [
+        (&[][..], Key::Space, Some(Intent::Play)),
+        (&[Key::Ctrl][..], ch('o'), Some(Intent::ChooseFolder)),
+        (&[Key::Ctrl, Key::Shift][..], ch('o'), Some(Intent::ChooseAudio)),
+        (&[Key::Ctrl][..], ch('1'), Some(Intent::Navigate(Route::Albums))),
+        (&[Key::Ctrl][..], ch('k'), Some(Intent::ShowCommands)),
+        (&[Key::Ctrl][..], ch(','), Some(Intent::ShowSettings)),
+        (&[Key::Ctrl][..], Key::ArrowRight, Some(Intent::Next)),
+        (&[Key::Alt][..], Key::ArrowRight, Some(Intent::SeekFraction(0.70))),
+        (&[Key::Ctrl][..], ch('a'), Some(Intent::Selected(0))),
+        (&[Key::Meta][..], ch('o'), None),
+        (&[Key::Meta][..], ch('k'), None),
+    ] {
+        let label = format!("{key:?} with {mods:?}");
+        assert_eq!(press(mods, key), expected, "{label}");
+    }
 }
