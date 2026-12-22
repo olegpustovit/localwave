@@ -89,7 +89,7 @@ int lw_waveform_decode(const char *path, int known, const LWFileInfo *expected,
     memset(peaks, 0, 512 * sizeof(float));
     gst_init(NULL, NULL);
     g_autofree char *uri = gst_filename_to_uri(path, NULL);
-    g_autoptr(GstElement) pipeline = gst_element_factory_make("playbin3", NULL);
+    g_autoptr(GstElement) pipeline = gst_element_factory_make("playbin", NULL);
     g_autoptr(GstElement) sink = gst_element_factory_make("appsink", NULL);
     if (!pipeline || !sink || !uri) return fail(error, "Could not configure waveform reader");
     gst_object_ref_sink(sink);
