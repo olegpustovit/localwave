@@ -184,15 +184,28 @@ impl LibraryWorker {
                     io::Error::other("Folder access is missing. Reconnect its source folder.")
                 })?,
         };
-        if self
+        let cached = self
             .roots
             .get(&source_id)
-            .is_some_and(|root| root.bookmark == bookmark && root.access.path().is_dir())
-        {
+            .filter(|root| root.bookmark == bookmark);
+        #[cfg(target_os = "linux")]
+        if cached.is_some_and(|root| root.access.revalidate().is_ok()) {
             return Ok(source);
         }
+        #[cfg(not(target_os = "linux"))]
+        if cached.is_some_and(|root| root.access.path().is_dir()) {
+            return Ok(source);
+        }
+        #[cfg(not(target_os = "linux"))]
         self.roots.remove(&source_id);
         let access = Access::resolve(&bookmark)?;
+        // Follow a rename, but never let a replacement directory inherit a live scan.
+        #[cfg(target_os = "linux")]
+        if cached.is_some_and(|root| root.access.path() == access.path()) {
+            return Err(io::Error::other(
+                "Source folder replaced. Reconnect its source folder.",
+            ));
+        }
         // Validate the root and exclusions before persisting a renewed or relocated bookmark.
         drop(Scan::open(&access, &registered, &self.excluded)?);
         let original = registered
@@ -257,6 +270,8 @@ impl LibraryWorker {
             .ok_or_else(|| io::Error::other("Source is not saved"))?;
         let registered = file_path(&source.dir_path)?;
         let root = &self.roots[&source_id].access;
+        #[cfg(target_os = "linux")]
+        root.revalidate()?;
         let mut scan = Scan::open(root, &registered, &self.excluded)?;
         let mut paths = Vec::new();
         while let Some(entry) = scan.next(cancelled)? {
@@ -285,15 +300,17 @@ impl LibraryWorker {
         cancelled: &AtomicBool,
     ) -> io::Result<Source> {
         check(cancelled)?;
+        let source_id = source
+            .id
+            .ok_or_else(|| io::Error::other("Source is not saved"))?;
+        #[cfg(target_os = "linux")]
+        self.roots[&source_id].access.revalidate()?;
         let source = self
             .repository
             .replace_source_scan(source, paths, now)
             .map_err(db)?;
         // A renamed or deleted file leaves a row that can never play; the disk check guards
         // against stored paths that differ from the scan only in Unicode normalization.
-        let source_id = source
-            .id
-            .ok_or_else(|| io::Error::other("Source is not saved"))?;
         let root = self.roots[&source_id].access.path();
         let gone: Vec<i64> = self
             .repository
@@ -308,6 +325,8 @@ impl LibraryWorker {
             .map(|(id, _)| id)
             .collect();
         if !gone.is_empty() {
+            #[cfg(target_os = "linux")]
+            self.roots[&source_id].access.revalidate()?;
             self.repository.remove_missing_songs(&gone).map_err(db)?;
         }
         Ok(source)
@@ -492,6 +511,42 @@ mod tests {
             flac
         );
         assert!(worker.source_file(id, "../library.sqlite", 203.0).is_err());
+        #[cfg(target_os = "linux")]
+        {
+            let before = worker.repository.source_paths(id, None).unwrap();
+            let offline = base.join("offline");
+            std::fs::create_dir(&offline).unwrap();
+            let hidden = offline.join("Music");
+            let mut unplugged = false;
+            assert!(
+                worker
+                    .scan_source(id, 203.0, &cancelled, &mut |_| {
+                        if !unplugged {
+                            std::fs::rename(&moved, &hidden).unwrap();
+                            std::fs::create_dir(&moved).unwrap();
+                            unplugged = true;
+                        }
+                    })
+                    .is_err()
+            );
+            assert!(unplugged);
+            assert!(
+                worker
+                    .scan_source(id, 203.0, &cancelled, &mut |_| {})
+                    .is_err()
+            );
+            assert_eq!(worker.repository.source_paths(id, None).unwrap(), before);
+            assert_eq!(
+                worker.repository.get_song(legacy.id.unwrap()).unwrap(),
+                Some(saved)
+            );
+            assert_eq!(
+                worker.repository.playlist_songs(list.id).unwrap()[0].id,
+                legacy.id
+            );
+            std::fs::remove_dir(&moved).unwrap();
+            std::fs::rename(hidden, &moved).unwrap();
+        }
         worker.preferences.set_pinned(legacy.id.unwrap(), true);
         let selection = worker.repository.source_paths(id, None).unwrap();
         let now = std::time::SystemTime::now()

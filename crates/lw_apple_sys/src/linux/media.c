@@ -40,6 +40,7 @@ typedef struct {
     gboolean closed, seeked;
     GThread *thread;
     GMainContext *context;
+    GCancellable *cancel;
 } Media;
 
 static int enqueue(Media *m, int kind, double seconds) {
@@ -173,19 +174,21 @@ static void publish(Media *m, GDBusConnection *bus, GVariant **last) {
 static gpointer serve(gpointer raw) {
     Media *m = raw;
     g_autoptr(GDBusNodeInfo) node = g_dbus_node_info_new_for_xml(xml, NULL);
-    g_autofree char *address = g_dbus_address_get_for_bus_sync(G_BUS_TYPE_SESSION, NULL, NULL);
+    g_autofree char *address = g_dbus_address_get_for_bus_sync(G_BUS_TYPE_SESSION, m->cancel, NULL);
     if (!address || !node) return NULL;
     g_autoptr(GDBusConnection) bus = g_dbus_connection_new_for_address_sync(address,
         G_DBUS_CONNECTION_FLAGS_AUTHENTICATION_CLIENT | G_DBUS_CONNECTION_FLAGS_MESSAGE_BUS_CONNECTION,
-        NULL, NULL, NULL);
+        NULL, m->cancel, NULL);
     if (!bus) return NULL;
     g_main_context_push_thread_default(m->context);
     const GDBusInterfaceVTable table = {.method_call = method, .get_property = get};
     guint ids[2];
     for (unsigned i = 0; i < 2; i++) ids[i] = g_dbus_connection_register_object(bus, PATH, node->interfaces[i],
                                                                              &table, m, NULL, NULL);
-    guint owner = g_bus_own_name_on_connection(bus, ROOT ".localwave", G_BUS_NAME_OWNER_FLAGS_NONE,
-                                                NULL, NULL, NULL, NULL);
+    // The private connection releases the name on disconnect. Avoid a blocking ReleaseName on quit.
+    g_dbus_connection_call(bus, "org.freedesktop.DBus", "/org/freedesktop/DBus",
+        "org.freedesktop.DBus", "RequestName", g_variant_new("(su)", ROOT ".localwave", 0u),
+        NULL, G_DBUS_CALL_FLAGS_NONE, -1, m->cancel, NULL, NULL);
     GVariant *last[7] = {0};
     uint64_t revision = 0, updates = 0;
     g_autofree char *file = NULL;
@@ -214,9 +217,8 @@ static gpointer serve(gpointer raw) {
     }
     if (file) unlink(file);
     for (unsigned i = 0; i < G_N_ELEMENTS(last); i++) g_clear_pointer(&last[i], g_variant_unref);
-    g_bus_unown_name(owner);
     for (unsigned i = 0; i < 2; i++) if (ids[i]) g_dbus_connection_unregister_object(bus, ids[i]);
-    g_dbus_connection_close_sync(bus, NULL, NULL);
+    g_dbus_connection_close_sync(bus, m->cancel, NULL);
     g_main_context_pop_thread_default(m->context);
     return NULL;
 }
@@ -228,6 +230,7 @@ void *lw_media_create(int publish, void (*wake)(void)) {
     m->wake = wake;
     if (publish) {
         m->context = g_main_context_new();
+        m->cancel = g_cancellable_new();
         m->thread = g_thread_new("lw-mpris", serve, m);
     }
     return m;
@@ -320,8 +323,10 @@ void lw_media_release(void *raw) {
         g_mutex_lock(&m->lock);
         m->closed = TRUE;
         g_mutex_unlock(&m->lock);
+        g_cancellable_cancel(m->cancel);
         g_main_context_wakeup(m->context);
         g_thread_join(m->thread);
+        g_object_unref(m->cancel);
         g_main_context_unref(m->context);
     }
     clear_art(m);
