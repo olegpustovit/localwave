@@ -57,13 +57,15 @@ static void fallback(Observer *o, unsigned char previous[32], gboolean have_prev
     g_autoptr(GChecksum) sum = g_checksum_new(G_CHECKSUM_SHA256);
     unsigned char current[32];
     for (int i = 0; i < 30 && !stopping(o, 0); ++i) {
+        gint64 started = g_get_monotonic_time();
         g_checksum_reset(sum);
         walk(o, -1, NULL, sum);
         size_t length = sizeof current;
         g_checksum_get_digest(sum, current, &length);
         if ((i || have_previous) && memcmp(current, previous, length) && !stopping(o, 0)) o->notify(o->context, NULL);
         memcpy(previous, current, length);
-        if (stopping(o, 1000)) return;
+        // Keep a large library's rescans under 5% of the time.
+        if (stopping(o, (int)MIN(60000, 1000 + (g_get_monotonic_time() - started) / 50))) return;
     }
 }
 
