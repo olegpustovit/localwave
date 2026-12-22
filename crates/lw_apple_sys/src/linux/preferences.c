@@ -100,7 +100,11 @@ void save(Preferences *owner, Preferences *edit, gboolean protection_changed) {
 }
 
 void *lw_preferences_open(const char *suite) {
-    g_autofree char *dir = g_build_filename(g_get_user_config_dir(), "localwave", NULL);
+    // Named suites are isolated fixtures. Keep them out of the user's configuration.
+    g_autofree char *temporary = suite ? lw_app_path(2) : NULL;
+    if (suite && !temporary) return NULL;
+    g_autofree char *dir = suite ? g_build_filename(temporary, "suites", NULL)
+                                 : g_build_filename(g_get_user_config_dir(), "localwave", NULL);
     if (g_mkdir_with_parents(dir, 0700)) return NULL;
     g_autofree char *key = suite ? g_compute_checksum_for_string(G_CHECKSUM_SHA256, suite, -1) : NULL;
     Preferences *p = g_new0(Preferences, 1);
