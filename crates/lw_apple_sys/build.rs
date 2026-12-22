@@ -75,4 +75,58 @@ fn main() {
             println!("cargo:rustc-link-lib=framework=CoreServices");
         }
     }
+    if os == "linux" {
+        linux();
+    }
+}
+
+/// The same C interface over GStreamer, GIO, libsecret, GdkPixbuf and libcurl.
+fn linux() {
+    const PACKAGES: [&str; 8] = [
+        "gstreamer-1.0",
+        "gstreamer-app-1.0",
+        "gstreamer-audio-1.0",
+        "gstreamer-pbutils-1.0",
+        "gio-unix-2.0",
+        "libsecret-1",
+        "gdk-pixbuf-2.0",
+        "libcurl",
+    ];
+    println!("cargo:rerun-if-changed=src/linux");
+    println!("cargo:rerun-if-env-changed=PKG_CONFIG_PATH");
+    let query = |argument: &str| {
+        let output = std::process::Command::new("pkg-config")
+            .arg(argument)
+            .args(PACKAGES)
+            .output()
+            .expect("pkg-config is required on Linux");
+        assert!(
+            output.status.success(),
+            "Install the development packages listed in README.md: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout).expect("pkg-config output must be UTF-8")
+    };
+    let mut native = cc::Build::new();
+    if std::env::var_os("CARGO_FEATURE_INTEROP_TEST").is_some() {
+        native.define("LW_INTEROP_TEST", None);
+    }
+    native.include("src").define("_GNU_SOURCE", None);
+    for flag in query("--cflags").split_whitespace() {
+        native.flag(flag);
+    }
+    let mut sources: Vec<_> = std::fs::read_dir("src/linux")
+        .expect("src/linux")
+        .map(|entry| entry.expect("src/linux entry").path())
+        .filter(|path| path.extension().is_some_and(|extension| extension == "c"))
+        .collect();
+    sources.sort();
+    native.files(sources).warnings(true).compile("lw_linux");
+    for flag in query("--libs").split_whitespace() {
+        if let Some(directory) = flag.strip_prefix("-L") {
+            println!("cargo:rustc-link-search=native={directory}");
+        } else if let Some(library) = flag.strip_prefix("-l") {
+            println!("cargo:rustc-link-lib={library}");
+        }
+    }
 }

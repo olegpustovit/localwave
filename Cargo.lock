@@ -115,6 +115,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "ogpu_vulkan"
+version = "0.1.0"
+dependencies = [
+ "cc",
+ "native_layer_token_sys",
+ "ogpu_core",
+ "vulkan_sys",
+]
+
+[[package]]
 name = "pxui"
 version = "0.1.0"
 dependencies = [
@@ -125,13 +135,16 @@ dependencies = [
 name = "pxui_host"
 version = "0.1.0"
 dependencies = [
+ "file_access_sys",
  "input",
  "mem_sys",
  "metal_sys",
  "ogpu_core",
  "ogpu_metal",
+ "ogpu_vulkan",
  "pxui",
  "pxui_sdl",
+ "pxui_wayland",
 ]
 
 [[package]]
@@ -146,6 +159,16 @@ dependencies = [
 [[package]]
 name = "pxui_types"
 version = "0.1.0"
+
+[[package]]
+name = "pxui_wayland"
+version = "0.1.0"
+dependencies = [
+ "cc",
+ "file_access_sys",
+ "input",
+ "native_layer_token_sys",
+]
 
 [[package]]
 name = "sdl3"
@@ -169,3 +192,11 @@ name = "shlex"
 version = "2.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f8fadd59c855ef2080decdef8ff161eb6661b86933c9d82e5ba29dc602a55aba"
+
+[[package]]
+name = "vulkan_sys"
+version = "0.1.0"
+dependencies = [
+ "cc",
+ "ogpu_core",
+]
