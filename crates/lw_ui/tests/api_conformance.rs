@@ -114,9 +114,9 @@ fn blank_text(src: &str) -> Vec<u8> {
     let mut out = b.to_vec();
     let mut i = 0;
     let blank = |out: &mut Vec<u8>, from: usize, to: usize| {
-        for k in from..to {
-            if out[k] != b'\n' {
-                out[k] = b' ';
+        for byte in &mut out[from..to] {
+            if *byte != b'\n' {
+                *byte = b' ';
             }
         }
     };
@@ -245,10 +245,11 @@ fn blank_cfg_test(b: &mut [u8]) -> Vec<String> {
         };
         let end = end.min(b.len());
         let head = String::from_utf8_lossy(&b[j..semi_or_brace.min(b.len())]).to_string();
-        if let Some(rest) = head.trim().strip_prefix("mod ") {
-            if semi_or_brace < b.len() && b[semi_or_brace] == b';' {
-                test_mods.push(rest.trim().to_string());
-            }
+        if let Some(rest) = head.trim().strip_prefix("mod ")
+            && semi_or_brace < b.len()
+            && b[semi_or_brace] == b';'
+        {
+            test_mods.push(rest.trim().to_string());
         }
         while j < end {
             if b[j] != b'\n' {
@@ -256,9 +257,7 @@ fn blank_cfg_test(b: &mut [u8]) -> Vec<String> {
             }
             j += 1;
         }
-        for k in at..at + "#[cfg(test)]".len() {
-            b[k] = b' ';
-        }
+        b[at..at + "#[cfg(test)]".len()].fill(b' ');
     }
     test_mods
 }

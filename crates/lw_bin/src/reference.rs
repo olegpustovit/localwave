@@ -665,7 +665,7 @@ pub fn route(app: &mut App, screen: &str, late: bool) -> Result<(), String> {
     } else {
         &intents[..split]
     } {
-        shell_state.apply(intent.clone());
+        shell_state.apply(*intent);
     }
     if !late {
         // Swift's snapshot is paused at `t`; prepare the restored current item without autoplay (the frame loop seeks once its duration is known).

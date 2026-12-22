@@ -99,7 +99,11 @@ pub(super) fn songs(
     };
     // Reset the results with the query while keeping the header's editor and its focus alive.
     let rows = ui.node(
-        Key::Id(if find_keys { state.query_revision as i64 } else { 0 }),
+        Key::Id(if find_keys {
+            state.query_revision as i64
+        } else {
+            0
+        }),
         Node::stack()
             .w(Size::Grow)
             .h(Size::Grow)
@@ -254,7 +258,11 @@ fn row(
         .h(Size::Grow)
         .gap(12.0)
         .align(Align::Center)
-        .padding(Edges::ZERO.l(16.0).r(if rail_shown(state) { RAIL_GUTTER } else { 6.0 }));
+        .padding(
+            Edges::ZERO
+                .l(16.0)
+                .r(if rail_shown(state) { RAIL_GUTTER } else { 6.0 }),
+        );
     if g.swipe != 0.0 {
         // `swipe` is the row's own x offset; LocalWave never mirrors, so positive reveals the leading side.
         content = content

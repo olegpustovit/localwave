@@ -347,8 +347,7 @@ pub(in crate::shell) mod tests {
                 pxui::Event::pointer(input::wire::POINTER_PRESSED, 0, 70.0, 15.0),
             ];
             frame.wire.time = base;
-            let mut frame = frame;
-            frame = frame.events(&down[..]);
+            let mut frame = frame.events(&down[..]);
             crate::testing::frame(&mut ui, &frame, &mut |ui| {
                 build(ui, &catalogs[0], &state, &mut None);
             })
@@ -386,8 +385,7 @@ pub(in crate::shell) mod tests {
                 }
             }
             let up = pxui::Event::pointer(input::wire::POINTER_RELEASED, 0, 70.0, 15.0);
-            let mut frame = frame;
-            frame = frame.events(std::slice::from_ref(&up));
+            let mut frame = frame.events(std::slice::from_ref(&up));
             frame.wire.time = base + 0.4;
             let mut intent = None;
             crate::testing::frame(&mut ui, &frame, &mut |ui| {
@@ -409,8 +407,7 @@ pub(in crate::shell) mod tests {
                 );
             }
             let leave = pxui::Event::pointer(input::wire::POINTER_MOVED, 0, 390.0, 90.0);
-            let mut frame = frame;
-            frame = frame.events(std::slice::from_ref(&leave));
+            let mut frame = frame.events(std::slice::from_ref(&leave));
             frame.wire.time = base + 0.6;
             crate::testing::frame(&mut ui, &frame, &mut |ui| {
                 build(ui, &catalogs[0], &state, &mut None);

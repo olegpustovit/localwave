@@ -485,7 +485,13 @@ mod tests {
             .iter()
             .find(|item| item.action == Action::Command(Command::Rescan(rescan)))
             .unwrap();
-        assert_eq!(rescan_item.label, "Rescan Cafe\u{301} sessions");
+        // Apple spells a path as its file system stores it, decomposed; Linux keeps the bytes it was given.
+        let label = if cfg!(target_os = "linux") {
+            "Rescan Café sessions"
+        } else {
+            "Rescan Cafe\u{301} sessions"
+        };
+        assert_eq!(rescan_item.label, label);
         let lists = results
             .items
             .iter()

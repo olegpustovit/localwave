@@ -1,6 +1,6 @@
 # LocalWave
 
-A Rust music player (on the pxui UI framework) for MP3, FLAC and other supported audio files on iPhone, iPad and native macOS. Choose music from Files or Finder. Browse your library by artist, album or song, search it, and play tracks without an Apple Music subscription.
+A Rust music player (on the pxui UI framework) for MP3, FLAC and other supported audio files on iPhone, iPad, native macOS and Linux. Choose music from Files or Finder. Browse your library by artist, album or song, search it, and play tracks without an Apple Music subscription.
 
 ![LocalWave album library, source-folder import and player](https://olegpustovit.com/posts/why-i-built-a-native-mp3-player-in-swiftui/frame_source.webp)
 
@@ -92,6 +92,30 @@ make performance            # twelve signed workloads: allocation/time/idle gate
 The adaptive checkpoint passes 192 bounded app checks; timings and native qualification are recorded in [the port status](docs/rust-port.md). Songs and Artists use worker-prepared SwiftUI desktop columns, adaptive headings, wrapped numeric cells and measured virtual rows, and shared labels use explicit pxui line boxes with checked CoreText baselines at 1×/2×. Albums has the measured Artist/Year/Size toolbar, correct gallery spacing and functional Shuffle all. Album orders and header summaries are prepared on the worker. Intrinsic text widths and wrapped player bylines match measured native SwiftUI components; artist/album links open their library contexts. Albums and Artists scroll their page headings with the rows; Artists pins its column heading, and overlay scroll layout preserves the content width. Page entrances, changing matrix digits, playing bars and file-state pops animate through retained views and respect reduced motion. Find now displays worker-prepared matching song/album/folder counts; its offline-action service is implemented, with the remaining Find toolbar binding still pending. Full screenshot parity and the remaining reference layouts are unfinished.
 
 All twelve signed 10,000-song workloads record zero warm Rust allocations, including the 10,000-artist table and 10,000-path Files directory. Playing and paused song bars are covered while scrolling. The artwork gallery also has zero warm requests. The strict 1 ms wall maximum still fails; zero allocations refers to warm Rust UI frames, and native/process memory remains unqualified. The dev branch pins the matching published pxui commit (pxui `dev`); clone with submodules, or run `git submodule update --init --recursive` after pulling. See [Rust port status](docs/rust-port.md) for measured results and remaining work.
+
+## Linux
+
+The app runs on Wayland with Vulkan. It is developed on Fedora 45 with KDE Plasma. Audio decoding and output use
+GStreamer, media keys use MPRIS, and file dialogs use the desktop portal. Fedora build dependencies:
+
+```sh
+sudo dnf install rust cargo gcc gcc-c++ make pkgconf-pkg-config \
+  wayland-devel libxkbcommon-devel dbus-devel vulkan-headers vulkan-loader-devel sqlite-devel \
+  gstreamer1-devel gstreamer1-plugins-base-devel glib2-devel gdk-pixbuf2-devel libsecret-devel libcurl-devel
+sudo dnf install gstreamer1-plugins-good gstreamer1-plugin-libav fontconfig   # formats and text fallback at run time
+sudo dnf install weston desktop-file-utils                                    # make check
+```
+
+```sh
+make build                  # target/release/localwave, with pxui linked in
+make install                # ~/.local/bin, the menu entry and icons, without root (PREFIX and DESTDIR override)
+make check                  # tests; window tests run in a private headless compositor
+tools/linux-e2e.py          # drives the built program on a virtual KWin: import, playback, minimise, restart
+```
+
+The library is in `~/.local/share/localwave`, copies kept offline are in `~/.cache/localwave`, and settings are in
+`~/.config/localwave` (the XDG variables apply). Installing again replaces only the program, its menu entry and its icons.
+Ogg Vorbis and Opus files also import on Linux. Sharing a song and the performance and soak checks are Apple-only.
 
 ## Rust iOS development
 

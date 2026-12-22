@@ -106,7 +106,10 @@ mod linux {
             );
             assert_eq!(
                 width,
-                ui.text_service().measure(text, pxui::Label::BODY, None).unwrap().width,
+                ui.text_service()
+                    .measure(text, pxui::Label::BODY, None)
+                    .unwrap()
+                    .width,
                 "{text}"
             );
         }

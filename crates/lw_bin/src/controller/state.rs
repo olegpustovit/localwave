@@ -59,15 +59,13 @@ impl Worker {
                     ticket.token == snapshot.token && ticket.generation == snapshot.generation
                 })
                 .copied()
-            {
-                if !self
+                && !self
                     .stream_fallbacks
                     .iter()
                     .flatten()
                     .any(|(failed, _)| *failed == ticket)
-                {
-                    self.session.reconcile_native(ticket);
-                }
+            {
+                self.session.reconcile_native(ticket);
             }
             self.session.update(Reading {
                 generation: snapshot.generation,

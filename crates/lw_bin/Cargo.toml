@@ -17,6 +17,8 @@ path = "src/playback.rs"
 # The performance build (`make performance`): the app's own copy of mem_sys installs its counting allocator. Shipping builds keep
 # the system allocator.
 counting = ["mem_sys/counting"]
+# Linux: pxui inside the program, with no libpxui to install beside it.
+static = ["pxui/static"]
 
 [dependencies]
 lw_ui = { path = "../lw_ui" }
