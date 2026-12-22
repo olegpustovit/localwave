@@ -199,9 +199,11 @@ impl LibraryWorker {
         #[cfg(not(target_os = "linux"))]
         self.roots.remove(&source_id);
         let access = Access::resolve(&bookmark)?;
-        // Follow a rename, but never let a replacement directory inherit a live scan.
+        // Follow a rename or remount, but never let a replacement directory inherit a live scan.
         #[cfg(target_os = "linux")]
-        if cached.is_some_and(|root| root.access.path() == access.path()) {
+        if access.renewed_bookmark().is_some()
+            && cached.is_some_and(|root| root.access.path() == access.path())
+        {
             return Err(io::Error::other(
                 "Source folder replaced. Reconnect its source folder.",
             ));

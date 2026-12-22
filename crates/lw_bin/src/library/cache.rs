@@ -339,7 +339,7 @@ impl LibraryWorker {
         if pinned {
             self.repository.mark_songs_for_copy(&ids).map_err(db)?;
         }
-        self.preferences.set_pins(&ids, pinned);
+        self.preferences.try_set_pins(&ids, pinned)?;
         Ok(pinned)
     }
 
