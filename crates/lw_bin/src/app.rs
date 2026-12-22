@@ -17,13 +17,10 @@ use crate::{events, gpu, perf, reference, smoke, wake};
 use ::input::Event as HostEvent;
 use lw_bin::{
     controller::{Command, Controller},
+    host::{self, Schedule, Signal, Window},
     library::LibraryWorker,
 };
 use pxui::{FontData, FrameIn, Platform, Ui, UiDesc};
-use pxui_sdl::{
-    Window,
-    app::{Schedule, Signal},
-};
 mod actions;
 mod frame_reasons;
 mod input;
@@ -79,10 +76,10 @@ pub(crate) struct App {
     _text_worker: pxui::TextWorker,
     #[cfg(target_os = "macos")]
     chrome: pxui_host::Chrome,
-    #[cfg(target_os = "macos")]
-    accessibility: pxui_host::Accessibility,
-    environment: pxui_sdl::Preferences,
-    preferences: pxui_sdl::PreferencesSnapshot,
+    #[cfg(not(target_os = "ios"))]
+    accessibility: host::Accessibility,
+    environment: host::Preferences,
+    preferences: host::PreferencesSnapshot,
     pub(super) player: Controller,
     artwork: lw_bin::library::ArtworkWorker,
     text: lw_ui::song_text::Prewarm,
@@ -94,7 +91,7 @@ pub(crate) struct App {
     pub(super) smoke: bool,
     trace_frames: bool,
     frame_reasons: Option<frame_reasons::Report>,
-    extent: pxui_sdl::Extent,
+    extent: host::Extent,
     events: Vec<HostEvent>,
     encoded: pxui_host::Events,
     platform: pxui_host::Platform,
@@ -140,7 +137,7 @@ pub(super) fn open(
     reference: Option<String>,
     reference_capture: Option<std::path::PathBuf>,
 ) -> Result<Box<App>, String> {
-    if cfg!(target_os = "ios") && workload.is_some() {
+    if cfg!(not(target_os = "macos")) && workload.is_some() {
         return Err("The signed 1440x872 performance matrix requires the macOS host".into());
     }
     if workload.is_some() && !mem_sys::COUNTING {
@@ -180,26 +177,30 @@ pub(super) fn open(
         window.resize(width, height + extra)?;
         chrome
     };
-    #[cfg(target_os = "macos")]
+    #[cfg(target_os = "linux")]
+    // LOCALWAVE_REFERENCE_MOBILE=1 (goldens only) opens the 390x778 compact canvas.
+    if reference.is_some() && std::env::var_os("LOCALWAVE_REFERENCE_MOBILE").is_some() {
+        window.resize(390, 778)?;
+    }
+    #[cfg(not(target_os = "ios"))]
     let accessibility =
-        pxui_host::Accessibility::open(window).map_err(|error| error.to_string())?;
+        host::Accessibility::open(window).map_err(|error| error.to_string())?;
     #[cfg(target_os = "macos")]
     let top_inset = chrome
         .snapshot()
         .map_err(|error| error.to_string())?
         .top_inset;
-    #[cfg(target_os = "ios")]
+    #[cfg(not(target_os = "macos"))]
     let top_inset = 0.0;
     let environment = window.preferences(wake)?;
     let preferences = environment.snapshot();
-    let desc = UiDesc::new(Platform::Apple)
+    let desc = UiDesc::new(if cfg!(target_os = "linux") { Platform::Other } else { Platform::Apple })
         .font_size(if cfg!(target_os = "ios") { 18.0 } else { 15.0 })
         .fonts(&[FontData(lw_ui::FONT), FontData(lw_ui::MONO)]);
     let mut ui = Ui::new(&desc).map_err(|error| format!("UI creation failed ({error})"))?;
     let fixture_workload = soak.map(|_| perf::Workload::ListDialogs).or(workload);
     perf::setup::configure_ui(&mut ui, fixture_workload);
-    ui.text_service()
-        .enable_system_fonts()
+    lw_ui::fonts::enable(&mut ui)
         .map_err(|code| format!("System fonts failed ({code}): {}", ui.last_error()))?;
     let mut themes = lw_bin::appearance::Themes::new(&mut ui)
         .map_err(|error| format!("Theme setup failed ({error}): {}", ui.last_error()))?;
@@ -292,7 +293,7 @@ pub(super) fn open(
         .map_err(|error| error.to_string())?;
     let text = lw_ui::song_text::Prewarm::default();
     // Workers do not inherit the UI's interactive QoS.
-    mem_sys::profile::ui_thread_priority().map_err(|error| error.to_string())?;
+    host::profile::ui_thread_priority().map_err(|error| error.to_string())?;
     let indicator_song = perf::setup::wait_ready(
         window,
         &mut player,
@@ -337,7 +338,7 @@ pub(super) fn open(
         _text_worker: text_worker,
         #[cfg(target_os = "macos")]
         chrome,
-        #[cfg(target_os = "macos")]
+        #[cfg(not(target_os = "ios"))]
         accessibility,
         environment,
         preferences,
@@ -445,6 +446,7 @@ impl App {
         let graphics = graphics_slot
             .as_mut()
             .ok_or("App graphics have already closed")?;
+        lw_ui::commands::keep_space(ui, events);
         let wire = encoded.encode(events);
         let clock = frame.begin(ui)?;
         let scale = window.scale() as f32;
@@ -677,13 +679,13 @@ impl App {
         } else {
             perf::Frame::new(self.frames, self.trace_frames)
         };
-        let mac_control = cfg!(target_os = "macos") && signal == Signal::Control;
+        let desktop_control = cfg!(not(target_os = "ios")) && signal == Signal::Control;
         let soak_frame = (self.soak.is_some() && signal == Signal::Frame)
             .then(perf::soak::Frame::start)
             .transpose()?;
         let (previous_frames, previous_draws) = (self.frames, self.draws);
         let mut soak_input = false;
-        if mac_control
+        if desktop_control
             || signal == Signal::Frame
                 && self
                     .graphics_slot
@@ -691,13 +693,11 @@ impl App {
                     .ok_or("App graphics have already closed")?
                     .can_draw()
         {
-            if !mac_control {
+            if !desktop_control {
                 frame.begin_frame()?;
             }
             self.events.clear();
-            if !self
-                .platform
-                .pump(window, &mut self.events)
+            if !host::pump(&mut self.platform, window, &mut self.events)
                 .map_err(|error| error.to_string())?
             {
                 if self.perf.is_some() || self.soak.is_some() || (self.smoke && !self.smoke_finished) {
@@ -708,16 +708,20 @@ impl App {
             if let Some(error) = window.take_failure() {
                 return Err(error);
             }
-            if !mac_control {
+            if !desktop_control {
                 frame.external_input(&mut self.events);
                 if let Some(energy) = &mut self.energy {
                     energy.input(window.time(), &mut self.events);
                 }
             }
             if let Some(soak) = &mut self.soak {
-                soak_input = soak.input(window, &mut self.ui, &mut self.events, !mac_control)?;
+                soak_input = soak.input(window, &mut self.ui, &mut self.events, !desktop_control)?;
             }
             self.input(window)?;
+        }
+        #[cfg(target_os = "linux")]
+        {
+            self.first |= self.accessibility.frame(window, &mut self.ui);
         }
         let mut next_preferences = self.environment.snapshot();
         // goldens (Swift's iOS canvas) and workloads keep one scroller style whatever this Mac's pointing device sets
@@ -836,7 +840,7 @@ impl App {
         {
             self.first = true;
             window.set_repaint_rate(0);
-            if mac_control && let Some(energy) = &mut self.energy {
+            if desktop_control && let Some(energy) = &mut self.energy {
                 return energy.advance(window, self.player.status(), self.draws, &self.ui);
             }
             return Ok(Schedule::WaitUntil(self.soak.as_ref().map(perf::soak::Run::deadline)));
@@ -923,7 +927,7 @@ impl App {
         let repaint_due = self.repaint.is_some_and(|time| now >= time);
         let step_due = step_due(replay.is_some(), changed, repaint_due);
         let step_cpu = (step_due && self.energy.as_ref().is_some_and(perf::energy::Run::measuring))
-            .then(mem_sys::profile::thread_cpu_time_ns)
+            .then(host::profile::thread_cpu_time_ns)
             .transpose()
             .map_err(|error| error.to_string())?;
         // Step view poses in place while the application state is unchanged.
@@ -937,7 +941,7 @@ impl App {
             if let (Some(start), Some(energy)) = (step_cpu, &mut self.energy)
                 && draws != self.draws
             {
-                let end = mem_sys::profile::thread_cpu_time_ns().map_err(|error| error.to_string())?;
+                let end = host::profile::thread_cpu_time_ns().map_err(|error| error.to_string())?;
                 energy.record_composite_cpu(end.saturating_sub(start));
             }
         } else if replay.unwrap_or(changed || repaint_due) {

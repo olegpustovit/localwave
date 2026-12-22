@@ -4,6 +4,7 @@ pub mod browse;
 pub mod catalog;
 pub mod commands;
 pub mod files;
+pub mod fonts;
 mod icons;
 pub mod motion;
 pub mod now_info;

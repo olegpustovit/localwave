@@ -343,7 +343,7 @@ mod tests {
         let selected = [m4a.clone(), flac.clone(), m4a.clone()];
         let grants: Vec<_> = selected
             .iter()
-            .map(|path| sdl3_sys::test_util::file_selection(path).unwrap())
+            .map(|path| crate::host::test_grants::file_selection(path).unwrap())
             .collect();
         let files: Vec<_> = grants.iter().map(|(file, _)| file.clone()).collect();
         for invalid in [
@@ -366,7 +366,7 @@ mod tests {
             );
         }
         assert!(!base.join("Documents/Added Files").exists());
-        assert_eq!(sdl3_sys::test_util::file_selection_status().1, 0);
+        crate::host::test_grants::assert_unused();
         let result = library
             .add_audio_granted(
                 user,
@@ -378,10 +378,7 @@ mod tests {
                 },
             )
             .unwrap();
-        let (identity, calls, starts, stops) = sdl3_sys::test_util::file_selection_status();
-        assert_eq!(identity, grants[2].1);
-        assert_eq!(calls, 3);
-        assert_eq!(starts, stops);
+        crate::host::test_grants::assert_used(grants[2].1, 3);
         assert_eq!(result.songs.len(), 2);
         assert_eq!(
             *result.context,

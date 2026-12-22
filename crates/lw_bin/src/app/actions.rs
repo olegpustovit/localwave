@@ -196,7 +196,7 @@ impl App {
                 && let Some(purpose) = purpose
             {
                 let filters = if audio {
-                    vec![pxui_sdl::DialogFilter {
+                    vec![lw_bin::host::DialogFilter {
                         name: "Audio files".into(),
                         pattern: "mp3;wav;m4a;flac;aac;aiff;aif".into(),
                     }]
@@ -204,9 +204,9 @@ impl App {
                     Vec::new()
                 };
                 let kind = if audio {
-                    pxui_sdl::DialogKind::OpenFiles
+                    lw_bin::host::DialogKind::OpenFiles
                 } else {
-                    pxui_sdl::DialogKind::OpenFolder
+                    lw_bin::host::DialogKind::OpenFolder
                 };
                 match window.show_dialog(&filters, None, kind) {
                     Ok(id) => {

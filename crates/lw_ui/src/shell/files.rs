@@ -1,5 +1,6 @@
 use super::*;
 use crate::FilesFilter;
+use crate::commands::label;
 use crate::files::{Folder, Location, Request, ServerForm, Target};
 use pxui::bodies::BodyConfig;
 
@@ -1625,7 +1626,7 @@ pub(super) fn add_music(ui: &mut Ui, player: &PlayerView<'_>, intent: &mut Optio
         .files
         .is_some_and(|files| files.account.is_some() && !files.busy);
     let buttons = [
-        DialogButton::new("A folder").detail("Watched for changes. iCloud Drive, Google Drive, Dropbox, On My iPhone, USB drives, SMB servers.").disabled(!enabled),
+        DialogButton::new("A folder").detail(label("Watched for changes. iCloud Drive, Google Drive, Dropbox, On My iPhone, USB drives, SMB servers.", "Watched for changes. Local folders, USB drives and mounted shares.")).disabled(!enabled),
         DialogButton::new("Some files").detail("Play them now; they join the library too.").disabled(!enabled),
         DialogButton::new("A server…").detail("Connect an OpenSubsonic music server.").disabled(!enabled),
         DialogButton::new("Close").cancel(),
@@ -1734,6 +1735,8 @@ pub(super) fn add_server(
     }
 }
 
+const ON_THIS_DEVICE: &str = label("on this Mac", "on this computer");
+
 /// The right-hand key of the folder toolbar.
 fn legend(ui: &mut Ui) {
     use lw_core::{
@@ -1751,7 +1754,7 @@ fn legend(ui: &mut Ui) {
             super::songs::row::glyph(ui, (Copied, Some(OnDevice), true), true);
             ui.label("kept offline", FOOTNOTE);
             super::songs::row::glyph(ui, (Copied, Some(OnDevice), false), true);
-            ui.label("on this Mac", FOOTNOTE);
+            ui.label(ON_THIS_DEVICE, FOOTNOTE);
             super::songs::row::glyph(ui, (Copied, Some(InCloud), false), true);
             ui.label("in cloud", FOOTNOTE);
         },
@@ -2228,7 +2231,7 @@ mod tests {
             "Shuffle",
             "Keep offline",
             "kept offline",
-            "on this Mac",
+            super::ON_THIS_DEVICE,
             "in cloud",
             "#",
             "Name",

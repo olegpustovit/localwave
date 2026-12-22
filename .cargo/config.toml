@@ -13,3 +13,11 @@ rustflags = ["-Clink-arg=-Wl,-rpath,@executable_path", "-Clink-arg=-Wl,-rpath,@e
 
 [target.x86_64-apple-darwin]
 rustflags = ["-Clink-arg=-Wl,-rpath,@executable_path", "-Clink-arg=-Wl,-rpath,@executable_path/..", "-Clink-arg=-Wl,-rpath,@executable_path/../Frameworks"]
+
+# Test builds link the dynamic libpxui in target/debug; shipping builds link it statically. Cargo 1.100 moved build products to
+# target/<profile>/build/<package>/<hash>/out, where pxui's build script and the older deps/ rpath no longer find the library.
+[target.x86_64-unknown-linux-gnu]
+rustflags = ["-Lnative=target/debug", "-Clink-arg=-Wl,-rpath,$ORIGIN", "-Clink-arg=-Wl,-rpath,$ORIGIN/..", "-Clink-arg=-Wl,-rpath,$ORIGIN/../../../.."]
+
+[target.aarch64-unknown-linux-gnu]
+rustflags = ["-Lnative=target/debug", "-Clink-arg=-Wl,-rpath,$ORIGIN", "-Clink-arg=-Wl,-rpath,$ORIGIN/..", "-Clink-arg=-Wl,-rpath,$ORIGIN/../../../.."]

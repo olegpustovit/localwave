@@ -1,7 +1,7 @@
 //! Real-time scenarios use the qualification catalog and normal playback/frame deadlines.
 use lw_bin::controller::{Command, Controller, Status};
+use lw_bin::host::{Schedule, Window};
 use lw_core::{playback::Phase, queue::RepeatMode};
-use pxui_sdl::{Window, app::Schedule};
 use std::path::Path;
 
 const REPLAY_FRAMES: u64 = 160;
@@ -21,7 +21,7 @@ impl Scenario {
         let Some(option) = energy.next() else {
             return Ok(None);
         };
-        if energy.next().is_some() || cfg!(target_os = "ios") {
+        if energy.next().is_some() || cfg!(not(target_os = "macos")) {
             return Err("Select one macOS energy scenario".into());
         }
         Ok(Some(match option.as_str() {

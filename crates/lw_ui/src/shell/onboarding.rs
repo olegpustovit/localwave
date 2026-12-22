@@ -112,8 +112,11 @@ const CHOOSE: pxui::Button = pxui::Button::DEFAULT
     .look(&INK_LOOKS);
 /// The Google Drive disclosure (`localwave-disclosure`): the 1-pixel sliced triangle and the 13-point title.
 const DRIVE: pxui::Disclosure = pxui::Disclosure::DEFAULT;
-const DRIVE_HELP: &str =
-    "Install the Google Drive app, then in Files tap Browse → ⋯ → Edit and turn on Google Drive.";
+pub(super) const DRIVE_HELP: &str =
+    crate::commands::label(
+    "Install the Google Drive app, then in Files tap Browse → ⋯ → Edit and turn on Google Drive.",
+    "LocalWave reads folders on this computer. Sync Google Drive to a folder with a tool such as rclone, then choose that folder.",
+);
 
 /// Returns true when the Google Drive disclosure was toggled.
 /// `scrolls`: the page sits in a scroll view, so it takes its content's height (a growing page would be exactly as tall as
@@ -202,7 +205,10 @@ fn page(
         // a growing node inside a fitted page would pin it to the window height: a fixed gap while scrolling
         ui.node("onboarding-flex", Node::DEFAULT.h(if scrolls { Size::Px(24.0) } else { Size::Grow }));
         ui.label(
-            "iCloud Drive, Google Drive, On My iPhone, USB, SMB — anything in Files.",
+            crate::commands::label(
+                "iCloud Drive, Google Drive, On My iPhone, USB, SMB — anything in Files.",
+                "Your music folder, USB drives, mounted shares — any folder you can open.",
+            ),
             PARAGRAPH_13.color(SECONDARY),
         );
         spacer(ui, "choose-gap", 12.0);

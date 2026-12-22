@@ -6,10 +6,10 @@ mod perf;
 mod reference;
 mod smoke;
 use app::App;
-use pxui_sdl::app::{Schedule, Signal};
+use lw_bin::host::{self, Schedule, Signal};
 
 extern "C" fn wake() {
-    pxui_sdl::wake();
+    host::wake();
 }
 
 fn run() -> Result<(), String> {
@@ -39,7 +39,7 @@ fn run() -> Result<(), String> {
     } else {
         (1440, 872)
     };
-    pxui_sdl::app::run_with_density(
+    host::run_with_density(
         "LocalWave",
         width,
         height,
