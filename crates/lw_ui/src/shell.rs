@@ -289,8 +289,9 @@ impl ShellState {
         self.count_marks();
         self.selection_revision = self.selection_revision.wrapping_add(1);
     }
+    /// Whether a source menu, the Add music sheet or the server form is open: they show the files worker's state.
     pub fn source_menu_open(&self) -> bool {
-        self.source_menu.is_some()
+        self.source_menu.is_some() || self.add_music || self.server_form.is_some()
     }
 
     pub fn files_visible(&self) -> bool {

@@ -3095,7 +3095,7 @@ fn sidebar_follows_swift_order_and_smart_lists_count_from_worker_snapshots() {
             "Songs",
             "iCloud Drive",
             "Dropbox",
-            "Add folder or files",
+            "Add music or server",
             "Favorites",
             "Recently added",
             "Most played",
@@ -3125,7 +3125,7 @@ fn sidebar_follows_swift_order_and_smart_lists_count_from_worker_snapshots() {
             "Dropbox",
             Intent::Files(files::Request::Browse(location(6))),
         ),
-        ("Add folder or files", Intent::ChooseAudio),
+        ("Add music or server", Intent::ShowAddMusic),
         ("Keyboard shortcuts", Intent::ShowShortcuts),
         (
             "Never played",

@@ -45,7 +45,7 @@ const SOURCE_ROW: pxui::Button = pxui::Button::DEFAULT
     .look(&SIDE_ROW_LOOKS);
 /// A source that needs reconnecting, 6 points after its name.
 const RECONNECT: pxui::Badge = pxui::Badge::DEFAULT.variant(variant::BADGE);
-/// A "+ label" action row (Swift's Add folder or files, New list): Swift's 16-point plus, 8 points to its label, 8 in.
+/// A "+ label" action row (Add music or server, New list): Swift's 16-point plus, 8 points to its label, 8 in.
 const ADD_ROW: pxui::Button = pxui::Button::DEFAULT
     .variant(variant::ROW)
     .size(Size::Grow, Size::Grow)
@@ -268,10 +268,10 @@ pub(super) fn sidebar(
                         }
                         slot(ui, "add-slot", row, &mut |ui| {
                             if ui
-                                .button("add-music", "Add folder or files", &ADD_ROW)
+                                .button("add-music", "Add music or server", &ADD_ROW)
                                 .clicked
                             {
-                                *intent = Some(Intent::ChooseAudio);
+                                *intent = Some(Intent::ShowAddMusic);
                             }
                         });
                         ui.row(GROUP_BLOCK, |ui| {

@@ -230,6 +230,12 @@ def check(desktop):
     desktop.media("Play")
     until("restored playback", playing(title))
     step("a restart restores the library, current track, queue and appearance")
+    desktop.press("Add music or server")
+    desktop.press("A server…")
+    desktop.shows("Server URL")
+    desktop.light("server")
+    desktop.press("Cancel")
+    step("the sidebar opens the server form before Files was ever visited")
     desktop.close()
     step("closing while it plays also ends with code 0")
 
