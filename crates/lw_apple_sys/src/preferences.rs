@@ -17,6 +17,8 @@ struct Bytes {
     len: usize,
 }
 unsafe extern "C" {
+    #[cfg(target_os = "linux")]
+    fn lw_preferences_save_failed(raw: *mut c_void) -> i32;
     fn lw_preferences_open(suite: *const c_char) -> *mut c_void;
     fn lw_preferences_set_no_network(raw: *mut c_void, disabled: i32);
     fn lw_preferences_no_network(raw: *mut c_void) -> i32;
@@ -135,7 +137,7 @@ impl Preferences {
         }
         let _guard = self.cache_guard();
         unsafe { lw_preferences_set_cache_limit(self.raw, gigabytes) };
-        Ok(())
+        self.saved()
     }
     pub fn set_cache_protection(
         &self,
@@ -166,6 +168,13 @@ impl Preferences {
                 pointers.len(),
             )
         };
+        self.saved()
+    }
+    pub(crate) fn saved(&self) -> io::Result<()> {
+        #[cfg(target_os = "linux")]
+        if unsafe { lw_preferences_save_failed(self.raw) } != 0 {
+            return Err(io::Error::other("Could not save LocalWave preferences"));
+        }
         Ok(())
     }
     pub(crate) fn raw(&self) -> *mut c_void {
@@ -188,11 +197,15 @@ impl Preferences {
         self.set_pins(&[song_id], pinned);
     }
     pub fn set_pins(&self, songs: &[i64], pinned: bool) {
+        let _ = self.try_set_pins(songs, pinned);
+    }
+    pub fn try_set_pins(&self, songs: &[i64], pinned: bool) -> io::Result<()> {
         if songs.is_empty() {
-            return;
+            return Ok(());
         }
         let _guard = self.cache_guard();
         unsafe { lw_preferences_set_pins(self.raw, songs.as_ptr(), songs.len(), pinned as i32) };
+        self.saved()
     }
     pub fn set_cache_version(
         &self,
@@ -223,7 +236,7 @@ impl Preferences {
                 size.unwrap_or(-1),
             )
         };
-        Ok(())
+        self.saved()
     }
     /// None selects the shipping app's standard defaults; tests use an isolated suite.
     pub fn open(suite: Option<&str>) -> io::Result<Self> {
@@ -260,7 +273,7 @@ impl Preferences {
         }
         let (data, len) = bookmark.map_or((ptr::null(), 0), |data| (data.as_ptr(), data.len()));
         unsafe { lw_preferences_set_bookmark(self.raw, path_hash, data, len) };
-        Ok(())
+        self.saved()
     }
 }
 impl Drop for Preferences {
@@ -594,6 +607,34 @@ fn concurrent_profile_updates_preserve_history_and_reject_corrupt_storage() {
         }
         assert_eq!(owner.history().get(42).plays, 16);
         let path = PathBuf::from(dir).join("localwave/standard.gv");
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let other = Preferences::open(None).unwrap();
+        owner.set_cache_limit(4).unwrap();
+        let file = std::fs::File::open(&path).unwrap();
+        owner.set_cache_limit(4).unwrap();
+        assert_eq!(
+            file.metadata().unwrap().ino(),
+            path.metadata().unwrap().ino()
+        );
+        let protections = other.cache_protection();
+        let parent = path.parent().unwrap();
+        std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o500)).unwrap();
+        assert!(owner.set_cache_limit(8).is_err());
+        assert!(owner.set_bookmark(1, Some(b"new")).is_err());
+        assert!(owner.set_cache_version(1, Some(&path), None, None).is_err());
+        assert!(owner.save_player(&[1], 0, None, None).is_err());
+        assert!(owner.save_player_volume(0.5).is_err());
+        assert!(owner.save_player_index(1).is_err());
+        assert!(owner.save_settings(&owner.load_settings()).is_err());
+        assert!(owner.record_playback(42, 11.0).is_err());
+        assert!(owner.try_set_pins(&[42], true).is_err());
+        assert!(owner.set_cache_protection(Some(42), None, &[]).is_err());
+        assert!(!protections.is_current());
+        assert!(other.cache_protection().owner_protected(42));
+        assert!(other.cache_protection().path_protected(&path).unwrap());
+        std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700)).unwrap();
+        owner.set_cache_protection(None, None, &[]).unwrap();
+        assert!(!other.cache_protection().owner_protected(42));
         std::fs::write(&path, b"corrupt").unwrap();
         assert!(Preferences::open(None).is_err());
         owner.set_no_network(true);

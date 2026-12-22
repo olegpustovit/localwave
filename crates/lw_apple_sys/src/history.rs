@@ -54,7 +54,7 @@ impl Preferences {
             ));
         }
         unsafe { lw_preferences_record_playback(self.raw(), song, now) };
-        Ok(())
+        self.saved()
     }
 }
 
