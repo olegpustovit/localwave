@@ -19,7 +19,7 @@ int lw_bookmark_create(const char *path, LWBytes *out, char **error) {
 
 static gboolean matches(const char *path, guint64 dev, guint64 ino) {
     struct stat st;
-    return !stat(path, &st) && ((st.st_dev == dev && st.st_ino == ino) || portal(path));
+    return !stat(path, &st) && st.st_dev == dev && st.st_ino == ino;
 }
 
 void *lw_bookmark_resolve(const unsigned char *data, size_t len, LWBytes *renewed, char **error) {
@@ -32,7 +32,7 @@ void *lw_bookmark_resolve(const unsigned char *data, size_t len, LWBytes *renewe
     if (g_variant_is_normal_form(value)) {
         g_variant_get(value, "(ytt&s)", &version, &dev, &ino, &path);
         if (version == 1 && *path == '/') {
-            if (matches(path, dev, ino) && !access(path, R_OK)) return g_strdup(path);
+            if ((matches(path, dev, ino) || portal(path)) && !access(path, R_OK)) return g_strdup(path);
             g_autofree char *parent = g_path_get_dirname(path);
             g_autoptr(GDir) dir = portal(path) ? NULL : g_dir_open(parent, 0, NULL);
             const char *name;
