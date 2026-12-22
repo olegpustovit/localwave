@@ -657,7 +657,7 @@ impl App {
     ) -> Result<Schedule, String> {
         if signal == Signal::Finish {
             if let Some(graphics) = self.graphics_slot.take() {
-                host::close(graphics)?;
+                graphics.close().map_err(|error| error.to_string())?;
             }
             return Ok(Schedule::Exit);
         }

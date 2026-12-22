@@ -946,7 +946,7 @@ fn worker_artwork_uploads_render_warm_and_refresh_without_replaying_covers() {
         assert!(graphics.draw(&mut window, &ui, None).unwrap());
     }
     drop(worker);
-    lw_bin::host::close(graphics).unwrap();
+    graphics.close().unwrap();
     window.destroy().unwrap();
 }
 
@@ -1163,7 +1163,7 @@ fn linux_loop_paces_frames_sleeps_when_idle_wakes_from_workers_and_finishes_once
                 Signal::Finish => {
                     seen.finishes += 1;
                     let (graphics, ..) = parts.take().unwrap();
-                    lw_bin::host::close(graphics).unwrap();
+                    graphics.close().unwrap();
                     assert!(
                         window.visible().is_ok(),
                         "resources close before the window"

@@ -1166,7 +1166,7 @@ impl Perf {
                 .ok_or("App graphics have already closed")?
                 .resident_image_bytes();
             if let Some(graphics) = graphics_slot.take() {
-                lw_bin::host::close(graphics)?;
+                graphics.close().map_err(|error| error.to_string())?;
             }
             self.report(frame.trace_frames, counts, artwork_bytes)?;
             return Ok(Some(Schedule::Exit));
