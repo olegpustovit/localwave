@@ -423,7 +423,10 @@ impl Run {
         if done {
             self.failed |= self.stats.draws == 0 || self.stats.oracle_checks == 0;
             if self.phase != 1 && self.stats.composited_draws == 0 {
-                return Err(format!("Soak {} never presented promoted layers", PHASES[self.phase]));
+                return Err(format!(
+                    "Soak {} never presented promoted layers",
+                    PHASES[self.phase]
+                ));
             }
             if self.phase + 1 == PHASES.len() {
                 println!(r#"{{"kind":"complete","passed":{}}}"#, !self.failed);
@@ -460,7 +463,11 @@ fn scroll_jump(tick: usize, workload: Workload) -> Option<f32> {
     if tick == 0 {
         Some(600.0)
     } else if workload == Workload::Jump && tick.is_multiple_of(10) {
-        Some(if tick.is_multiple_of(20) { 19_600.0 } else { 600.0 })
+        Some(if tick.is_multiple_of(20) {
+            19_600.0
+        } else {
+            600.0
+        })
     } else {
         None
     }

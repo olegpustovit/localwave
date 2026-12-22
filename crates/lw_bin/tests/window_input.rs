@@ -1164,7 +1164,10 @@ fn linux_loop_paces_frames_sleeps_when_idle_wakes_from_workers_and_finishes_once
                     seen.finishes += 1;
                     let (graphics, ..) = parts.take().unwrap();
                     lw_bin::host::close(graphics).unwrap();
-                    assert!(window.visible().is_ok(), "resources close before the window");
+                    assert!(
+                        window.visible().is_ok(),
+                        "resources close before the window"
+                    );
                     return Ok(Schedule::Exit);
                 }
                 Signal::Frame => {}
@@ -1193,7 +1196,11 @@ fn linux_loop_paces_frames_sleeps_when_idle_wakes_from_workers_and_finishes_once
                 return Ok(Schedule::WaitUntil(Some(until)));
             }
             // The last present's callback and stray compositor events may wake it, never a poll.
-            assert!(seen.frames - frames < 6, "{} idle wakes", seen.frames - frames);
+            assert!(
+                seen.frames - frames < 6,
+                "{} idle wakes",
+                seen.frames - frames
+            );
             if !seen.woken {
                 seen.woken = true;
                 std::thread::spawn(|| {
@@ -1205,7 +1212,11 @@ fn linux_loop_paces_frames_sleeps_when_idle_wakes_from_workers_and_finishes_once
             Err("stop".into())
         }),
     );
-    assert_eq!(result, Err("stop".into()), "a callback error survives cleanup");
+    assert_eq!(
+        result,
+        Err("stop".into()),
+        "a callback error survives cleanup"
+    );
     let seen = seen.borrow();
     assert_eq!((seen.draws, seen.woken, seen.finishes), (4, true, 1));
 }

@@ -2,8 +2,8 @@
 use super::{MEASURED_FRAMES, Perf, WARMUP_FRAMES, Workload};
 use crate::gpu::Graphics;
 use input::Event as HostEvent;
-use pxui::{FrameIn, Ui};
 use lw_bin::host::{Extent, Schedule};
+use pxui::{FrameIn, Ui};
 
 pub(crate) struct Frame {
     workload: Option<Workload>,
@@ -625,7 +625,11 @@ fn song_drag_events(frame: usize, ui: &Ui, events: &mut Vec<input::Event>) -> Re
             events.push(Event::PointerMoved((650.0, 400.0)));
             events.push(Event::Scrolled((
                 0.0,
-                if (frame / 40).is_multiple_of(2) { -1.0 } else { 1.0 },
+                if (frame / 40).is_multiple_of(2) {
+                    -1.0
+                } else {
+                    1.0
+                },
             )));
         }
     }

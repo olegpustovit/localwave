@@ -191,11 +191,7 @@ pub(crate) fn row_body(ui: &mut Ui, c: &pxui::bodies::PickerConfig) {
             .pad_x(12.0)
             .align(Align::Center),
     );
-    ui.style(
-        &c.row,
-        &PALETTE_ROW,
-        State::from(c.state),
-    );
+    ui.style(&c.row, &PALETTE_ROW, State::from(c.state));
     let art = c.art();
     if let Some(pxui::PickArt::Image(_)) = art {
         let art = container(
@@ -460,7 +456,10 @@ pub(super) fn shortcuts(ui: &mut Ui, inset: f32, intent: &mut Option<Intent>) {
     use crate::commands::label;
     const ROWS: [(&str, &str); 12] = [
         ("Play / pause", "Space"),
-        ("Seek 5 s · 30 s", label("← →  ·  ⌥← ⌥→", "← →  ·  Alt+← Alt+→")),
+        (
+            "Seek 5 s · 30 s",
+            label("← →  ·  ⌥← ⌥→", "← →  ·  Alt+← Alt+→"),
+        ),
         ("Previous / next song", label("⇧← ⇧→", "Shift+← Shift+→")),
         ("Search and commands", label("⌘K or /", "Ctrl+K or /")),
         ("Play selected song", label("Return", "Enter")),
@@ -894,17 +893,17 @@ mod tests {
             Some(Intent::ShowCommands)
         );
         frame(&mut ui, &catalog, &mut state, &mut time, &[]);
-        assert!(ui.a11y_nodes().iter().any(|n| {
-            n.role == Role::Dialog as u32 && ui.a11y_name_of(n) == "Search and commands"
-        }), "the palette is drawn on the first frame after opening, without more input");
+        assert!(
+            ui.a11y_nodes().iter().any(|n| {
+                n.role == Role::Dialog as u32 && ui.a11y_name_of(n) == "Search and commands"
+            }),
+            "the palette is drawn on the first frame after opening, without more input"
+        );
         for _ in 0..3 {
             assert_eq!(frame(&mut ui, &catalog, &mut state, &mut time, &[]), None);
         }
         assert!(
-            PALETTE_ROW
-                .pick(State::default().hovered(true))
-                .fill
-                == SELECTED_FILL.fill,
+            PALETTE_ROW.pick(State::default().hovered(true)).fill == SELECTED_FILL.fill,
             "pointer hover selects the palette row fill"
         );
         assert!(ui.text_input_focused());

@@ -3579,10 +3579,11 @@ fn now_panel_draws_title_and_worker_formatted_metadata_without_warm_allocations(
         if index > 0 {
             assert_eq!(allocations, 0, "warm play count update {}", update.plays);
         }
-        assert!(ui
-            .a11y_nodes()
-            .iter()
-            .any(|node| ui.a11y_name_of(node) == update.plays));
+        assert!(
+            ui.a11y_nodes()
+                .iter()
+                .any(|node| ui.a11y_name_of(node) == update.plays)
+        );
     }
 }
 
@@ -3840,26 +3841,24 @@ fn import_status_banner_shows_app_wide_respects_safe_areas_and_stays_passive_and
     };
     let mut time = 0.0;
 
-    let run = |ui: &mut Ui,
-               frame: &FrameIn,
-               files: &files::Snapshot,
-               intent: &mut Option<Intent>| {
-        crate::testing::frame(ui, frame, &mut |ui| {
-            shell(
-                ui,
-                &PlayerView {
-                    files: Some(files),
-                    initialized: true,
-                    ..Default::default()
-                },
-                0.0,
-                &catalog,
-                &state,
-                intent,
-            )
-        })
-        .unwrap();
-    };
+    let run =
+        |ui: &mut Ui, frame: &FrameIn, files: &files::Snapshot, intent: &mut Option<Intent>| {
+            crate::testing::frame(ui, frame, &mut |ui| {
+                shell(
+                    ui,
+                    &PlayerView {
+                        files: Some(files),
+                        initialized: true,
+                        ..Default::default()
+                    },
+                    0.0,
+                    &catalog,
+                    &state,
+                    intent,
+                )
+            })
+            .unwrap();
+        };
 
     // Desktop with safe areas: bottom-left, 80 pt above bottom safe edge, 36 pt tall.
     let desktop_safe = [28.0, 20.0, 24.0, 12.0];
@@ -3882,7 +3881,10 @@ fn import_status_banner_shows_app_wide_respects_safe_areas_and_stays_passive_and
         desktop_rect.y + desktop_rect.h,
         872.0 - desktop_safe[2] - 80.0
     );
-    assert!(ui.output().repaint_at.is_infinite(), "banner must not schedule idle repaints");
+    assert!(
+        ui.output().repaint_at.is_infinite(),
+        "banner must not schedule idle repaints"
+    );
 
     // Compact with iOS safe areas: clears mini player (63) + divider (1) + nav bar (54) + 16.
     let compact_safe = [47.0, 12.0, 34.0, 16.0];
@@ -4041,12 +4043,24 @@ fn control_shortcuts_and_space_reach_the_app_off_apple() {
     for (mods, key, expected) in [
         (&[][..], Key::Space, Some(Intent::Play)),
         (&[Key::Ctrl][..], ch('o'), Some(Intent::ChooseFolder)),
-        (&[Key::Ctrl, Key::Shift][..], ch('o'), Some(Intent::ChooseAudio)),
-        (&[Key::Ctrl][..], ch('1'), Some(Intent::Navigate(Route::Albums))),
+        (
+            &[Key::Ctrl, Key::Shift][..],
+            ch('o'),
+            Some(Intent::ChooseAudio),
+        ),
+        (
+            &[Key::Ctrl][..],
+            ch('1'),
+            Some(Intent::Navigate(Route::Albums)),
+        ),
         (&[Key::Ctrl][..], ch('k'), Some(Intent::ShowCommands)),
         (&[Key::Ctrl][..], ch(','), Some(Intent::ShowSettings)),
         (&[Key::Ctrl][..], Key::ArrowRight, Some(Intent::Next)),
-        (&[Key::Alt][..], Key::ArrowRight, Some(Intent::SeekFraction(0.70))),
+        (
+            &[Key::Alt][..],
+            Key::ArrowRight,
+            Some(Intent::SeekFraction(0.70)),
+        ),
         (&[Key::Ctrl][..], ch('a'), Some(Intent::Selected(0))),
         (&[Key::Meta][..], ch('o'), None),
         (&[Key::Meta][..], ch('k'), None),

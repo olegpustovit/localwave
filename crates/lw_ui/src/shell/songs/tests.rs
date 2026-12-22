@@ -1340,12 +1340,7 @@ fn track_menu_follows_swift_order_enablement_submenu_and_right_click_without_all
     run(&mut ui, &state, &mut frame, &mut intent);
     let failed = items(&ui);
     assert!(failed.iter().any(|item| item.0 == "Retry download"));
-    assert!(
-        failed
-            .iter()
-            .any(|item| item.0 == reveal && item.1)
-            || cfg!(target_os = "ios")
-    );
+    assert!(failed.iter().any(|item| item.0 == reveal && item.1) || cfg!(target_os = "ios"));
     assert!(!failed.iter().any(|item| item.0 == "Remove from list"));
     activate(&mut ui, "Retry download");
     run(&mut ui, &state, &mut frame, &mut intent);
@@ -2873,12 +2868,28 @@ fn onboarding_keeps_its_keys_at_the_bottom_in_portrait_and_scrolls_clear_of_land
     // Landscape with the sensor housing on the left: clear of it and of the home indicator, and scrollable.
     frame(&mut ui, (874.0, 402.0), [0.0, 62.0, 21.0, 62.0], &[]);
     let counter = rect(&ui, "0 songs so far");
-    assert!(counter.x >= 62.0 + 16.0, "clear of the sensor housing: {counter:?}");
+    assert!(
+        counter.x >= 62.0 + 16.0,
+        "clear of the sensor housing: {counter:?}"
+    );
     let choose = rect(&ui, "Choose a folder");
-    assert!(choose.x >= 62.0 + 16.0 && choose.x + choose.w <= 874.0 - 62.0 - 16.0 + 0.5, "{choose:?}");
-    assert!(choose.y > 402.0, "below the landscape window until scrolled: {choose:?}");
+    assert!(
+        choose.x >= 62.0 + 16.0 && choose.x + choose.w <= 874.0 - 62.0 - 16.0 + 0.5,
+        "{choose:?}"
+    );
+    assert!(
+        choose.y > 402.0,
+        "below the landscape window until scrolled: {choose:?}"
+    );
     // A finger drags the page up (a phone has no wheel).
-    for (phase, y) in [(0u32, 240.0f64), (1, 220.0), (1, 180.0), (1, 120.0), (1, 40.0), (2, 40.0)] {
+    for (phase, y) in [
+        (0u32, 240.0f64),
+        (1, 220.0),
+        (1, 180.0),
+        (1, 120.0),
+        (1, 40.0),
+        (2, 40.0),
+    ] {
         let touch = pxui::Touch::new(u64::MAX, 3, [437.0, y], clock.get() + 0.016, 1.0, phase);
         let event = pxui::Event {
             kind: pxui::Event::TOUCH,
@@ -2894,7 +2905,10 @@ fn onboarding_keeps_its_keys_at_the_bottom_in_portrait_and_scrolls_clear_of_land
         frame(&mut ui, (874.0, 402.0), [0.0, 62.0, 21.0, 62.0], &[]);
     }
     let dragged = rect(&ui, "Choose a folder");
-    assert!(dragged.y < choose.y - 100.0, "a finger scrolls the page: {choose:?} -> {dragged:?}");
+    assert!(
+        dragged.y < choose.y - 100.0,
+        "a finger scrolls the page: {choose:?} -> {dragged:?}"
+    );
     for _ in 0..60 {
         let wheel = [
             pxui::Event::pointer(pxui::Event::POINTER_MOVED, 0, 437.0, 200.0),

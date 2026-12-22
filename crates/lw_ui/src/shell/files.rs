@@ -575,7 +575,11 @@ fn source_page(
             }
         },
     );
-    if !files.sources.iter().any(|folder| Some(folder.id) == files.syncing_server) {
+    if !files
+        .sources
+        .iter()
+        .any(|folder| Some(folder.id) == files.syncing_server)
+    {
         status(ui, files, compact, intent);
     }
     let Some(user) = files.account else {
@@ -618,8 +622,8 @@ fn source_page(
         }
     }
     for folder in files.sources.iter() {
-        let progress = (files.syncing_server == Some(folder.id))
-            .then_some((files.progress.as_str(), compact));
+        let progress =
+            (files.syncing_server == Some(folder.id)).then_some((files.progress.as_str(), compact));
         source_card(ui, user, folder, progress, intent);
     }
     ui.column(Node::column().w(Size::Grow).h(Size::Fit).margin(Edges::ZERO.t(16.0)), |ui| {
@@ -2063,13 +2067,34 @@ mod tests {
                 ),
             ] {
                 for _ in 0..3 {
-                    frame_at(size, &mut ui, &files, &catalog, &state, &mut time, &[], &mut None);
+                    frame_at(
+                        size,
+                        &mut ui,
+                        &files,
+                        &catalog,
+                        &state,
+                        &mut time,
+                        &[],
+                        &mut None,
+                    );
                 }
-                let menu = click_at(size, &mut ui, &files, &catalog, &state, &mut time, "Options").unwrap();
+                let menu = click_at(
+                    size, &mut ui, &files, &catalog, &state, &mut time, "Options",
+                )
+                .unwrap();
                 assert!(matches!(menu, Intent::SourceMenu(found, _) if found == target));
                 state.apply(menu);
                 for _ in 0..3 {
-                    frame_at(size, &mut ui, &files, &catalog, &state, &mut time, &[], &mut None);
+                    frame_at(
+                        size,
+                        &mut ui,
+                        &files,
+                        &catalog,
+                        &state,
+                        &mut time,
+                        &[],
+                        &mut None,
+                    );
                 }
                 assert_eq!(
                     click_at(size, &mut ui, &files, &catalog, &state, &mut time, label),
@@ -2093,7 +2118,11 @@ mod tests {
             assert!(names(&ui).contains(&progress.progress));
             mem_sys::local_reset();
             draw_progress(&mut ui, &mut time);
-            assert_eq!(mem_sys::local_alloc_count(), 0, "warm server progress allocates");
+            assert_eq!(
+                mem_sys::local_alloc_count(),
+                0,
+                "warm server progress allocates"
+            );
         }
     }
 

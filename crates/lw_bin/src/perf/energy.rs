@@ -44,7 +44,10 @@ impl Scenario {
         }
         let fixed = std::env::var_os("LOCALWAVE_ENERGY_FIXED").is_some_and(|value| value == "1");
         if fixed && (seconds < 14 || !matches!(self, Self::PlayingList | Self::Pointer)) {
-            return Err("Fixed replay requires playing-list or pointer and a trace of at least 14 seconds".into());
+            return Err(
+                "Fixed replay requires playing-list or pointer and a trace of at least 14 seconds"
+                    .into(),
+            );
         }
         if self != Self::Idle {
             player
@@ -183,8 +186,10 @@ impl Run {
                     reasons.transition, reasons.finite_keys, reasons.stepped
                 );
                 if self.composite_samples > 0 {
-                    println!("LOCALWAVE_ENERGY_COMPOSITE samples={} cpu_ns={}",
-                        self.composite_samples, self.composite_cpu_ns);
+                    println!(
+                        "LOCALWAVE_ENERGY_COMPOSITE samples={} cpu_ns={}",
+                        self.composite_samples, self.composite_cpu_ns
+                    );
                 }
                 return Ok(Schedule::Exit);
             }
@@ -267,7 +272,10 @@ mod tests {
         };
         assert_eq!(run.replay_due(2.999), Some(false));
         for frame in 0..160 {
-            assert_eq!(run.replay_due(3.0 + frame as f64 * 0.05 + 0.0001), Some(true));
+            assert_eq!(
+                run.replay_due(3.0 + frame as f64 * 0.05 + 0.0001),
+                Some(true)
+            );
             let position = frame as f64 / 20.0;
             assert_eq!(run.replay_sample(), Some((3.0 + position, position)));
             run.record_replay();

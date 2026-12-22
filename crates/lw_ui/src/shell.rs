@@ -357,7 +357,13 @@ impl ShellState {
     }
 
     #[cfg(target_os = "ios")]
-    pub fn scroll_to_top(&mut self, ui: &mut Ui, now: f64, requested: bool, reduced_motion: bool) -> bool {
+    pub fn scroll_to_top(
+        &mut self,
+        ui: &mut Ui,
+        now: f64,
+        requested: bool,
+        reduced_motion: bool,
+    ) -> bool {
         if !requested && !self.scrolling_to_top() {
             return false;
         }
@@ -365,7 +371,8 @@ impl ShellState {
             self.cancel_scroll_to_top();
             return false;
         }
-        self.page_scroll.scroll_to_top(ui, now, requested, reduced_motion)
+        self.page_scroll
+            .scroll_to_top(ui, now, requested, reduced_motion)
     }
     pub fn collection<'a>(&self, catalog: &'a Catalog) -> Option<&'a crate::catalog::Collection> {
         if self.route == Route::Find {
@@ -974,13 +981,20 @@ fn back_pressed(ui: &Ui) -> bool {
             .any(|key| ui.key_down(key))
 }
 
-fn back_intent(ui: &Ui, files: Option<&crate::files::Snapshot>, state: &ShellState) -> Option<Intent> {
+fn back_intent(
+    ui: &Ui,
+    files: Option<&crate::files::Snapshot>,
+    state: &ShellState,
+) -> Option<Intent> {
     if state.settings_visible {
-        return state.settings_menu.is_none().then_some(if state.privacy_visible {
-            Intent::ClosePrivacy
-        } else {
-            Intent::CloseSettings
-        });
+        return state
+            .settings_menu
+            .is_none()
+            .then_some(if state.privacy_visible {
+                Intent::ClosePrivacy
+            } else {
+                Intent::CloseSettings
+            });
     }
     if state.page_menu.is_some()
         || state.folder_menu.is_some()
@@ -1191,7 +1205,10 @@ pub fn shell(
                 Node::column().w(Size::Grow).h(Size::Grow).look(SCRIM),
             );
         });
-        ui.set_node_layout(&scrim, &Node::column().w_px(width).h_px(height).at(0.0, 0.0));
+        ui.set_node_layout(
+            &scrim,
+            &Node::column().w_px(width).h_px(height).at(0.0, 0.0),
+        );
         ui.set_view(&scrim, &pxui::ViewTransform::DEFAULT.blur(14.0));
     }
     // Swift's scrims: 0.28 behind the palette and help, 0.32 behind the queue sheet.
@@ -1280,11 +1297,17 @@ pub fn shell(
     {
         *intent = if state.settings_visible {
             // Swift's settings page: ⌘[ goes back, to the settings list from privacy.
-            back_pressed(ui).then(|| back_intent(ui, player.files, state)).flatten()
+            back_pressed(ui)
+                .then(|| back_intent(ui, player.files, state))
+                .flatten()
         } else {
             global_shortcut(ui, player, catalog, position)
                 .or_else(|| selection_shortcut(ui, catalog, state))
-                .or_else(|| back_pressed(ui).then(|| back_intent(ui, player.files, state)).flatten())
+                .or_else(|| {
+                    back_pressed(ui)
+                        .then(|| back_intent(ui, player.files, state))
+                        .flatten()
+                })
         };
     }
     if !state.commands_visible && !state.shortcuts_visible && !state.queue_visible {

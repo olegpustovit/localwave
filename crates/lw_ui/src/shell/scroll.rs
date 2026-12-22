@@ -119,7 +119,13 @@ impl PageScroll {
         self.top.is_some()
     }
 
-    pub(super) fn scroll_to_top(&mut self, ui: &mut Ui, now: f64, requested: bool, reduced_motion: bool) -> bool {
+    pub(super) fn scroll_to_top(
+        &mut self,
+        ui: &mut Ui,
+        now: f64,
+        requested: bool,
+        reduced_motion: bool,
+    ) -> bool {
         let Some((list, painted)) = self.scrollable_page(ui) else {
             self.cancel_top();
             return false;
@@ -130,11 +136,18 @@ impl PageScroll {
         let Some((owner, from, start)) = self.top else {
             return false;
         };
-        if list.box_key != owner.box_key || list.box_slot != owner.box_slot || list.generation != owner.generation {
+        if list.box_key != owner.box_key
+            || list.box_slot != owner.box_slot
+            || list.generation != owner.generation
+        {
             self.cancel_top();
             return false;
         }
-        let remaining = if reduced_motion { 0.0 } else { (1.0 - (now - start) / 0.35).clamp(0.0, 1.0) };
+        let remaining = if reduced_motion {
+            0.0
+        } else {
+            (1.0 - (now - start) / 0.35).clamp(0.0, 1.0)
+        };
         let density = ui.density();
         let offset = (from * (remaining as f32).powi(3) * density).round() / density;
         ui.set_scroll_offset(&list, offset);
@@ -182,7 +195,9 @@ mod tests {
         draw(&mut ui, &page, 0.0);
         let list = page.panes[1].get().list.unwrap();
         let first_track_visible = |ui: &Ui| {
-            ui.a11y_nodes().iter().any(|node| ui.a11y_name_of(node) == "First track")
+            ui.a11y_nodes()
+                .iter()
+                .any(|node| ui.a11y_name_of(node) == "First track")
         };
         for (start, reduced_motion) in [(1.0, false), (2.0, true)] {
             ui.set_scroll_offset(&list, 3_000.0);

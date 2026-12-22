@@ -183,8 +183,7 @@ pub(super) fn open(
         window.resize(390, 778)?;
     }
     #[cfg(not(target_os = "ios"))]
-    let accessibility =
-        host::Accessibility::open(window).map_err(|error| error.to_string())?;
+    let accessibility = host::Accessibility::open(window).map_err(|error| error.to_string())?;
     #[cfg(target_os = "macos")]
     let top_inset = chrome
         .snapshot()
@@ -194,9 +193,13 @@ pub(super) fn open(
     let top_inset = 0.0;
     let environment = window.preferences(wake)?;
     let preferences = environment.snapshot();
-    let desc = UiDesc::new(if cfg!(target_os = "linux") { Platform::Other } else { Platform::Apple })
-        .font_size(if cfg!(target_os = "ios") { 18.0 } else { 15.0 })
-        .fonts(&[FontData(lw_ui::FONT), FontData(lw_ui::MONO)]);
+    let desc = UiDesc::new(if cfg!(target_os = "linux") {
+        Platform::Other
+    } else {
+        Platform::Apple
+    })
+    .font_size(if cfg!(target_os = "ios") { 18.0 } else { 15.0 })
+    .fonts(&[FontData(lw_ui::FONT), FontData(lw_ui::MONO)]);
     let mut ui = Ui::new(&desc).map_err(|error| format!("UI creation failed ({error})"))?;
     let fixture_workload = soak.map(|_| perf::Workload::ListDialogs).or(workload);
     perf::setup::configure_ui(&mut ui, fixture_workload);
@@ -212,17 +215,19 @@ pub(super) fn open(
     if trace_frames {
         ui.set_timing(true);
     }
-    let graphics = gpu::Graphics::open(window, &mut ui).map_err(|error| graphics_error(&ui, error))?;
+    let graphics =
+        gpu::Graphics::open(window, &mut ui).map_err(|error| graphics_error(&ui, error))?;
     let playback_fixture = energy.is_some() || soak.is_some();
-    let temporary = if smoke || fixture_workload.is_some() || reference.is_some() || playback_fixture {
-        Some(
-            lw_apple_sys::preferences::AppPaths::load()
-                .map_err(|error| error.to_string())?
-                .temporary,
-        )
-    } else {
-        None
-    };
+    let temporary =
+        if smoke || fixture_workload.is_some() || reference.is_some() || playback_fixture {
+            Some(
+                lw_apple_sys::preferences::AppPaths::load()
+                    .map_err(|error| error.to_string())?
+                    .temporary,
+            )
+        } else {
+            None
+        };
     let fixture = Fixture(temporary.map(|temporary| {
         temporary.join(format!(
             "lw-gui-check-{}-{}",
@@ -558,8 +563,10 @@ impl App {
         let output = ui.output();
         *repaint = output.repaint_at.is_finite().then_some(output.repaint_at);
         window.set_repaint_rate(output.repaint_hz);
-        if perf.is_some() || replay.is_some()
-            || output.draw_revision != *revision || graphics.surface_changed(window)
+        if perf.is_some()
+            || replay.is_some()
+            || output.draw_revision != *revision
+            || graphics.surface_changed(window)
             || graphics.needs_present()
         {
             let draw_cpu = frame.cpu_time()?;
@@ -573,7 +580,9 @@ impl App {
             frame.audit(ui, artwork, player);
             if drawn {
                 (*draws) += 1;
-                if replay.is_some() && let Some(energy) = energy {
+                if replay.is_some()
+                    && let Some(energy) = energy
+                {
                     energy.record_replay();
                 }
                 (*revision) = ui.draw_revision();
@@ -603,7 +612,11 @@ impl App {
         self.extent = current;
         #[cfg(target_os = "macos")]
         {
-            self.top_inset = self.chrome.snapshot().map_err(|error| error.to_string())?.top_inset;
+            self.top_inset = self
+                .chrome
+                .snapshot()
+                .map_err(|error| error.to_string())?
+                .top_inset;
         }
         Ok(true)
     }
@@ -665,7 +678,12 @@ impl App {
         #[cfg(target_os = "macos")]
         if signal == Signal::LiveResize {
             let resized = self.update_extent(window)?;
-            if resized || self.graphics_slot.as_ref().is_some_and(|graphics| graphics.needs_present()) {
+            if resized
+                || self
+                    .graphics_slot
+                    .as_ref()
+                    .is_some_and(|graphics| graphics.needs_present())
+            {
                 self.shell_state.set_window_inset(self.top_inset as f32);
                 self.events.clear();
                 let now = window.time();
@@ -700,7 +718,10 @@ impl App {
             if !host::pump(&mut self.platform, window, &mut self.events)
                 .map_err(|error| error.to_string())?
             {
-                if self.perf.is_some() || self.soak.is_some() || (self.smoke && !self.smoke_finished) {
+                if self.perf.is_some()
+                    || self.soak.is_some()
+                    || (self.smoke && !self.smoke_finished)
+                {
                     return Err("Window closed before qualification finished".into());
                 }
                 return Ok(Schedule::Exit);
@@ -715,7 +736,8 @@ impl App {
                 }
             }
             if let Some(soak) = &mut self.soak {
-                soak_input = soak.input(window, &mut self.ui, &mut self.events, !desktop_control)?;
+                soak_input =
+                    soak.input(window, &mut self.ui, &mut self.events, !desktop_control)?;
             }
             self.input(window)?;
         }
@@ -858,7 +880,9 @@ impl App {
             if desktop_control && let Some(energy) = &mut self.energy {
                 return energy.advance(window, self.player.status(), self.draws, &self.ui);
             }
-            return Ok(Schedule::WaitUntil(self.soak.as_ref().map(perf::soak::Run::deadline)));
+            return Ok(Schedule::WaitUntil(
+                self.soak.as_ref().map(perf::soak::Run::deadline),
+            ));
         }
         let artwork_changed = self.artwork.poll();
         let artwork_updated = gpu::sync_artwork(
@@ -917,15 +941,16 @@ impl App {
         let changed = {
             let interrupted = resized
                 || navigation.edge_back
-                || !navigation.scroll_to_top && self.events.iter().any(|event| {
-                    matches!(
-                        event,
-                        HostEvent::Touch(_)
-                            | HostEvent::PointerPressed(..)
-                            | HostEvent::Scrolled(_)
-                            | HostEvent::TrackpadScrolled { .. }
-                    )
-                });
+                || !navigation.scroll_to_top
+                    && self.events.iter().any(|event| {
+                        matches!(
+                            event,
+                            HostEvent::Touch(_)
+                                | HostEvent::PointerPressed(..)
+                                | HostEvent::Scrolled(_)
+                                | HostEvent::TrackpadScrolled { .. }
+                        )
+                    });
             let scrolling = if interrupted {
                 self.shell_state.cancel_scroll_to_top();
                 false
@@ -934,17 +959,22 @@ impl App {
                     &mut self.ui,
                     now,
                     navigation.scroll_to_top,
-                    self.preferences.reduced_motion != 0 || self.player.status().settings.reduce_motion,
+                    self.preferences.reduced_motion != 0
+                        || self.player.status().settings.reduce_motion,
                 )
             };
             changed || scrolling || navigation.edge_back
         };
         let repaint_due = self.repaint.is_some_and(|time| now >= time);
         let step_due = step_due(replay.is_some(), changed, repaint_due);
-        let step_cpu = (step_due && self.energy.as_ref().is_some_and(perf::energy::Run::measuring))
-            .then(host::profile::thread_cpu_time_ns)
-            .transpose()
-            .map_err(|error| error.to_string())?;
+        let step_cpu = (step_due
+            && self
+                .energy
+                .as_ref()
+                .is_some_and(perf::energy::Run::measuring))
+        .then(host::profile::thread_cpu_time_ns)
+        .transpose()
+        .map_err(|error| error.to_string())?;
         // Step view poses in place while the application state is unchanged.
         if step_due && self.ui.step(now) {
             let step_cpu = step_cpu.filter(|_| {
@@ -1018,11 +1048,19 @@ impl App {
         let soak_deadline = if let (Some(soak), Some(clock)) = (&mut self.soak, soak_frame) {
             let built = self.frames != previous_frames;
             let drew = self.draws != previous_draws;
-            let graphics = self.graphics_slot.as_mut().ok_or("App graphics have already closed")?;
-            let acquire = if drew { graphics.acquire_wall() } else { std::time::Duration::ZERO };
+            let graphics = self
+                .graphics_slot
+                .as_mut()
+                .ok_or("App graphics have already closed")?;
+            let acquire = if drew {
+                graphics.acquire_wall()
+            } else {
+                std::time::Duration::ZERO
+            };
             let composited = drew && !self.ui.promoted().is_empty();
             if soak.record(clock, built, drew, composited, acquire)? {
-                let matches = graphics.verify_canvas(&self.ui, window.scale() as f32)
+                let matches = graphics
+                    .verify_canvas(&self.ui, window.scale() as f32)
                     .map_err(|error| graphics_error(&self.ui, error))?;
                 soak.oracle(matches)?;
             }
@@ -1194,7 +1232,10 @@ mod tests {
 
     #[test]
     fn an_applied_intent_requires_a_build_instead_of_a_pose_step() {
-        assert!(step_due(false, false, true), "unchanged animated views may step");
+        assert!(
+            step_due(false, false, true),
+            "unchanged animated views may step"
+        );
         assert!(
             !step_due(false, true, true),
             "a state change after draw must be built before stepping"

@@ -96,8 +96,8 @@ fn open_playback_with(
 
 fn load_server(source: &Source, allow_prompt: bool) -> io::Result<Server> {
     let id = server_id(source)?;
-    let password = keychain::load_with_prompt(SERVICE, &id.to_string(), allow_prompt)?
-        .ok_or_else(|| {
+    let password =
+        keychain::load_with_prompt(SERVICE, &id.to_string(), allow_prompt)?.ok_or_else(|| {
             io::Error::new(
                 io::ErrorKind::NotFound,
                 "Server password is missing; add the server again",
@@ -325,7 +325,13 @@ impl LibraryWorker {
         if let Some(remote) = self.server_remote.as_deref_mut() {
             let server = Server::from_source(&source.dir_path, "fixture".into())?;
             return sync(
-                &mut self.repository, &source, &server, remote, cancelled, now(), progress,
+                &mut self.repository,
+                &source,
+                &server,
+                remote,
+                cancelled,
+                now(),
+                progress,
             );
         }
         let server = if self.preferences.no_network() {
@@ -336,7 +342,9 @@ impl LibraryWorker {
         .inspect_err(|error| {
             let message = error.to_string();
             if source.sync_error.as_deref() != Some(&message) {
-                let _ = self.repository.set_remote_sync_error(&source, Some(&message));
+                let _ = self
+                    .repository
+                    .set_remote_sync_error(&source, Some(&message));
             }
         })?;
         let mut remote = HttpRemote {

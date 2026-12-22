@@ -305,7 +305,9 @@ pub(super) fn view(
                                     albums::gallery(ui, catalog, state, player, width, intent)
                                 }
                                 Route::Artists => groups(ui, catalog, player, state, width, intent),
-                                Route::Lists => collections(ui, catalog, player, state, false, intent),
+                                Route::Lists => {
+                                    collections(ui, catalog, player, state, false, intent)
+                                }
                                 _ => list::songs(ui, catalog, state, player, width, intent),
                             }
                         }
@@ -2605,15 +2607,16 @@ mod tests {
                 Rect::new(0.0, 508.0, 390.0, 336.0),
                 pxui::Keyboard::VALID,
             ));
-        let mut draw = |ui: &mut Ui, state: &ShellState, catalog: &Catalog, events: &[pxui::Event]| {
-            frame.wire.time += 1.0;
-            let mut intent = None;
-            crate::testing::frame(ui, &frame.events(events), &mut |ui| {
-                shell(ui, &player, 0.0, catalog, state, &mut intent)
-            })
-            .unwrap();
-            intent
-        };
+        let mut draw =
+            |ui: &mut Ui, state: &ShellState, catalog: &Catalog, events: &[pxui::Event]| {
+                frame.wire.time += 1.0;
+                let mut intent = None;
+                crate::testing::frame(ui, &frame.events(events), &mut |ui| {
+                    shell(ui, &player, 0.0, catalog, state, &mut intent)
+                })
+                .unwrap();
+                intent
+            };
         draw(&mut ui, &state, &catalog, &[]);
         draw(&mut ui, &state, &catalog, &[]);
         let editor = ui.ime().expect("Find takes focus").rect;
@@ -2626,10 +2629,16 @@ mod tests {
             assert_eq!(intent, Intent::Search(Query::new(query).unwrap()));
             assert!(state.apply(intent));
             draw(&mut ui, &state, &catalog, &[]);
-            assert_eq!(ui.ime().expect("query update keeps native IME active").rect, editor);
+            assert_eq!(
+                ui.ime().expect("query update keeps native IME active").rect,
+                editor
+            );
             catalog.project(state.request(&catalog).unwrap(), (0..20).collect());
             draw(&mut ui, &state, &catalog, &[]);
-            assert_eq!(ui.ime().expect("results keep native IME active").rect, editor);
+            assert_eq!(
+                ui.ime().expect("results keep native IME active").rect,
+                editor
+            );
             let tab = rect_of(&ui, Role::Tab, "Find");
             assert_eq!(tab.y + tab.h, 508.0);
         }
@@ -2683,7 +2692,10 @@ mod tests {
             assert_eq!(nav.y + nav.h, bottom);
             assert_eq!(mini.y + mini.h + 3.0, nav.y);
             assert_eq!(list.y + list.h, mini.y);
-            assert!(menu.y >= 59.0 && menu.y + menu.h <= bottom, "{menu:?} at {bottom}");
+            assert!(
+                menu.y >= 59.0 && menu.y + menu.h <= bottom,
+                "{menu:?} at {bottom}"
+            );
         }
     }
 
@@ -3172,7 +3184,10 @@ mod tests {
         // song (an assistive SetValue here), and dragging over the index follows the pointer or the finger.
         let index = rect_of(&ui, Role::Slider, "Section index");
         let actions = rect_of(&ui, Role::Button, "Actions for A00");
-        assert!(actions.x + actions.w <= index.x, "rows leave the index its own gutter: {actions:?} {index:?}");
+        assert!(
+            actions.x + actions.w <= index.x,
+            "rows leave the index its own gutter: {actions:?} {index:?}"
+        );
         let letter = |k: usize| (index.x + index.w * 0.5, index.y + 17.0 * k as f32 + 8.5);
         assert!(!has(&ui, Role::ListItem, "Z50"));
         let id = ui

@@ -64,9 +64,9 @@ impl Worker {
                     .iter()
                     .flatten()
                     .any(|(failed, _)| *failed == ticket)
-                {
-                    self.session.reconcile_native(ticket);
-                }
+            {
+                self.session.reconcile_native(ticket);
+            }
             self.session.update(Reading {
                 generation: snapshot.generation,
                 token: snapshot.token,

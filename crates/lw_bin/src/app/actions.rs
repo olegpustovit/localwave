@@ -73,9 +73,11 @@ impl App {
                     lw_ui::files::Request::Browse(_) => true,
                     lw_ui::files::Request::Rescan(location) => {
                         let snapshot = files.snapshot();
-                        snapshot.account == Some(location.user) && snapshot.sources.iter().any(|source| {
-                            source.id == location.source && source.is_server
-                        })
+                        snapshot.account == Some(location.user)
+                            && snapshot
+                                .sources
+                                .iter()
+                                .any(|source| source.id == location.source && source.is_server)
                     }
                     _ => false,
                 };

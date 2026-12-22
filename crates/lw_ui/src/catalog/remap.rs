@@ -286,7 +286,10 @@ mod tests {
         VISITS.with(|visits| visits.set(0));
         mem_sys::local_reset();
         state.refresh(&previous, &next);
-        assert_eq!((state.route, state.selected), (Route::Collection(6), Some(2)));
+        assert_eq!(
+            (state.route, state.selected),
+            (Route::Collection(6), Some(2))
+        );
         // The active selection takes up to three probes; each saved detail takes up to two.
         assert!(VISITS.with(|visits| visits.get()) <= 3 + 2 * 2);
         for route in [Route::Album(10_000), Route::Artist(10_000), Route::Songs] {

@@ -23,7 +23,11 @@ fn wheel(frame: usize, events: &mut Vec<Event>) {
 /// Trackpad touch, five drags, lift, then decaying momentum; direction flips each 40-frame cycle.
 fn fling(frame: usize, events: &mut Vec<Event>) {
     let phase = frame % 40;
-    let dir = if (frame / 40).is_multiple_of(2) { -1.0 } else { 1.0 };
+    let dir = if (frame / 40).is_multiple_of(2) {
+        -1.0
+    } else {
+        1.0
+    };
     let time = frame as f64 / 60.0;
     let (phase_kind, delta) = match phase {
         0 => (ScrollPhase::Touched, 0.0),
@@ -57,7 +61,11 @@ pub(super) fn events(
             events.push(Event::PointerMoved((650.0, 400.0)));
             events.push(Event::Scrolled((
                 0.0,
-                if (frame / 5).is_multiple_of(2) { -3.0 } else { 3.0 },
+                if (frame / 5).is_multiple_of(2) {
+                    -3.0
+                } else {
+                    3.0
+                },
             )));
         }
         Workload::Jump => {
@@ -65,7 +73,11 @@ pub(super) fn events(
             if frame.is_multiple_of(10) {
                 events.push(Event::Scrolled((
                     0.0,
-                    if (frame / 10).is_multiple_of(2) { -500.0 } else { 500.0 },
+                    if (frame / 10).is_multiple_of(2) {
+                        -500.0
+                    } else {
+                        500.0
+                    },
                 )));
             }
         }

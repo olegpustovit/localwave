@@ -326,7 +326,10 @@ fn metadata(ui: &mut Ui, info: Option<&crate::now_info::NowInfo>) {
                                     );
                                 },
                             );
-                        } else if key == "plays" && value.len() <= 20 && value.parse::<i64>().is_ok() {
+                        } else if key == "plays"
+                            && value.len() <= 20
+                            && value.parse::<i64>().is_ok()
+                        {
                             play_count(ui, value, ink);
                         } else {
                             ui.label(value, MONO_12.grow().ellipsis_middle().color(ink));
@@ -345,10 +348,7 @@ fn play_count(ui: &mut Ui, value: &str, ink: ColorToken) {
     digits[..len].copy_from_slice(value.as_bytes());
     let node = ui.node(
         "play-count",
-        Node::column()
-            .w(Size::Grow)
-            .h_px(16.8)
-            .role(Role::Label),
+        Node::column().w(Size::Grow).h_px(16.8).role(Role::Label),
     );
     ui.a11y_name(&node, value);
     ui.canvas(&node, move |paint, rect| {

@@ -1160,7 +1160,10 @@ mod tests {
         let twin = repo.song_at_source_path(id, "new-id").unwrap().unwrap();
         assert_ne!(twin.id, Some(old_id));
         assert_eq!(twin.is_favorite, 1);
-        assert_eq!(repo.playlist_songs(playlist.id).unwrap(), std::slice::from_ref(&twin));
+        assert_eq!(
+            repo.playlist_songs(playlist.id).unwrap(),
+            std::slice::from_ref(&twin)
+        );
         assert_eq!(
             repo.matching_song_ids("Local track").unwrap(),
             [twin.id.unwrap()]
@@ -1281,7 +1284,10 @@ mod tests {
             assert_eq!(remote.requests.len(), requests);
             let saved = repo.source(id).unwrap().unwrap();
             assert_eq!(saved.last_synced_at, source.last_synced_at);
-            assert_eq!(saved.sync_error.as_deref(), Some("Server is still scanning…"));
+            assert_eq!(
+                saved.sync_error.as_deref(),
+                Some("Server is still scanning…")
+            );
             assert!(repo.song_at_source_path(id, "remote-1").unwrap().is_some());
         }
     }

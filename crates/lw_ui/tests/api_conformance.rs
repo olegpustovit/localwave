@@ -246,9 +246,11 @@ fn blank_cfg_test(b: &mut [u8]) -> Vec<String> {
         let end = end.min(b.len());
         let head = String::from_utf8_lossy(&b[j..semi_or_brace.min(b.len())]).to_string();
         if let Some(rest) = head.trim().strip_prefix("mod ")
-            && semi_or_brace < b.len() && b[semi_or_brace] == b';' {
-                test_mods.push(rest.trim().to_string());
-            }
+            && semi_or_brace < b.len()
+            && b[semi_or_brace] == b';'
+        {
+            test_mods.push(rest.trim().to_string());
+        }
         while j < end {
             if b[j] != b'\n' {
                 b[j] = b' ';

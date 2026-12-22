@@ -5,7 +5,10 @@ impl App {
         #[cfg(not(target_os = "ios"))]
         if self._fixture.0.is_none()
             && self.player.status().initialized
-            && self.events.iter().any(|event| matches!(event, HostEvent::FocusGained))
+            && self
+                .events
+                .iter()
+                .any(|event| matches!(event, HostEvent::FocusGained))
         {
             self.files.sync_servers();
         }

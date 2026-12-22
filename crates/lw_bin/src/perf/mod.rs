@@ -15,10 +15,10 @@
 
 mod drive;
 pub(crate) mod energy;
-pub(crate) mod soak;
 mod measured;
 mod report;
 pub(crate) mod setup;
+pub(crate) mod soak;
 pub(crate) use drive::Frame;
 
 pub(super) type FrameTrace = (usize, [usize; 8], u64, u64, u64, [u64; 4], u64);
