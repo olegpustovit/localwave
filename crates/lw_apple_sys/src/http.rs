@@ -233,3 +233,35 @@ mod tests {
         );
     }
 }
+
+#[cfg(all(test, feature = "interop-test", target_os = "linux"))]
+#[test]
+fn fixture_limits_status_and_cancellation_preserve_existing_download() {
+    let cancelled = AtomicBool::new(false);
+    let url = "https://localwave.invalid/track";
+    assert_eq!(get(url, 6, &cancelled).unwrap(), b"abcdef");
+    assert!(
+        get(url, 5, &cancelled)
+            .unwrap_err()
+            .to_string()
+            .contains("byte limit")
+    );
+    assert!(
+        get("https://localwave.invalid/missing", 6, &cancelled)
+            .unwrap_err()
+            .to_string()
+            .contains("HTTP status 404")
+    );
+    let dir = std::env::temp_dir().join(format!("lw-download-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let path = dir.join("song");
+    std::fs::write(&path, b"existing").unwrap();
+    let error = download(url, &path, &cancelled, &mut |_| {
+        cancelled.store(true, Ordering::Relaxed)
+    })
+    .unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::Interrupted);
+    assert_eq!(std::fs::read(&path).unwrap(), b"existing");
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+    std::fs::remove_dir_all(dir).unwrap();
+}
