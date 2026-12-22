@@ -43,6 +43,10 @@ pub struct Metadata {
     pub duration: Option<f64>,
     pub sample_rate: Option<f64>,
     pub bit_depth: Option<i64>,
+    #[cfg(target_os = "linux")]
+    pub format: Option<String>,
+    #[cfg(target_os = "linux")]
+    pub bitrate: Option<u32>,
     pub artwork: Option<Vec<u8>>,
     pub sha256: [u8; 32],
 }
@@ -229,6 +233,10 @@ pub fn read_with(
             .number(2)
             .filter(|number| *number > 0.0)
             .map(|number| number as i64),
+        #[cfg(target_os = "linux")]
+        format: raw.text(5)?,
+        #[cfg(target_os = "linux")]
+        bitrate: raw.number(6).filter(|n| *n > 0.0).map(|n| n as u32),
         year: raw.number(3).map(|number| number as i64),
         track: raw.number(4).map(|number| number as i64),
         disc: raw.number(5).map(|number| number as i64),
@@ -263,6 +271,11 @@ mod tests {
         assert_eq!(metadata.year, Some(2025));
         assert_eq!(metadata.track, Some(3));
         assert_eq!(metadata.disc, Some(2));
+        #[cfg(target_os = "linux")]
+        {
+            assert!(metadata.format.as_deref().unwrap().contains("AAC"));
+            assert!(metadata.bitrate.unwrap() > 0);
+        }
         assert!(metadata.duration.unwrap() > 0.9);
         assert!(metadata.sample_rate.unwrap() >= 44100.0);
         assert!(metadata.artwork.as_deref().unwrap().starts_with(b"\x89PNG"));
