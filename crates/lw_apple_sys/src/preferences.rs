@@ -56,6 +56,7 @@ unsafe extern "C" {
         size: i64,
     );
     fn lw_app_path(slot: u32) -> *mut c_char;
+    #[cfg(not(target_os = "linux"))]
     fn lw_bundle_version() -> *mut c_char;
     fn lw_file_path(value: *const c_char) -> *mut c_char;
     fn lw_free_string(value: *mut c_char);
@@ -76,6 +77,12 @@ fn path(raw: *mut c_char) -> io::Result<PathBuf> {
     result
 }
 
+#[cfg(target_os = "linux")]
+pub fn bundle_version() -> Option<String> {
+    Some(env!("CARGO_PKG_VERSION").into())
+}
+
+#[cfg(not(target_os = "linux"))]
 pub fn bundle_version() -> Option<String> {
     let raw = unsafe { lw_bundle_version() };
     if raw.is_null() {
@@ -564,4 +571,43 @@ mod tests {
         );
         preferences.set_pins(&ids, false);
     }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn concurrent_profile_updates_preserve_history_and_reject_corrupt_storage() {
+    const CHILD: &str = "LW_TEST_PRIVATE_CONFIG";
+    if let Some(dir) = std::env::var_os(CHILD) {
+        assert_eq!(std::env::var_os("XDG_CONFIG_HOME"), Some(dir.clone()));
+        let owner = Preferences::open(None).unwrap();
+        let mut writers = Vec::new();
+        for _ in 0..4 {
+            writers.push(std::thread::spawn(|| {
+                let other = Preferences::open(None).unwrap();
+                for _ in 0..4 {
+                    other.record_playback(42, 10.0).unwrap();
+                }
+            }));
+        }
+        for writer in writers {
+            writer.join().unwrap();
+        }
+        assert_eq!(owner.history().get(42).plays, 16);
+        let path = PathBuf::from(dir).join("localwave/standard.gv");
+        std::fs::write(&path, b"corrupt").unwrap();
+        assert!(Preferences::open(None).is_err());
+        owner.set_no_network(true);
+        assert_eq!(std::fs::read(path).unwrap(), b"corrupt");
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("lw-profile-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let status = std::process::Command::new(std::env::current_exe().unwrap())
+        .arg("concurrent_profile_updates_preserve_history_and_reject_corrupt_storage")
+        .env(CHILD, &dir)
+        .env("XDG_CONFIG_HOME", &dir)
+        .status()
+        .unwrap();
+    std::fs::remove_dir_all(dir).unwrap();
+    assert!(status.success());
 }

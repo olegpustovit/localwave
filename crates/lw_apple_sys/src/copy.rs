@@ -256,6 +256,18 @@ mod tests {
             "1402d6132b06cf2f2e0e41a31414673396b153fbc895322bbde62f942837d28e.flac"
         );
         assert_eq!(fs::read(&first.path).unwrap(), content);
+        #[cfg(target_os = "linux")]
+        {
+            assert_eq!(
+                first.path.metadata().unwrap().modified().unwrap(),
+                source.metadata().unwrap().modified().unwrap()
+            );
+            assert!(
+                copy_to(&source, &first.path, &preferences, &cancelled)
+                    .unwrap()
+                    .is_none()
+            );
+        }
         let mut threads = Vec::new();
         for _ in 0..8 {
             let source = source.clone();

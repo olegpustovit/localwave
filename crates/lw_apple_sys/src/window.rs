@@ -33,6 +33,9 @@ pub fn route_picker(anchor: (f32, f32)) -> io::Result<()> {
         fn lw_window_route_picker(x: f64, y: f64) -> i32;
     }
     if unsafe { lw_window_route_picker(f64::from(anchor.0), f64::from(anchor.1)) } == 0 {
+        #[cfg(target_os = "linux")]
+        return Err(io::ErrorKind::Unsupported.into());
+        #[cfg(not(target_os = "linux"))]
         Err(io::Error::other("Could not show audio outputs"))
     } else {
         Ok(())
@@ -78,6 +81,9 @@ pub fn share(paths: &[std::path::PathBuf], anchor: (f32, f32)) -> io::Result<()>
     let pointers: Vec<_> = texts.iter().map(|text| text.as_ptr()).collect();
     let (x, y) = (f64::from(anchor.0), f64::from(anchor.1));
     if unsafe { lw_window_share_files(pointers.as_ptr(), pointers.len(), x, y) } == 0 {
+        #[cfg(target_os = "linux")]
+        return Err(io::ErrorKind::Unsupported.into());
+        #[cfg(not(target_os = "linux"))]
         Err(io::Error::other("Could not share these files"))
     } else {
         Ok(())
