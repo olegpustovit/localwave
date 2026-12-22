@@ -1090,6 +1090,17 @@ mod tests {
                 &mut time,
                 &[Event::new(Event::FOCUS_LOST)]
             ),
+            None,
+            "the palette stays while another window has the focus"
+        );
+        assert_eq!(
+            frame(
+                &mut ui,
+                &catalog,
+                &mut state,
+                &mut time,
+                &[key(Event::KEY_PRESSED, input::Key::Escape)]
+            ),
             Some(Intent::CloseCommands)
         );
         frame(&mut ui, &catalog, &mut state, &mut time, &[]);
