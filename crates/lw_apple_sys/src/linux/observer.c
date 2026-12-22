@@ -53,15 +53,15 @@ static gboolean walk(Observer *o, int fd, GHashTable *dirs, GChecksum *sum) {
 }
 
 // A desktop can exhaust the per-user inotify quota. Poll for coarse changes until it recovers.
-static void fallback(Observer *o) {
+static void fallback(Observer *o, unsigned char previous[32], gboolean have_previous) {
     g_autoptr(GChecksum) sum = g_checksum_new(G_CHECKSUM_SHA256);
-    unsigned char previous[32], current[32];
+    unsigned char current[32];
     for (int i = 0; i < 30 && !stopping(o, 0); ++i) {
         g_checksum_reset(sum);
         walk(o, -1, NULL, sum);
         size_t length = sizeof current;
         g_checksum_get_digest(sum, current, &length);
-        if (i && memcmp(current, previous, length) && !stopping(o, 0)) o->notify(o->context, NULL);
+        if ((i || have_previous) && memcmp(current, previous, length) && !stopping(o, 0)) o->notify(o->context, NULL);
         memcpy(previous, current, length);
         if (stopping(o, 1000)) return;
     }
@@ -105,13 +105,18 @@ static void observe(Observer *o, int fd, GHashTable *dirs) {
 
 static void *run(void *raw) {
     Observer *o = raw;
+    unsigned char previous[32];
+    gboolean polling = FALSE;
     while (!stopping(o, 0)) {
         g_autoptr(GHashTable) dirs = g_hash_table_new_full(g_direct_hash, g_direct_equal, NULL, g_free);
         int fd = inotify_init1(IN_NONBLOCK | IN_CLOEXEC);
         if (fd < 0 || !walk(o, fd, dirs, NULL)) {
             if (fd >= 0) close(fd);
-            fallback(o);
+            fallback(o, previous, polling);
+            polling = TRUE;
         } else {
+            if (polling && !stopping(o, 0)) o->notify(o->context, NULL);
+            polling = FALSE;
             observe(o, fd, dirs);
             close(fd);
             if (!stopping(o, 0)) o->notify(o->context, NULL);
