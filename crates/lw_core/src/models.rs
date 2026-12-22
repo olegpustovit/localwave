@@ -162,10 +162,17 @@ pub fn song_key(artist: &str, title: &str, album: &str) -> i64 {
     ))
 }
 
+/// The extensions the platform's decoder plays, as a file dialog's filter pattern.
+pub const AUDIO_EXTENSIONS: &str = if cfg!(target_os = "linux") {
+    "mp3;wav;m4a;flac;aac;aiff;aif;ogg;oga;opus"
+} else {
+    "mp3;wav;m4a;flac;aac;aiff;aif"
+};
+
 pub fn supports_audio(name: &str) -> bool {
     name.rsplit_once('.').is_some_and(|(_, extension)| {
-        ["mp3", "wav", "m4a", "flac", "aac", "aiff", "aif"]
-            .iter()
+        AUDIO_EXTENSIONS
+            .split(';')
             .any(|valid| extension.eq_ignore_ascii_case(valid))
     })
 }
@@ -173,6 +180,14 @@ pub fn supports_audio(name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn audio_names_match_the_decoder_of_each_platform() {
+        assert!(supports_audio("a.b.FLAC") && supports_audio("a.mp3"));
+        assert!(!supports_audio("flac") && !supports_audio("a.mp3;wav") && !supports_audio("a."));
+        for name in ["a.ogg", "a.Opus"] {
+            assert_eq!(supports_audio(name), cfg!(target_os = "linux"), "{name}");
+        }
+    }
     #[test]
     fn identity_preserves_utf8_case_and_overflow_contract() {
         assert_eq!(hash_string(""), 0x4bf2_9ce4_8422_2325);

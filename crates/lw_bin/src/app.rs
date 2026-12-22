@@ -840,6 +840,21 @@ impl App {
         {
             self.first = true;
             window.set_repaint_rate(0);
+            // MPRIS shows the next track's cover while the window is minimised; frames request it otherwise.
+            #[cfg(target_os = "linux")]
+            if let Some(graphics) = &self.graphics_slot {
+                self.artwork.poll();
+                self.player
+                    .sync_media_artwork(graphics.images().epoch(), self.artwork.ready_images())
+                    .map_err(|error| error.to_string())?;
+                let mut request = lw_ui::artwork::Request::default();
+                if let Some(media) = self.player.media_controls() {
+                    media.request_artwork(&mut request);
+                }
+                self.artwork
+                    .request(&request)
+                    .map_err(|error| error.to_string())?;
+            }
             if desktop_control && let Some(energy) = &mut self.energy {
                 return energy.advance(window, self.player.status(), self.draws, &self.ui);
             }

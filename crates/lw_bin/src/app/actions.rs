@@ -198,7 +198,7 @@ impl App {
                 let filters = if audio {
                     vec![lw_bin::host::DialogFilter {
                         name: "Audio files".into(),
-                        pattern: "mp3;wav;m4a;flac;aac;aiff;aif".into(),
+                        pattern: lw_core::AUDIO_EXTENSIONS.into(),
                     }]
                 } else {
                     Vec::new()
