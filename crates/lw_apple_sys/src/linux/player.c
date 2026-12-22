@@ -6,6 +6,8 @@
 
 #define PCM "audio/x-raw,format=F32LE,layout=interleaved,rate=48000,channels=2"
 #define LEAD (190 * GST_MSECOND)
+// A seek waits this long at most for the output to restart after the one before it, so a slow stream can still be left.
+#define SEEK_HOLD (250 * G_TIME_SPAN_MILLISECOND)
 
 typedef struct Item {
     struct Item *retired_next;
@@ -26,7 +28,7 @@ typedef struct {
     GMutex lock;
     GCond changed;
     Item *retired;
-    gboolean dirty, flush, fake;
+    gboolean dirty, flush, seek, fake;
     GstElement *output, *source, *volume;
     GstBus *bus;
     Item *items[3];
@@ -96,7 +98,8 @@ void *lw_player_prepare(const char *path, uint64_t token, uint64_t occurrence, i
     item->token = token;
     item->occurrence = occurrence;
     item->remote = remote;
-    item->decoder = gst_element_factory_make("playbin3", NULL);
+    // Not playbin3: under load its preroll can stay pending for good (GStreamer 1.28).
+    item->decoder = gst_element_factory_make("playbin", NULL);
     item->sink = gst_element_factory_make("appsink", NULL);
     g_autofree char *uri = remote ? g_strdup(path) : gst_filename_to_uri(path, NULL);
     g_autoptr(GstCaps) caps = gst_caps_from_string(PCM);
@@ -170,6 +173,7 @@ static void advance(Player *p, gboolean finished) {
     memmove(p->items, p->items + 1, p->count * sizeof(Item *));
     p->items[p->count] = NULL;
     p->position = 0;
+    p->seek = FALSE;
     if (!p->count) p->playing = FALSE;
     if (finished) old->fed = FALSE;
     if (!finished || !p->count || !p->items[0]->fed) p->flush = TRUE;
@@ -247,7 +251,7 @@ static void service_item(Player *p, Item *item) {
                                      (gint64)(item->offset * GST_SECOND))) goto failed;
         item->seek = FALSE;
         g_autoptr(GMutexLocker) lock = g_mutex_locker_new(&p->lock);
-        if (item == p->items[0] && !p->flush) {
+        if (item == p->items[0] && !p->flush && !p->seek) {
             p->position = item->offset;
             push(p, 5, NULL);
         }
@@ -303,6 +307,7 @@ static gboolean open_output(Player *p) {
 static gpointer pump(gpointer raw) {
     Player *p = raw;
     float applied = 1;
+    gint64 restarting = 0;
     gboolean opened = open_output(p);
     g_mutex_lock(&p->lock);
     if (!opened && !p->closed) {
@@ -316,13 +321,19 @@ static gpointer pump(gpointer raw) {
         Item *item = items[0], *retired = g_steal_pointer(&p->retired);
         unsigned count = p->count;
         gboolean playing = p->playing, flush = p->flush, closed = p->closed;
+        // Each seek restarts the output: continuous ones would never let it play, so the latest waits for the last restart.
+        if (p->seek && !(playing && p->running && g_get_monotonic_time() < restarting)) flush = TRUE;
+        if (flush) p->seek = FALSE;
         double position = p->position;
         float level = p->level;
         p->dirty = p->flush = FALSE;
         g_mutex_unlock(&p->lock);
 
         for (Item *old = retired; old; old = old->retired_next) flush |= old->fed;
-        if (opened && flush) reset_output(p, items, count, position);
+        if (opened && flush) {
+            reset_output(p, items, count, position);
+            restarting = g_get_monotonic_time() + SEEK_HOLD;
+        }
         while (retired) {
             Item *next = retired->retired_next;
             lw_player_prepared_release(retired);
@@ -377,10 +388,11 @@ static gpointer pump(gpointer raw) {
         if (p->dirty || (run && !p->playing)) continue;
         if (!run) {
             state(p, p->playing ? 1 : 0);
+            if (p->seek) continue;
             if (!loading) { g_cond_wait(&p->changed, &p->lock); continue; }
         } else {
-            if (item->eos && now >= item->end) { advance(p, TRUE); continue; }
-            if (item->fed && now >= item->start) {
+            if (!p->seek && item->eos && now >= item->end) { advance(p, TRUE); continue; }
+            if (!p->seek && item->fed && now >= item->start) {
                 p->position = item->offset + (double)(MIN(now, timestamp(p)) - item->start) / GST_SECOND;
                 if (item->duration > 0) p->position = MIN(item->duration, p->position);
             }
@@ -388,7 +400,7 @@ static gpointer pump(gpointer raw) {
                 item->started = TRUE;
                 push(p, 7, item);
             }
-            if (item->fed && !item->eos && now > timestamp(p) + 10 * GST_MSECOND) {
+            if (!p->seek && item->fed && !item->eos && now > timestamp(p) + 10 * GST_MSECOND) {
                 // Keep the decoder at its network stall point while restarting the output clock.
                 item->fed = FALSE;
                 item->offset = p->position;
@@ -396,6 +408,10 @@ static gpointer pump(gpointer raw) {
                 state(p, 1);
                 continue;
             } else if (clocked) state(p, 2);
+            if (clocked) {
+                restarting = 0;
+                if (p->seek) continue;
+            }
         }
         g_cond_wait_until(&p->changed, &p->lock, g_get_monotonic_time() + 10000);
     }
@@ -462,6 +478,7 @@ static void stop(Player *p) {
     p->overflow = p->playing = FALSE;
     p->control = 0;
     p->position = 0;
+    p->seek = FALSE;
 }
 
 int lw_player_replace(void *raw, uint64_t generation, void *prepared, char **error) {
@@ -558,8 +575,8 @@ void lw_player_seek(void *raw, double seconds) {
     if (!p->count || !isfinite(seconds)) return;
     Item *item = p->items[0];
     p->position = CLAMP(seconds, 0, item->duration > 0 ? item->duration : G_MAXINT64 / GST_SECOND);
-    p->flush = TRUE;
-    changed(p);
+    p->seek = TRUE;
+    g_cond_signal(&p->changed);
 }
 
 void lw_player_volume(void *raw, float volume) {
