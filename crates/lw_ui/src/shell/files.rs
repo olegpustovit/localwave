@@ -606,7 +606,7 @@ fn source_page(
                     .align(Align::Center),
             );
             ui.within(&row, &mut |ui| {
-                ui.label(&["1", "2", "3"][index], MONO_13.w_px(12.0).color(SECONDARY));
+                ui.label(["1", "2", "3"][index], MONO_13.w_px(12.0).color(SECONDARY));
                 ui.label(step, TEXT_15.grow().h_px(24.0).color(INK));
             });
             ui.canvas_over(&row, move |paint, rect| {
@@ -1809,7 +1809,7 @@ mod tests {
             ui,
             &{
                 let mut frame = FrameIn::new(size.0, size.1).time(*time);
-                frame = frame.events(&events[..]);
+                frame = frame.events(events);
                 frame
             },
             &mut |ui| {
@@ -2750,20 +2750,16 @@ mod tests {
             })
             .unwrap();
         }
-        let mut right = 0.0;
-        for name in ["Back"] {
-            let rect = ui
-                .a11y_nodes()
-                .iter()
-                .find(|node| ui.a11y_name_of(node) == name)
-                .unwrap()
-                .rect;
-            assert!(
-                rect.x >= right && rect.x + rect.w <= 640.0 && rect.y + rect.h <= 480.0,
-                "{name}: {rect:?}"
-            );
-            right = rect.x + rect.w;
-        }
+        let back = ui
+            .a11y_nodes()
+            .iter()
+            .find(|node| ui.a11y_name_of(node) == "Back")
+            .unwrap()
+            .rect;
+        assert!(
+            back.x >= 0.0 && back.x + back.w <= 640.0 && back.y + back.h <= 480.0,
+            "Back: {back:?}"
+        );
     }
 
     #[test]

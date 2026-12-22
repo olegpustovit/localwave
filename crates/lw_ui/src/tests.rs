@@ -2181,7 +2181,7 @@ fn global_shortcuts_emit_swift_intents_and_stay_quiet_for_fields_and_modals() {
         time += 0.02;
         let frame = {
             let mut frame = FrameIn::new(width.get(), 872.0).time(time);
-            frame = frame.events(&events[..]);
+            frame = frame.events(events);
             frame
         };
         let mut intent = None;
@@ -2376,7 +2376,7 @@ fn shortcuts_keep_press_modifiers_raw_case_and_intents() {
     let mut run = |state: &ShellState, player: &PlayerView<'_>, events: &[Event], carry: bool| {
         let mut frame = FrameIn::new(1440.0, 872.0).time(tick as f64 / 60.0);
         tick += 1;
-        frame = frame.events(&events[..]);
+        frame = frame.events(events);
         let mut intent = None;
         ui.frame(&frame, &mut |ui| {
             if carry {
@@ -2592,7 +2592,7 @@ fn back_new_list_delete_return_and_dialog_enter_follow_swift_with_gating() {
         time += 0.02;
         let frame = {
             let mut frame = FrameIn::new(1440.0, 872.0).time(time);
-            frame = frame.events(&events[..]);
+            frame = frame.events(events);
             frame
         };
         let mut intent = None;
@@ -2764,7 +2764,7 @@ fn favorite_key_heart_and_menu_emit_set_favorite_from_the_current_state() {
             time += 0.02;
             let frame = {
                 let mut frame = FrameIn::new(1440.0, 872.0).time(time);
-                frame = frame.events(&events[..]);
+                frame = frame.events(events);
                 frame
             };
             let mut intent = None;
@@ -3195,13 +3195,13 @@ fn sidebar_rows_take_arrow_keys_and_enter_from_the_focused_list() {
     let mut intent = None;
     let mut step = |ui: &mut Ui, state: &mut ShellState, events: &[pxui::Event]| {
         let mut frame = FrameIn::new(1440.0, 872.0);
-        frame = frame.events(&events[..]);
+        frame = frame.events(events);
         crate::testing::frame(ui, &frame, &mut |ui| {
             shell(ui, &player, 0.0, &catalog, state, &mut intent)
         })
         .unwrap();
         let taken = intent.take();
-        if let Some(i) = taken.clone() {
+        if let Some(i) = taken {
             state.apply(i);
         }
         taken
@@ -3259,13 +3259,13 @@ fn a_focused_sidebar_list_leaves_the_global_shortcuts_on() {
     let mut intent = None;
     let mut step = |ui: &mut Ui, state: &mut ShellState, events: &[pxui::Event]| {
         let mut frame = FrameIn::new(1440.0, 872.0);
-        frame = frame.events(&events[..]);
+        frame = frame.events(events);
         crate::testing::frame(ui, &frame, &mut |ui| {
             shell(ui, &player, 0.0, &catalog, state, &mut intent)
         })
         .unwrap();
         let taken = intent.take();
-        if let Some(i) = taken.clone() {
+        if let Some(i) = taken {
             state.apply(i);
         }
         taken
@@ -3347,13 +3347,13 @@ fn a_focused_sidebar_leaves_select_all_and_escape_to_the_songs() {
     let mut intent = None;
     let mut step = |ui: &mut Ui, state: &mut ShellState, events: &[pxui::Event]| {
         let mut frame = FrameIn::new(1440.0, 872.0);
-        frame = frame.events(&events[..]);
+        frame = frame.events(events);
         crate::testing::frame(ui, &frame, &mut |ui| {
             shell(ui, &player, 0.0, &catalog, state, &mut intent)
         })
         .unwrap();
         let taken = intent.take();
-        if let Some(i) = taken.clone() {
+        if let Some(i) = taken {
             state.apply(i);
         }
         taken
@@ -4003,7 +4003,7 @@ fn control_shortcuts_and_space_reach_the_app_off_apple() {
     let mut tick = 0;
     let mut press = |mods: &[Key], key: Key| {
         let mut events: Vec<_> = mods.iter().cloned().map(Event::KeyPressed).collect();
-        events.extend([Event::KeyPressed(key.clone()), Event::KeyReleased(key)]);
+        events.extend([Event::KeyPressed(key), Event::KeyReleased(key)]);
         let mut chosen = None;
         for mut events in [
             events,

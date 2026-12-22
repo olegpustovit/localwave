@@ -290,7 +290,7 @@ impl Run {
                 measured::events(workload, tick, 0, ui, events)?;
             }
         } else {
-            if tick % 120 == 0 {
+            if tick.is_multiple_of(120) {
                 if tick == 0 {
                     set_songs_offset(ui, 0.0)?;
                 }
@@ -339,7 +339,7 @@ impl Run {
         }
         self.stats.draws += usize::from(drew);
         self.stats.composited_draws += usize::from(composited);
-        Ok(drew && (self.stats.draws - 1) % self.config.verify_every == 0)
+        Ok(drew && (self.stats.draws - 1).is_multiple_of(self.config.verify_every))
     }
 
     pub(crate) fn oracle(&mut self, matches: bool) -> Result<(), String> {
@@ -459,8 +459,8 @@ fn set_songs_offset(ui: &mut pxui::Ui, offset: f32) -> Result<(), String> {
 fn scroll_jump(tick: usize, workload: Workload) -> Option<f32> {
     if tick == 0 {
         Some(600.0)
-    } else if workload == Workload::Jump && tick % 10 == 0 {
-        Some(if tick % 20 == 0 { 19_600.0 } else { 600.0 })
+    } else if workload == Workload::Jump && tick.is_multiple_of(10) {
+        Some(if tick.is_multiple_of(20) { 19_600.0 } else { 600.0 })
     } else {
         None
     }

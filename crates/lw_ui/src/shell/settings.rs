@@ -513,7 +513,7 @@ mod tests {
         // a copy that borrows the event for this call only
         let mut input = *frame;
         input = input.events(std::slice::from_ref(&event));
-        build(ui, state, player, 0.0, &mut input)
+        build(ui, state, player, 0.0, &input)
     }
     fn click(
         ui: &mut Ui,

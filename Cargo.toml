@@ -27,3 +27,7 @@ debug = "line-tables-only"
 
 [workspace.lints.rust]
 warnings = "deny"
+
+[workspace.lints.clippy]
+too_many_arguments = "allow"
+type_complexity = "allow"

@@ -625,7 +625,7 @@ fn song_drag_events(frame: usize, ui: &Ui, events: &mut Vec<input::Event>) -> Re
             events.push(Event::PointerMoved((650.0, 400.0)));
             events.push(Event::Scrolled((
                 0.0,
-                if (frame / 40) % 2 == 0 { -1.0 } else { 1.0 },
+                if (frame / 40).is_multiple_of(2) { -1.0 } else { 1.0 },
             )));
         }
     }
