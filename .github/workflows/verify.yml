@@ -40,6 +40,28 @@ jobs:
       - name: Check Rust lints
         run: cargo clippy --locked -p lw_sqlite -p lw_core -p lw_apple_sys -p lw_ui -p lw_bin --all-targets --features lw_apple_sys/interop-test -- -D warnings
 
+  linux:
+    runs-on: ubuntu-latest
+    container: fedora:45
+    timeout-minutes: 15
+    steps:
+      - name: Install build dependencies (README, Linux)
+        run: |
+          dnf install -y git rust cargo clippy rustfmt gcc gcc-c++ make pkgconf-pkg-config python3 \
+            wayland-devel libxkbcommon-devel dbus-devel vulkan-headers vulkan-loader-devel sqlite-devel \
+            gstreamer1-devel gstreamer1-plugins-base-devel glib2-devel gdk-pixbuf2-devel libsecret-devel libcurl-devel \
+            gstreamer1-plugins-good gstreamer1-plugin-libav fontconfig google-noto-sans-cjk-vf-fonts \
+            mesa-vulkan-drivers mesa-dri-drivers weston dbus-daemon desktop-file-utils
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+          fetch-depth: 0
+      - run: git config --global --add safe.directory '*'
+      - name: Build the installable program
+        run: make install PREFIX="$PWD/target/prefix"
+      - name: Check the crates and the Wayland window
+        run: LW_AUDIO_FAKESINK=1 make check
+
   pxui:
     runs-on: macos-26
     timeout-minutes: 15

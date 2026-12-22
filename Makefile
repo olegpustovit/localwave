@@ -21,7 +21,7 @@ build:
 	RUSTFLAGS= cargo build --locked $(CARGOFLAGS) -p lw_bin --bin localwave --features static$(if $(COUNTING),$(comma)counting)
 
 install: build
-	install -Dm755 $(PRODUCTS)/localwave '$(DESTDIR)$(PREFIX)/bin/localwave'
+	install -sDm755 $(PRODUCTS)/localwave '$(DESTDIR)$(PREFIX)/bin/localwave'
 	install -Dm644 packaging/LocalWave.desktop '$(DESTDIR)$(PREFIX)/share/applications/LocalWave.desktop'
 	sed -i 's|^Exec=.*|Exec="$(PREFIX)/bin/localwave"|' '$(DESTDIR)$(PREFIX)/share/applications/LocalWave.desktop'
 	for size in 16x16 32x32 128x128 256x256 512x512; do \
