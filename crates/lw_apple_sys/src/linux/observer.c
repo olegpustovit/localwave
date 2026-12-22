@@ -53,7 +53,7 @@ static gboolean walk(Observer *o, int fd, GHashTable *dirs, GChecksum *sum) {
 }
 
 // A desktop can exhaust the per-user inotify quota. Poll for coarse changes until it recovers.
-static void fallback(Observer *o, unsigned char previous[32], gboolean have_previous) {
+static void fallback(Observer *o, unsigned char previous[32], gboolean have_previous, gboolean changed) {
     g_autoptr(GChecksum) sum = g_checksum_new(G_CHECKSUM_SHA256);
     unsigned char current[32];
     for (int i = 0; i < 30 && !stopping(o, 0); ++i) {
@@ -62,7 +62,8 @@ static void fallback(Observer *o, unsigned char previous[32], gboolean have_prev
         walk(o, -1, NULL, sum);
         size_t length = sizeof current;
         g_checksum_get_digest(sum, current, &length);
-        if ((i || have_previous) && memcmp(current, previous, length) && !stopping(o, 0)) o->notify(o->context, NULL);
+        if (((!i && changed) || ((i || have_previous) && memcmp(current, previous, length)))
+                && !stopping(o, 0)) o->notify(o->context, NULL);
         memcpy(previous, current, length);
         // Keep a large library's rescans under 5% of the time.
         if (stopping(o, (int)MIN(60000, 1000 + (g_get_monotonic_time() - started) / 50))) return;
@@ -108,20 +109,24 @@ static void observe(Observer *o, int fd, GHashTable *dirs) {
 static void *run(void *raw) {
     Observer *o = raw;
     unsigned char previous[32];
-    gboolean polling = FALSE;
+    gboolean polling = FALSE, changed = FALSE;
     while (!stopping(o, 0)) {
         g_autoptr(GHashTable) dirs = g_hash_table_new_full(g_direct_hash, g_direct_equal, NULL, g_free);
         int fd = inotify_init1(IN_NONBLOCK | IN_CLOEXEC);
         if (fd < 0 || !walk(o, fd, dirs, NULL)) {
             if (fd >= 0) close(fd);
-            fallback(o, previous, polling);
+            fallback(o, previous, polling, changed);
+            changed = FALSE;
             polling = TRUE;
         } else {
-            if (polling && !stopping(o, 0)) o->notify(o->context, NULL);
+            // Report a coarse change only after watches cover the new tree.
+            if ((polling || changed) && !stopping(o, 0)) o->notify(o->context, NULL);
             polling = FALSE;
             observe(o, fd, dirs);
             close(fd);
-            if (!stopping(o, 0)) o->notify(o->context, NULL);
+            // The next full rescan covers all events in this burst, including queue overflow.
+            if (stopping(o, 200)) break;
+            changed = TRUE;
         }
     }
     o->done(o->context);

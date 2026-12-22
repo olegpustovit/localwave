@@ -64,14 +64,14 @@ impl Preferences {
             return Err(io::ErrorKind::InvalidInput.into());
         }
         unsafe { lw_preferences_save_player_index(self.raw(), index) };
-        Ok(())
+        self.saved()
     }
     pub fn save_player_volume(&self, volume: f32) -> io::Result<()> {
         if !volume.is_finite() || !(0.0..=1.0).contains(&volume) {
             return Err(io::ErrorKind::InvalidInput.into());
         }
         unsafe { lw_preferences_save_player_volume(self.raw(), volume) };
-        Ok(())
+        self.saved()
     }
     pub fn current() -> io::Result<Self> {
         let test = if cfg!(debug_assertions) {
@@ -114,7 +114,7 @@ impl Preferences {
         }
         let _guard = self.cache_guard();
         unsafe { lw_preferences_save_settings(self.raw(), settings) };
-        Ok(())
+        self.saved()
     }
     pub fn load_player(&self) -> io::Result<PlayerValues> {
         let _guard = self.cache_guard();
@@ -178,7 +178,7 @@ impl Preferences {
                 len,
             )
         };
-        Ok(())
+        self.saved()
     }
 }
 

@@ -5,7 +5,8 @@
 typedef struct {
     char *path;
     GVariantDict *values;
-    GVariant *queue, *context;
+    GVariant *queue, *context, *original;
+    gboolean failed;
     int lock;
 } Preferences;
 

@@ -5,6 +5,9 @@
 #include <sys/file.h>
 
 static GRecMutex cache_lock;
+// Shared across worker handles under cache_lock until a complete protection update succeeds.
+static GHashTable *unsafe_suites;
+int lw_preferences_save_failed(void *raw) { return ((Preferences *)raw)->failed; }
 static _Atomic uint64_t generation;
 uint64_t lw_cache_generation(void) { return atomic_load(&generation); }
 void lw_cache_lock(void) { g_rec_mutex_lock(&cache_lock); }
@@ -16,6 +19,7 @@ void lw_preferences_release(void *raw) {
     if (p->lock >= 0) close(p->lock);
     g_free(p->path);
     g_clear_pointer(&p->values, g_variant_dict_unref);
+    g_clear_pointer(&p->original, g_variant_unref);
     g_clear_pointer(&p->queue, g_variant_unref);
     g_clear_pointer(&p->context, g_variant_unref);
     g_free(p);
@@ -37,6 +41,7 @@ Preferences *snapshot(Preferences *owner, gboolean writing) {
     size_t size;
     // Lock the directory: rename replaces the file inode, and readers see complete snapshots.
     if (writing) {
+        owner->failed = TRUE;
         g_autofree char *dir = g_path_get_dirname(owner->path);
         p->lock = open(dir, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
         if (p->lock < 0 || flock(p->lock, LOCK_EX)) goto bad;
@@ -52,6 +57,7 @@ Preferences *snapshot(Preferences *owner, gboolean writing) {
         if (!g_variant_is_normal_form(value)) goto bad;
     } else if (!g_error_matches(error, G_FILE_ERROR, G_FILE_ERROR_NOENT)) goto bad;
     p->values = g_variant_dict_new(value);
+    if (writing) p->original = g_steal_pointer(&value);
     return p;
 bad:
     g_warning("Cannot read or lock LocalWave preferences. Leaving file unchanged.");
@@ -59,16 +65,37 @@ bad:
     return NULL;
 }
 
+// GVariantDict iteration order can change when reloading the same keys.
+static gboolean unchanged(GVariant *original, GVariant *value) {
+    if (!original) return !g_variant_n_children(value);
+    if (g_variant_n_children(original) != g_variant_n_children(value)) return FALSE;
+    g_autoptr(GVariantDict) old = g_variant_dict_new(original);
+    GVariantIter iter;
+    const char *key;
+    GVariant *item;
+    g_variant_iter_init(&iter, value);
+    while (g_variant_iter_next(&iter, "{&sv}", &key, &item)) {
+        g_autoptr(GVariant) before = g_variant_dict_lookup_value(old, key, NULL);
+        gboolean same = before && g_variant_equal(before, item);
+        g_variant_unref(item);
+        if (!same) return FALSE;
+    }
+    return TRUE;
+}
+
 void save(Preferences *owner, Preferences *edit, gboolean protection_changed) {
     g_autoptr(GVariant) value = g_variant_ref_sink(g_variant_dict_end(edit->values));
-    size_t size = g_variant_get_size(value);
-    g_autofree unsigned char *data = g_malloc(32 + size);
-    g_variant_store(value, data + 32);
-    checksum(data + 32, size, data);
-    if (!g_file_set_contents_full(owner->path, (char *)data, size + 32,
-            G_FILE_SET_CONTENTS_CONSISTENT | G_FILE_SET_CONTENTS_DURABLE, 0600, NULL))
-        g_warning("Could not save LocalWave preferences");
-    else if (protection_changed) atomic_fetch_add(&generation, 1);
+    owner->failed = FALSE;
+    if (!unchanged(edit->original, value)) {
+        size_t size = g_variant_get_size(value);
+        g_autofree unsigned char *data = g_malloc(32 + size);
+        g_variant_store(value, data + 32);
+        checksum(data + 32, size, data);
+        owner->failed = !g_file_set_contents_full(owner->path, (char *)data, size + 32,
+            G_FILE_SET_CONTENTS_CONSISTENT | G_FILE_SET_CONTENTS_DURABLE, 0600, NULL);
+        if (owner->failed) g_warning("Could not save LocalWave preferences");
+        else if (protection_changed) atomic_fetch_add(&generation, 1);
+    }
     lw_preferences_release(edit);
 }
 
@@ -134,7 +161,21 @@ void lw_preferences_set_bookmark(void *raw, int64_t hash, const unsigned char *d
 }
 
 void *lw_preferences_import_snapshot(void *raw) { return snapshot(raw, FALSE); }
-void *lw_preferences_cache_snapshot(void *raw) { return snapshot(raw, FALSE); }
+void *lw_preferences_cache_snapshot(void *raw) {
+    Preferences *owner = raw;
+    if (unsafe_suites && g_hash_table_contains(unsafe_suites, owner->path)) return NULL;
+    return snapshot(owner, FALSE);
+}
+
+static void protection_status(Preferences *owner, gboolean pins) {
+    if (owner->failed) {
+        if (!unsafe_suites) unsafe_suites = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+        g_hash_table_add(unsafe_suites, g_strdup(owner->path));
+        atomic_fetch_add(&generation, 1);
+    } else if (!pins && unsafe_suites && g_hash_table_remove(unsafe_suites, owner->path)) {
+        atomic_fetch_add(&generation, 1);
+    }
+}
 int lw_preferences_pinned(void *raw, int64_t song) {
     char key[48];
     g_snprintf(key, sizeof key, "lwPinnedSongs/%" G_GINT64_FORMAT, song);
@@ -142,7 +183,7 @@ int lw_preferences_pinned(void *raw, int64_t song) {
 }
 void lw_preferences_set_pins(void *raw, const int64_t *ids, size_t count, int pinned) {
     Preferences *p = snapshot(raw, TRUE);
-    if (!p) return;
+    if (!p) { protection_status(raw, TRUE); return; }
     for (size_t i = 0; i < count; ++i) {
         char key[48];
         g_snprintf(key, sizeof key, "lwPinnedSongs/%" G_GINT64_FORMAT, ids[i]);
@@ -150,6 +191,7 @@ void lw_preferences_set_pins(void *raw, const int64_t *ids, size_t count, int pi
         else g_variant_dict_remove(p->values, key);
     }
     save(raw, p, TRUE);
+    protection_status(raw, TRUE);
 }
 int lw_preferences_cache_owner_protected(void *raw, int64_t song) {
     int64_t active;
@@ -171,13 +213,14 @@ int lw_preferences_cache_path_protected(void *raw, const char *path) {
 void lw_preferences_set_cache_protection(void *raw, int64_t song, const char *active,
                                          const char *const *queued, size_t count) {
     Preferences *p = snapshot(raw, TRUE);
-    if (!p) return;
+    if (!p) { protection_status(raw, FALSE); return; }
     if (song >= 0) g_variant_dict_insert(p->values, "lwActiveSongID", "x", song);
     else g_variant_dict_remove(p->values, "lwActiveSongID");
     if (active) g_variant_dict_insert(p->values, "lwActiveCachePath", "s", active);
     else g_variant_dict_remove(p->values, "lwActiveCachePath");
     g_variant_dict_insert_value(p->values, "lwQueuedCachePaths", g_variant_new_strv(queued, count));
     save(raw, p, TRUE);
+    protection_status(raw, FALSE);
 }
 int64_t cache_gb(Preferences *p) {
     int64_t gb = 0;
