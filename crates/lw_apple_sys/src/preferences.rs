@@ -56,6 +56,7 @@ unsafe extern "C" {
         size: i64,
     );
     fn lw_app_path(slot: u32) -> *mut c_char;
+    #[cfg(not(target_os = "linux"))]
     fn lw_bundle_version() -> *mut c_char;
     fn lw_file_path(value: *const c_char) -> *mut c_char;
     fn lw_free_string(value: *mut c_char);
@@ -76,6 +77,12 @@ fn path(raw: *mut c_char) -> io::Result<PathBuf> {
     result
 }
 
+#[cfg(target_os = "linux")]
+pub fn bundle_version() -> Option<String> {
+    Some(env!("CARGO_PKG_VERSION").into())
+}
+
+#[cfg(not(target_os = "linux"))]
 pub fn bundle_version() -> Option<String> {
     let raw = unsafe { lw_bundle_version() };
     if raw.is_null() {
