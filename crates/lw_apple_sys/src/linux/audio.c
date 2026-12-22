@@ -9,9 +9,9 @@
 #define LIMIT (64 * 1024 * 1024)
 
 typedef struct {
-    char *text[5];
-    size_t lengths[5];
-    double numbers[6];
+    char *text[6];
+    size_t lengths[6];
+    double numbers[7];
     unsigned char *art, digest[32];
     size_t art_size;
 } Audio;
@@ -80,7 +80,8 @@ static void mp4_text(Audio *a, int fd, off_t start, off_t end, unsigned depth) {
     const char *boxes[] = {"moov", "udta", "meta", "ilst"};
     const char *keys[] = {"\251ART", "\251nam", "\251alb", "aART"};
     unsigned char h[24];
-    while (end - start >= 8 && pread(fd, h, 8, start) == 8) {
+    for (unsigned boxes_read = 0; boxes_read < 4096 && end - start >= 8; boxes_read++) {
+        if (pread(fd, h, 8, start) != 8) return;
         guint32 size = GST_READ_UINT32_BE(h);
         if (size < 8 || size > end - start) return;
         if (depth < 4) {
@@ -118,6 +119,10 @@ static void discover(Audio *a, const char *path) {
         if (GST_CLOCK_TIME_IS_VALID(duration)) a->numbers[0] = (double)duration / GST_SECOND;
         a->numbers[1] = gst_discoverer_audio_info_get_sample_rate(audio);
         a->numbers[2] = gst_discoverer_audio_info_get_depth(audio);
+        a->numbers[6] = gst_discoverer_audio_info_get_bitrate(audio);
+        g_autoptr(GstCaps) caps = gst_discoverer_stream_info_get_caps(streams->data);
+        if (caps) a->text[5] = gst_pb_utils_get_codec_description(caps);
+        if (a->text[5]) a->lengths[5] = strlen(a->text[5]);
         tags(a, gst_discoverer_stream_info_get_tags(streams->data));
         GstDiscovererStreamInfo *root = gst_discoverer_info_get_stream_info(info);
         if (GST_IS_DISCOVERER_CONTAINER_INFO(root))
@@ -135,7 +140,7 @@ static void discover(Audio *a, const char *path) {
 void lw_audio_release(void *raw) {
     Audio *a = raw;
     if (!a) return;
-    for (unsigned i = 0; i < 5; i++) g_free(a->text[i]);
+    for (unsigned i = 0; i < G_N_ELEMENTS(a->text); i++) g_free(a->text[i]);
     g_free(a->art);
     g_free(a);
 }
@@ -150,7 +155,7 @@ void *lw_audio_read(const char *path, int known, int (*cancelled)(void *), void 
     FILE *file = fopen(path, "rbe");
     if (!file) { fail(error, g_strerror(errno)); return NULL; }
     Audio *a = g_new0(Audio, 1);
-    for (unsigned i = 0; i < 6; i++) a->numbers[i] = NAN;
+    for (unsigned i = 0; i < G_N_ELEMENTS(a->numbers); i++) a->numbers[i] = NAN;
     discover(a, path);
     g_autoptr(GChecksum) sum = g_checksum_new(G_CHECKSUM_SHA256);
     g_autofree unsigned char *buffer = g_malloc(256 * 1024);
@@ -177,12 +182,13 @@ void *lw_audio_read(const char *path, int known, int (*cancelled)(void *), void 
 
 const unsigned char *lw_audio_text(void *raw, unsigned slot, size_t *len) {
     Audio *a = raw;
-    *len = slot < 5 ? a->lengths[slot] : 0;
-    return slot < 5 ? (unsigned char *)a->text[slot] : NULL;
+    *len = slot < G_N_ELEMENTS(a->text) ? a->lengths[slot] : 0;
+    return slot < G_N_ELEMENTS(a->text) ? (unsigned char *)a->text[slot] : NULL;
 }
 
 double lw_audio_number(void *raw, unsigned slot) {
-    return slot < 6 ? ((Audio *)raw)->numbers[slot] : NAN;
+    Audio *a = raw;
+    return slot < G_N_ELEMENTS(a->numbers) ? a->numbers[slot] : NAN;
 }
 
 const unsigned char *lw_audio_data(void *raw, unsigned slot, size_t *len) {
