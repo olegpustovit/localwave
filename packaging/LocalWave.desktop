@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=LocalWave
+GenericName=Music Player
+Comment=Play and organize your local music files
+Exec=localwave
+Icon=LocalWave
+Terminal=false
+Categories=AudioVideo;Audio;Player;
+Keywords=music;audio;player;library;flac;mp3;
+StartupNotify=true
+StartupWMClass=LocalWave
