@@ -1593,7 +1593,8 @@ mod body_tests {
                 "no keyboard row before a key: {:?}",
                 rules(&ui)
             );
-            for code in [input::Key::ArrowDown.code()] {
+            {
+                let code = input::Key::ArrowDown.code();
                 let events = [
                     pxui::Event::key(pxui::Event::KEY_PRESSED, code),
                     pxui::Event::key(pxui::Event::KEY_RELEASED, code),

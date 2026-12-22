@@ -531,7 +531,7 @@ mod tests {
                 has(&ui, kind) && has(&ui, title) && has(&ui, summary),
                 "{kind} header"
             );
-            assert_eq!(has(&ui, "Alice"), true);
+            assert!(has(&ui, "Alice"));
             assert!(has(&ui, rows) && !has(&ui, other), "scoped rows");
             frame.wire.time += 0.1;
             assert_eq!(

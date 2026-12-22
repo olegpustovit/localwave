@@ -896,9 +896,11 @@ fn worker_artwork_uploads_render_warm_and_refresh_without_replaying_covers() {
         );
         // The first ten clocks visit every digit before measuring the warm glyph/image paths.
         if frame >= 10 {
+            // pxui's Vulkan queue keeps its last 16 GPU times; the 17th draw grows that list to its final size.
+            let history = cfg!(target_os = "linux") && frame == 16;
             assert_eq!(
                 mem_sys::local_alloc_count(),
-                0,
+                if history { 1 } else { 0 },
                 "warm artwork build, glyphs, image wrappers and native draw"
             );
         }
@@ -944,7 +946,7 @@ fn worker_artwork_uploads_render_warm_and_refresh_without_replaying_covers() {
         assert!(graphics.draw(&mut window, &ui, None).unwrap());
     }
     drop(worker);
-    graphics.close().unwrap();
+    lw_bin::host::close(graphics).unwrap();
     window.destroy().unwrap();
 }
 
@@ -1161,8 +1163,11 @@ fn linux_loop_paces_frames_sleeps_when_idle_wakes_from_workers_and_finishes_once
                 Signal::Finish => {
                     seen.finishes += 1;
                     let (graphics, ..) = parts.take().unwrap();
-                    graphics.close().unwrap();
-                    assert!(window.visible().is_ok(), "resources close before the window");
+                    lw_bin::host::close(graphics).unwrap();
+                    assert!(
+                        window.visible().is_ok(),
+                        "resources close before the window"
+                    );
                     return Ok(Schedule::Exit);
                 }
                 Signal::Frame => {}
@@ -1191,7 +1196,11 @@ fn linux_loop_paces_frames_sleeps_when_idle_wakes_from_workers_and_finishes_once
                 return Ok(Schedule::WaitUntil(Some(until)));
             }
             // The last present's callback and stray compositor events may wake it, never a poll.
-            assert!(seen.frames - frames < 6, "{} idle wakes", seen.frames - frames);
+            assert!(
+                seen.frames - frames < 6,
+                "{} idle wakes",
+                seen.frames - frames
+            );
             if !seen.woken {
                 seen.woken = true;
                 std::thread::spawn(|| {
@@ -1203,7 +1212,11 @@ fn linux_loop_paces_frames_sleeps_when_idle_wakes_from_workers_and_finishes_once
             Err("stop".into())
         }),
     );
-    assert_eq!(result, Err("stop".into()), "a callback error survives cleanup");
+    assert_eq!(
+        result,
+        Err("stop".into()),
+        "a callback error survives cleanup"
+    );
     let seen = seen.borrow();
     assert_eq!((seen.draws, seen.woken, seen.finishes), (4, true, 1));
 }

@@ -513,7 +513,7 @@ mod tests {
         // a copy that borrows the event for this call only
         let mut input = *frame;
         input = input.events(std::slice::from_ref(&event));
-        build(ui, state, player, 0.0, &mut input)
+        build(ui, state, player, 0.0, &input)
     }
     fn click(
         ui: &mut Ui,
@@ -756,7 +756,11 @@ mod tests {
         for _ in 0..3 {
             build(&mut ui, &state, &player, 0.0, &frame);
         }
-        assert!(ui.a11y_nodes().iter().any(|node| ui.a11y_name_of(node) == "1.0.1 (22)"));
+        assert!(
+            ui.a11y_nodes()
+                .iter()
+                .any(|node| ui.a11y_name_of(node) == "1.0.1 (22)")
+        );
         let at = point(&ui, "Show non-audio files");
         assert_eq!(
             click(&mut ui, &state, &player, &mut frame, at, 0),
@@ -812,7 +816,11 @@ mod tests {
         for _ in 0..3 {
             build(&mut ui, &state, &player, 0.0, &frame);
         }
-        assert!(ui.a11y_nodes().iter().any(|node| ui.a11y_name_of(node) == "1.0.1 (22)"));
+        assert!(
+            ui.a11y_nodes()
+                .iter()
+                .any(|node| ui.a11y_name_of(node) == "1.0.1 (22)")
+        );
         assert!(
             !ui.a11y_nodes()
                 .iter()

@@ -112,8 +112,7 @@ const CHOOSE: pxui::Button = pxui::Button::DEFAULT
     .look(&INK_LOOKS);
 /// The Google Drive disclosure (`localwave-disclosure`): the 1-pixel sliced triangle and the 13-point title.
 const DRIVE: pxui::Disclosure = pxui::Disclosure::DEFAULT;
-pub(super) const DRIVE_HELP: &str =
-    crate::commands::label(
+pub(super) const DRIVE_HELP: &str = crate::commands::label(
     "Install the Google Drive app, then in Files tap Browse → ⋯ → Edit and turn on Google Drive.",
     "LocalWave reads folders on this computer. Sync Google Drive to a folder with a tool such as rclone, then choose that folder.",
 );
@@ -129,153 +128,162 @@ fn page(
     intent: &mut Option<Intent>,
 ) -> bool {
     let mut toggled = false;
-    ui.column(Node::column().w(Size::Grow).h(if scrolls { Size::Fit } else { Size::Grow }), |ui| {
-        let top = container(
-            ui,
-            "brand",
-            Axis::Row,
-            Size::Grow,
-            Size::Px(18.2),
-            &PAPER_FILL,
-        );
-        ui.within(&top, &mut |ui| {
-            ui.label("LocalWave", CAPTION.grow());
-            ui.label("v2", MONO_DIM.w_px(16.0));
-        });
-        spacer(ui, "count-gap", 28.0);
-        let count = container(
-            ui,
-            "count-row",
-            Axis::Row,
-            Size::Grow,
-            Size::Px(79.0),
-            &PAPER_FILL,
-        );
-        ui.set_role(&count, Role::Label, pxui::A11yStates::NONE);
-        ui.a11y_name(&count, "0 songs so far");
-        ui.within(&count, &mut |ui| {
-            clock::matrix_digits(ui, "count", b"00", 79.0, INK)
-        });
-        spacer(ui, "count-label-gap", 8.0);
-        ui.label("songs so far", LEAD_DIM.grow());
-        spacer(ui, "heading-gap", 28.0);
-        let headline = if compact {
-            HEADLINE.line_height(36.8)
-        } else {
-            HEADLINE
-        };
-        ui.label("Point it at a folder.", headline);
-        ui.label("It stays in sync.", headline);
-        spacer(ui, "promise-gap", 8.0);
-        ui.label(
-            "Your files stay where they are. Nothing is uploaded.",
-            PARAGRAPH_15.color(SECONDARY),
-        );
-        spacer(ui, "steps-gap", 28.0);
-        rule(ui, "steps-rule", false);
-        for (key, number, line) in [
-            ("step-1", "1", "Choose a folder in Files"),
-            ("step-2", "2", "LocalWave indexes it in the background"),
-            ("step-3", "3", "Play at once; cloud songs fetch on play"),
-        ] {
-            if compact {
-                ui.id(key, |ui| {
-                    ui.row(
-                        Node::row()
-                            .w(Size::Grow)
-                            .h(Size::Fit)
-                            .min_h(45.0)
-                            .pad_y(12.0)
-                            .gap(14.0),
-                        |ui| {
-                            ui.label(number, TEXT_13.w_px(12.0).color(SECONDARY));
-                            ui.label(line, PARAGRAPH_15.color(INK));
-                        },
-                    );
-                });
+    ui.column(
+        Node::column()
+            .w(Size::Grow)
+            .h(if scrolls { Size::Fit } else { Size::Grow }),
+        |ui| {
+            let top = container(
+                ui,
+                "brand",
+                Axis::Row,
+                Size::Grow,
+                Size::Px(18.2),
+                &PAPER_FILL,
+            );
+            ui.within(&top, &mut |ui| {
+                ui.label("LocalWave", CAPTION.grow());
+                ui.label("v2", MONO_DIM.w_px(16.0));
+            });
+            spacer(ui, "count-gap", 28.0);
+            let count = container(
+                ui,
+                "count-row",
+                Axis::Row,
+                Size::Grow,
+                Size::Px(79.0),
+                &PAPER_FILL,
+            );
+            ui.set_role(&count, Role::Label, pxui::A11yStates::NONE);
+            ui.a11y_name(&count, "0 songs so far");
+            ui.within(&count, &mut |ui| {
+                clock::matrix_digits(ui, "count", b"00", 79.0, INK)
+            });
+            spacer(ui, "count-label-gap", 8.0);
+            ui.label("songs so far", LEAD_DIM.grow());
+            spacer(ui, "heading-gap", 28.0);
+            let headline = if compact {
+                HEADLINE.line_height(36.8)
             } else {
-                let row = container(ui, key, Axis::Row, Size::Grow, Size::Px(46.0), &PAPER_FILL);
-                ui.within(&row, &mut |ui| {
-                    ui.label(number, TEXT_13.w_px(26.0).h_px(46.0).color(SECONDARY));
-                    ui.label(line, TEXT_15.grow().h_px(46.0).color(INK));
-                });
+                HEADLINE
+            };
+            ui.label("Point it at a folder.", headline);
+            ui.label("It stays in sync.", headline);
+            spacer(ui, "promise-gap", 8.0);
+            ui.label(
+                "Your files stay where they are. Nothing is uploaded.",
+                PARAGRAPH_15.color(SECONDARY),
+            );
+            spacer(ui, "steps-gap", 28.0);
+            rule(ui, "steps-rule", false);
+            for (key, number, line) in [
+                ("step-1", "1", "Choose a folder in Files"),
+                ("step-2", "2", "LocalWave indexes it in the background"),
+                ("step-3", "3", "Play at once; cloud songs fetch on play"),
+            ] {
+                if compact {
+                    ui.id(key, |ui| {
+                        ui.row(
+                            Node::row()
+                                .w(Size::Grow)
+                                .h(Size::Fit)
+                                .min_h(45.0)
+                                .pad_y(12.0)
+                                .gap(14.0),
+                            |ui| {
+                                ui.label(number, TEXT_13.w_px(12.0).color(SECONDARY));
+                                ui.label(line, PARAGRAPH_15.color(INK));
+                            },
+                        );
+                    });
+                } else {
+                    let row =
+                        container(ui, key, Axis::Row, Size::Grow, Size::Px(46.0), &PAPER_FILL);
+                    ui.within(&row, &mut |ui| {
+                        ui.label(number, TEXT_13.w_px(26.0).h_px(46.0).color(SECONDARY));
+                        ui.label(line, TEXT_15.grow().h_px(46.0).color(INK));
+                    });
+                }
+                rule(ui, "step-rule", false);
             }
-            rule(ui, "step-rule", false);
-        }
-        // a growing node inside a fitted page would pin it to the window height: a fixed gap while scrolling
-        ui.node("onboarding-flex", Node::DEFAULT.h(if scrolls { Size::Px(24.0) } else { Size::Grow }));
-        ui.label(
-            crate::commands::label(
-                "iCloud Drive, Google Drive, On My iPhone, USB, SMB — anything in Files.",
-                "Your music folder, USB drives, mounted shares — any folder you can open.",
-            ),
-            PARAGRAPH_13.color(SECONDARY),
-        );
-        spacer(ui, "choose-gap", 12.0);
-        if ui
-            .button("choose-folder", "Choose a folder", &CHOOSE)
-            .clicked
-        {
-            *intent = Some(Intent::ChooseFolder);
-        }
-        spacer(ui, "links-gap", 4.0);
-        let links = container(
-            ui,
-            "links",
-            Axis::Row,
-            Size::Grow,
-            Size::Px(44.0),
-            &PAPER_FILL,
-        );
-        ui.within(&links, &mut |ui| {
+            // a growing node inside a fitted page would pin it to the window height: a fixed gap while scrolling
+            ui.node(
+                "onboarding-flex",
+                Node::DEFAULT.h(if scrolls { Size::Px(24.0) } else { Size::Grow }),
+            );
+            ui.label(
+                crate::commands::label(
+                    "iCloud Drive, Google Drive, On My iPhone, USB, SMB — anything in Files.",
+                    "Your music folder, USB drives, mounted shares — any folder you can open.",
+                ),
+                PARAGRAPH_13.color(SECONDARY),
+            );
+            spacer(ui, "choose-gap", 12.0);
             if ui
-                .button("pick-files", "Pick some files", &UNDERLINED)
+                .button("choose-folder", "Choose a folder", &CHOOSE)
                 .clicked
             {
-                *intent = Some(Intent::ChooseAudio);
+                *intent = Some(Intent::ChooseFolder);
             }
-            ui.node("links-flex", Node::DEFAULT.w(Size::Grow));
-            if ui
-                .button("explore", "Explore the library", &UNDERLINED)
-                .clicked
-            {
-                *intent = Some(Intent::Navigate(Route::Albums));
-            }
-        });
-        spacer(ui, "drive-gap", 4.0);
-        // Swift's "Google Drive not in the list?" disclosure in its bordered 1px frame
-        let frame = ui.node(
-            "drive-frame",
-            Node::column()
-                .w(Size::Grow)
-                .h(Size::Fit)
-                .pad(1.0)
-                .look(LINE_FILL),
-        );
-        ui.within(&frame, &mut |ui| {
-            ui.column(
+            spacer(ui, "links-gap", 4.0);
+            let links = container(
+                ui,
+                "links",
+                Axis::Row,
+                Size::Grow,
+                Size::Px(44.0),
+                &PAPER_FILL,
+            );
+            ui.within(&links, &mut |ui| {
+                if ui
+                    .button("pick-files", "Pick some files", &UNDERLINED)
+                    .clicked
+                {
+                    *intent = Some(Intent::ChooseAudio);
+                }
+                ui.node("links-flex", Node::DEFAULT.w(Size::Grow));
+                if ui
+                    .button("explore", "Explore the library", &UNDERLINED)
+                    .clicked
+                {
+                    *intent = Some(Intent::Navigate(Route::Albums));
+                }
+            });
+            spacer(ui, "drive-gap", 4.0);
+            // Swift's "Google Drive not in the list?" disclosure in its bordered 1px frame
+            let frame = ui.node(
+                "drive-frame",
                 Node::column()
                     .w(Size::Grow)
                     .h(Size::Fit)
-                    .pad(14.0)
-                    .look(PAPER_FILL),
-                |ui| {
-                    toggled = ui
-                        .disclosure(
-                            "drive-toggle",
-                            "Google Drive not in the list?",
-                            drive,
-                            &DRIVE,
-                            &mut |ui| {
-                                spacer(ui, "drive-help-gap", 8.0);
-                                ui.label(DRIVE_HELP, PARAGRAPH_13.color(SECONDARY));
-                            },
-                        )
-                        .changed;
-                },
+                    .pad(1.0)
+                    .look(LINE_FILL),
             );
-        });
-    });
+            ui.within(&frame, &mut |ui| {
+                ui.column(
+                    Node::column()
+                        .w(Size::Grow)
+                        .h(Size::Fit)
+                        .pad(14.0)
+                        .look(PAPER_FILL),
+                    |ui| {
+                        toggled = ui
+                            .disclosure(
+                                "drive-toggle",
+                                "Google Drive not in the list?",
+                                drive,
+                                &DRIVE,
+                                &mut |ui| {
+                                    spacer(ui, "drive-help-gap", 8.0);
+                                    ui.label(DRIVE_HELP, PARAGRAPH_13.color(SECONDARY));
+                                },
+                            )
+                            .changed;
+                    },
+                );
+            });
+        },
+    );
     toggled
 }
 

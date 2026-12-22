@@ -421,7 +421,8 @@ fn run(factory: impl FnOnce() -> io::Result<LibraryWorker>, shared: Arc<Shared>)
     // Open the independent connection on the first request, including a startup server check.
     {
         let mut inbox = shared.inbox.lock().unwrap();
-        while !inbox.closed && inbox.browse.is_none() && inbox.job.is_none() && !inbox.sync_servers {
+        while !inbox.closed && inbox.browse.is_none() && inbox.job.is_none() && !inbox.sync_servers
+        {
             inbox = shared.changed.wait(inbox).unwrap();
         }
         if inbox.closed {
@@ -1121,7 +1122,9 @@ fn sync_servers(
         .sources
         .iter()
         .filter_map(|source| {
-            source.id.filter(|_| source.source_type.as_deref() == Some("subsonic"))
+            source
+                .id
+                .filter(|_| source.source_type.as_deref() == Some("subsonic"))
                 .map(|id| (id, source))
         })
         .peekable();
@@ -1170,10 +1173,15 @@ fn sync_server(
     shared: &Shared,
     snapshot: &mut Snapshot,
 ) -> io::Result<crate::library::subsonic::SyncSummary> {
-    library.sync_server(source, allow_prompt, &shared.cancelled, &mut |count, total| {
-        snapshot.syncing_server = source.id;
-        show_server_progress(shared, snapshot, count, total);
-    })
+    library.sync_server(
+        source,
+        allow_prompt,
+        &shared.cancelled,
+        &mut |count, total| {
+            snapshot.syncing_server = source.id;
+            show_server_progress(shared, snapshot, count, total);
+        },
+    )
 }
 
 fn server_sync_message(summary: crate::library::subsonic::SyncSummary) -> String {
@@ -1182,7 +1190,10 @@ fn server_sync_message(summary: crate::library::subsonic::SyncSummary) -> String
     } else if summary.complete {
         format!("{} server songs indexed.", summary.songs)
     } else {
-        format!("{} server songs indexed. The server reported a different total.", summary.songs)
+        format!(
+            "{} server songs indexed. The server reported a different total.",
+            summary.songs
+        )
     }
 }
 fn backup_source(
@@ -1514,7 +1525,8 @@ mod tests {
 
         const OK: &str = r#"{"subsonic-response":{"status":"ok"}}"#;
         const IDLE: &str = r#"{"subsonic-response":{"status":"ok","scanStatus":{"scanning":false,"count":2,"lastScan":123}}}"#;
-        const SCANNING: &str = r#"{"subsonic-response":{"status":"ok","scanStatus":{"scanning":true}}}"#;
+        const SCANNING: &str =
+            r#"{"subsonic-response":{"status":"ok","scanStatus":{"scanning":true}}}"#;
         const FAILED: &str = r#"{"subsonic-response":{"status":"failed","error":{"code":40,"message":"Wrong password"}}}"#;
         const PAGE: &str = r#"{"subsonic-response":{"status":"ok","searchResult3":{"song":[{"id":"one","title":"One","suffix":"flac"},{"id":"two","title":"Two","suffix":"flac"}]}}}"#;
         const EMPTY: &str = r#"{"subsonic-response":{"status":"ok","searchResult3":{}}}"#;
@@ -1541,50 +1553,72 @@ mod tests {
         let mut worker = FilesWorker::open_quiet(
             move || {
                 let database = base.join("library.sqlite");
-                let open = || LibraryWorker::open(
-                    &database,
-                    Preferences::open(Some(&format!("localwave.server-upgrade.{}", std::process::id())))?,
-                    AppPaths {
-                        documents: base.join("Documents"),
-                        caches: base.join("Caches"),
-                        temporary: base.join("tmp"),
-                        test_database: None,
-                    },
-                    crate::library::headless_table_styles(),
-                );
+                let open = || {
+                    LibraryWorker::open(
+                        &database,
+                        Preferences::open(Some(&format!(
+                            "localwave.server-upgrade.{}",
+                            std::process::id()
+                        )))?,
+                        AppPaths {
+                            documents: base.join("Documents"),
+                            caches: base.join("Caches"),
+                            temporary: base.join("tmp"),
+                            test_database: None,
+                        },
+                        crate::library::headless_table_styles(),
+                    )
+                };
                 let mut library = open()?;
                 let user = library.current_sources()?.user.id;
-                let (source, _) = library.repository.register_remote_source(
-                    user, "https://listener@music.example.test/", 100.0,
-                ).map_err(io::Error::other)?;
-                library.repository.upsert_song(&lw_core::Song {
-                    title: "One".into(),
-                    file_extension: Some("flac".into()),
-                    source_id: source.id,
-                    relative_path: Some("one".into()),
-                    ..Default::default()
-                }, 100.0).map_err(io::Error::other)?;
+                let (source, _) = library
+                    .repository
+                    .register_remote_source(user, "https://listener@music.example.test/", 100.0)
+                    .map_err(io::Error::other)?;
+                library
+                    .repository
+                    .upsert_song(
+                        &lw_core::Song {
+                            title: "One".into(),
+                            file_extension: Some("flac".into()),
+                            source_id: source.id,
+                            relative_path: Some("one".into()),
+                            ..Default::default()
+                        },
+                        100.0,
+                    )
+                    .map_err(io::Error::other)?;
                 drop(library);
-                lw_sqlite::Connection::open(database.to_str().unwrap()).map_err(io::Error::other)?
-                    .execute_batch("ALTER TABLE sources DROP COLUMN remoteSyncFormat;
-                        UPDATE sources SET totalPaths=2,lastSyncedAt='1970-01-01T00:02:03.000'")
+                lw_sqlite::Connection::open(database.to_str().unwrap())
+                    .map_err(io::Error::other)?
+                    .execute_batch(
+                        "ALTER TABLE sources DROP COLUMN remoteSyncFormat;
+                        UPDATE sources SET totalPaths=2,lastSyncedAt='1970-01-01T00:02:03.000'",
+                    )
                     .map_err(io::Error::other)?;
                 let mut library = open()?;
                 library.server_remote = Some(Box::new(Server {
                     replies: [
-                        ("/ping?", OK), ("/getScanStatus?", IDLE), ("/search3?", PAGE),
-                        ("songOffset=2", EMPTY), ("/getScanStatus?", IDLE),
-                        ("/ping?", OK), ("/getScanStatus?", SCANNING),
+                        ("/ping?", OK),
+                        ("/getScanStatus?", IDLE),
+                        ("/search3?", PAGE),
+                        ("songOffset=2", EMPTY),
+                        ("/getScanStatus?", IDLE),
+                        ("/ping?", OK),
+                        ("/getScanStatus?", SCANNING),
                         ("/ping?", FAILED),
-                        ("/ping?", OK), ("/getScanStatus?", IDLE),
-                    ].into(),
+                        ("/ping?", OK),
+                        ("/getScanStatus?", IDLE),
+                    ]
+                    .into(),
                     page_gate,
                 }));
                 Ok(library)
             },
             wake,
             None,
-        ).unwrap();
+        )
+        .unwrap();
 
         worker.sync_servers();
         until(&mut worker, |s| s.progress == "Syncing… 2 of 2");
@@ -1597,7 +1631,9 @@ mod tests {
         resume.send(()).unwrap();
         let shared = worker.shared.clone();
         let settled = || !shared.inbox.lock().unwrap().sync_servers;
-        until(&mut worker, |s| !s.busy && s.catalog_revision == 1 && settled());
+        until(&mut worker, |s| {
+            !s.busy && s.catalog_revision == 1 && settled()
+        });
         assert_eq!(worker.snapshot().sources[0].count, "2 songs");
 
         worker.sync_servers();

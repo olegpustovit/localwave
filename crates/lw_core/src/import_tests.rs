@@ -663,9 +663,10 @@ fn a_rescan_that_finds_a_failed_file_again_clears_the_failure() {
     let id = repo.search_songs("Imported", 10, 0).unwrap()[0].id.unwrap();
     let state = |repo: &LibraryRepository| repo.get_song(id).unwrap().unwrap().file_state;
     let fail = |repo: &LibraryRepository, from: FileState, path: Option<&str>| {
-        assert!(repo
-            .update_cached_file(id, path, FileState::Failed, from, path)
-            .unwrap());
+        assert!(
+            repo.update_cached_file(id, path, FileState::Failed, from, path)
+                .unwrap()
+        );
     };
 
     // The file is unchanged, so the scan skips reading it, but the old failure no longer shows.
@@ -682,15 +683,16 @@ fn a_rescan_that_finds_a_failed_file_again_clears_the_failure() {
 
     // A verified cached copy is on the device again.
     files.pinned = false;
-    assert!(repo
-        .update_cached_file(
+    assert!(
+        repo.update_cached_file(
             id,
             Some("Music/cached.flac"),
             FileState::Copied,
             FileState::CopyPending,
             None,
         )
-        .unwrap());
+        .unwrap()
+    );
     fail(&repo, FileState::Copied, Some("Music/cached.flac"));
     files.cached = Some(("Music/cached.flac".into(), Some(true)));
     rescan(&mut repo, &mut files, 103.0);

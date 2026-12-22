@@ -17,7 +17,7 @@ pub mod repository;
 pub mod waveform;
 
 pub use models::{
-    Album, FileAvailability, FileState, Playlist, Song, Source, SourcePath, User, hash_string,
-    song_key,
+    AUDIO_EXTENSIONS, Album, FileAvailability, FileState, Playlist, Song, Source, SourcePath, User,
+    hash_string, song_key,
 };
 pub use repository::LibraryRepository;

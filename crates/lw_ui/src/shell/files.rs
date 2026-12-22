@@ -575,7 +575,11 @@ fn source_page(
             }
         },
     );
-    if !files.sources.iter().any(|folder| Some(folder.id) == files.syncing_server) {
+    if !files
+        .sources
+        .iter()
+        .any(|folder| Some(folder.id) == files.syncing_server)
+    {
         status(ui, files, compact, intent);
     }
     let Some(user) = files.account else {
@@ -606,7 +610,7 @@ fn source_page(
                     .align(Align::Center),
             );
             ui.within(&row, &mut |ui| {
-                ui.label(&["1", "2", "3"][index], MONO_13.w_px(12.0).color(SECONDARY));
+                ui.label(["1", "2", "3"][index], MONO_13.w_px(12.0).color(SECONDARY));
                 ui.label(step, TEXT_15.grow().h_px(24.0).color(INK));
             });
             ui.canvas_over(&row, move |paint, rect| {
@@ -618,8 +622,8 @@ fn source_page(
         }
     }
     for folder in files.sources.iter() {
-        let progress = (files.syncing_server == Some(folder.id))
-            .then_some((files.progress.as_str(), compact));
+        let progress =
+            (files.syncing_server == Some(folder.id)).then_some((files.progress.as_str(), compact));
         source_card(ui, user, folder, progress, intent);
     }
     ui.column(Node::column().w(Size::Grow).h(Size::Fit).margin(Edges::ZERO.t(16.0)), |ui| {
@@ -1809,7 +1813,7 @@ mod tests {
             ui,
             &{
                 let mut frame = FrameIn::new(size.0, size.1).time(*time);
-                frame = frame.events(&events[..]);
+                frame = frame.events(events);
                 frame
             },
             &mut |ui| {
@@ -2063,13 +2067,34 @@ mod tests {
                 ),
             ] {
                 for _ in 0..3 {
-                    frame_at(size, &mut ui, &files, &catalog, &state, &mut time, &[], &mut None);
+                    frame_at(
+                        size,
+                        &mut ui,
+                        &files,
+                        &catalog,
+                        &state,
+                        &mut time,
+                        &[],
+                        &mut None,
+                    );
                 }
-                let menu = click_at(size, &mut ui, &files, &catalog, &state, &mut time, "Options").unwrap();
+                let menu = click_at(
+                    size, &mut ui, &files, &catalog, &state, &mut time, "Options",
+                )
+                .unwrap();
                 assert!(matches!(menu, Intent::SourceMenu(found, _) if found == target));
                 state.apply(menu);
                 for _ in 0..3 {
-                    frame_at(size, &mut ui, &files, &catalog, &state, &mut time, &[], &mut None);
+                    frame_at(
+                        size,
+                        &mut ui,
+                        &files,
+                        &catalog,
+                        &state,
+                        &mut time,
+                        &[],
+                        &mut None,
+                    );
                 }
                 assert_eq!(
                     click_at(size, &mut ui, &files, &catalog, &state, &mut time, label),
@@ -2093,7 +2118,11 @@ mod tests {
             assert!(names(&ui).contains(&progress.progress));
             mem_sys::local_reset();
             draw_progress(&mut ui, &mut time);
-            assert_eq!(mem_sys::local_alloc_count(), 0, "warm server progress allocates");
+            assert_eq!(
+                mem_sys::local_alloc_count(),
+                0,
+                "warm server progress allocates"
+            );
         }
     }
 
@@ -2750,20 +2779,16 @@ mod tests {
             })
             .unwrap();
         }
-        let mut right = 0.0;
-        for name in ["Back"] {
-            let rect = ui
-                .a11y_nodes()
-                .iter()
-                .find(|node| ui.a11y_name_of(node) == name)
-                .unwrap()
-                .rect;
-            assert!(
-                rect.x >= right && rect.x + rect.w <= 640.0 && rect.y + rect.h <= 480.0,
-                "{name}: {rect:?}"
-            );
-            right = rect.x + rect.w;
-        }
+        let back = ui
+            .a11y_nodes()
+            .iter()
+            .find(|node| ui.a11y_name_of(node) == "Back")
+            .unwrap()
+            .rect;
+        assert!(
+            back.x >= 0.0 && back.x + back.w <= 640.0 && back.y + back.h <= 480.0,
+            "Back: {back:?}"
+        );
     }
 
     #[test]

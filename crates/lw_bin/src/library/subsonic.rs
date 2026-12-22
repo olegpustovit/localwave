@@ -214,10 +214,10 @@ fn md5(input: &[u8]) -> String {
     padded.resize(padded.len() + (56 + 64 - padded.len() % 64) % 64, 0);
     padded.extend((input.len() as u64).wrapping_mul(8).to_le_bytes());
     let mut state = [0x67452301u32, 0xefcdab89, 0x98badcfe, 0x10325476];
-    for block in padded.chunks_exact(64) {
+    for block in padded.as_chunks::<64>().0 {
         let mut words = [0; 16];
-        for (word, bytes) in words.iter_mut().zip(block.chunks_exact(4)) {
-            *word = u32::from_le_bytes(bytes.try_into().unwrap());
+        for (word, bytes) in words.iter_mut().zip(block.as_chunks::<4>().0) {
+            *word = u32::from_le_bytes(*bytes);
         }
         let [mut a, mut b, mut c, mut d] = state;
         for (i, constant) in K.into_iter().enumerate() {
@@ -1160,7 +1160,10 @@ mod tests {
         let twin = repo.song_at_source_path(id, "new-id").unwrap().unwrap();
         assert_ne!(twin.id, Some(old_id));
         assert_eq!(twin.is_favorite, 1);
-        assert_eq!(repo.playlist_songs(playlist.id).unwrap(), [twin.clone()]);
+        assert_eq!(
+            repo.playlist_songs(playlist.id).unwrap(),
+            std::slice::from_ref(&twin)
+        );
         assert_eq!(
             repo.matching_song_ids("Local track").unwrap(),
             [twin.id.unwrap()]
@@ -1281,7 +1284,10 @@ mod tests {
             assert_eq!(remote.requests.len(), requests);
             let saved = repo.source(id).unwrap().unwrap();
             assert_eq!(saved.last_synced_at, source.last_synced_at);
-            assert_eq!(saved.sync_error.as_deref(), Some("Server is still scanning…"));
+            assert_eq!(
+                saved.sync_error.as_deref(),
+                Some("Server is still scanning…")
+            );
             assert!(repo.song_at_source_path(id, "remote-1").unwrap().is_some());
         }
     }

@@ -5,7 +5,8 @@
 Read [README.md](README.md) for setup. Rust: `make build`, `make bundle`, `make check`;
 `make performance` verifies signed release workloads.
 `make sign` / `make notarize` (Developer ID) and `tools/migration-check.sh` (Swift-container copy check) cover phase S. `make ios-build` / `make ios-run` build
-and run the full Rust iOS app. Use focused `cargo t -p <crate> [filter]` while iterating.
+and run the full Rust iOS app. On Linux `make build`, `make install` and `make check` need no SDL or root, and
+`tools/linux-e2e.py` drives the built program on a virtual KWin. Use focused `cargo t -p <crate> [filter]` while iterating.
 The runner enforces 5 seconds per case and 60 seconds per run; never raise deadlines to hide failures.
 Reuse shared `target/`, static SDL under `target/sdl` and the same `pxui/tools/cc-stack.sh`
 linker in both workspaces. Keep the default executable stack and `PXUI_CONSUMER_DEFAULT_STACK=1`.
@@ -24,9 +25,11 @@ slow cases before merging. PR CI runs the Rust checks.
 
 - `lw_sqlite`: system SQLite FFI, statement lifetimes and transaction rollback; no Apple dependency.
 - `lw_core`: models, SQLite repositories, FTS5/BM25, import, cache and playback policy.
-- `lw_apple_sys`: native Apple FFI, bookmarks, playback, preferences and coordinated file services.
+- `lw_apple_sys`: native Apple FFI, bookmarks, playback, preferences and coordinated file services. `src/linux` has the
+  same C interface over GStreamer, GIO, libsecret, GdkPixbuf and libcurl.
 - `lw_ui`: screens, app bodies, theme/motion tokens and navigation state through public pxui.
-- `lw_bin`: executable, controller and library/files/artwork workers; GPU policy adapter.
+- `lw_bin`: executable, controller and library/files/artwork workers; GPU policy adapter. `host.rs` is
+  the window host: pxui_sdl on Apple, pxui_wayland on Linux with the same callback contract.
 - `pxui`: pinned framework submodule; read its AGENTS.md before editing it.
 - `localwave/`: app resources (assets, fonts, demo library, reference fixture, entitlements);
   `Tests/LocalWaveDataTests/Fixtures`: shared media fixtures.
@@ -44,7 +47,8 @@ Allowed production dependencies (plus std):
 - `lw_core`: `lw_sqlite`; Apple import fixtures use `lw_apple_sys` only in dev-dependencies.
 - `lw_apple_sys`: `file_access_sys`, `lw_sqlite` (existing public re-export); `cc` for native builds.
 - `lw_ui`: `lw_core`, public `pxui`, `input`; no private engine/GPU imports or unsafe code.
-- `lw_bin`: application crates including `lw_sqlite`, `pxui`, `pxui_sdl`, `pxui_host`, `input`, `mem_sys`.
+- `lw_bin`: application crates including `lw_sqlite`, `pxui`, `pxui_host`, `input`, `mem_sys`, and
+  `pxui_sdl` (Apple) or `pxui_wayland` (Linux).
   Keep `ogpu_*` out of every dependency section; native texture checks belong to pxui_host.
 
 ## Performance contract
@@ -74,6 +78,13 @@ native items before installation; headless hosts service the main run loop. No I
 
 Specific lifetime, cancellation, transaction and handoff contracts live in module `//!` comments.
 Keep current library/player snapshots immutable across delivery and retire replaced storage on workers.
+
+## Linux
+
+Window tests need `LOCALWAVE_TEST_COMPOSITOR=1` inside `tools/headless.sh`; never open test windows on the desktop or play
+audible sound (`LW_AUDIO_FAKESINK=1`). A hidden, minimised or covered window gets `Control` instead of `Frame`, so
+playback and media keys must not depend on drawing. The app id is the window title and must match
+`packaging/LocalWave.desktop`. Test builds link the counting libpxui; `make build` links pxui statically.
 
 ## Data compatibility
 

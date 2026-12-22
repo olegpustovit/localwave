@@ -4,10 +4,37 @@ CARGOFLAGS = $(if $(filter release,$(PROFILE)),--release)
 # COUNTING=1 (set by `performance`) builds the counting libpxui and app: the zero-allocation checks count both sides of the ABI.
 # Shipping builds leave it empty and keep the system allocator.
 COUNTING ?=
+comma = ,
 PRODUCTS = target/$(if $(filter release,$(PROFILE)),release,debug)
 
-.PHONY: lib build bundle sign notarize install check performance compositor-smoke soak soak-smoke ios-build ios-run
+.PHONY: lib build bundle sign notarize install check check-counting performance compositor-smoke soak soak-smoke ios-build ios-run
 
+ifeq ($(shell uname -s),Linux)
+PREFIX ?= $(HOME)/.local
+# Runs the window tests off the desktop.
+HEADLESS ?= tools/headless.sh
+ICONS = localwave/Assets.xcassets/MacAppIcon.appiconset
+
+# pxui is linked in, so the installed program is one file. The empty RUSTFLAGS drops the test builds' library paths.
+build:
+	@test -e pxui/Cargo.toml || git submodule update --init pxui
+	RUSTFLAGS= cargo build --locked $(CARGOFLAGS) -p lw_bin --bin localwave --features static$(if $(COUNTING),$(comma)counting)
+
+install: build
+	install -sDm755 $(PRODUCTS)/localwave '$(DESTDIR)$(PREFIX)/bin/localwave'
+	install -Dm644 packaging/LocalWave.desktop '$(DESTDIR)$(PREFIX)/share/applications/LocalWave.desktop'
+	sed -i 's|^Exec=.*|Exec="$(PREFIX)/bin/localwave"|' '$(DESTDIR)$(PREFIX)/share/applications/LocalWave.desktop'
+	for size in 16x16 32x32 128x128 256x256 512x512; do \
+	  install -Dm644 "$(ICONS)/icon_$$size.png" \
+	    '$(DESTDIR)$(PREFIX)'/share/icons/hicolor/$$size/apps/LocalWave.png || exit 1; \
+	done
+
+check: check-counting
+	python3 tools/test_split_rs.py
+	desktop-file-validate packaging/LocalWave.desktop
+	$(HEADLESS) cargo t -p lw_sqlite -p lw_core -p lw_apple_sys -p lw_ui -p lw_bin
+	tools/check-pxui-remote.sh
+else
 target/sdl/lib/libSDL3.a:
 	packaging/build-sdl-macos.sh
 
@@ -33,14 +60,18 @@ install: bundle
 	mkdir -p '$(APPDIR)'
 	ditto target/bundle/LocalWave.app '$(APPDIR)/LocalWave.app'
 
-check: target/sdl/lib/libSDL3.a
+check: target/sdl/lib/libSDL3.a check-counting
 	python3 packaging/test_ios.py
 	python3 tools/test_split_rs.py
 	cargo t -p lw_sqlite -p lw_core -p lw_apple_sys -p lw_ui -p lw_bin
-	@# Shipping builds keep the system allocator: no normal dependency may turn on mem_sys/counting (only COUNTING=1 does).
+	tools/check-pxui-remote.sh
+
+endif
+
+# Shipping builds keep the system allocator: no normal dependency may turn on mem_sys/counting (only COUNTING=1 does).
+check-counting:
 	@! cargo tree --locked -q --workspace --target all -e normal,features -i mem_sys --prefix none | grep -qx 'mem_sys feature "counting"' \
 	  || { echo 'check: a normal dependency enables mem_sys/counting in the shipping build' >&2; exit 1; }
-	tools/check-pxui-remote.sh
 
 performance: PROFILE = release
 performance: COUNTING = 1
