@@ -454,6 +454,21 @@ mod tests {
         assert_eq!(player.snapshot().queued, [3, 0, 0]);
         player.stop();
         assert_eq!(player.snapshot().queued, [0; 3]);
+
+        // No VBR header: the duration arrives after preparation, also while paused.
+        let headerless = fixture.with_file_name("headerless.mp3");
+        let item = Prepared::open(&headerless, 9, 9, false, &AtomicBool::new(false)).unwrap();
+        player.replace(2, item).unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(1);
+        while (player.snapshot().duration - 2.0).abs() > 0.2 {
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::yield_now();
+        }
+        let version = crate::waveform::version(&headerless, &headerless, false).unwrap();
+        let peaks = crate::waveform::decode(&version, &AtomicBool::new(false)).unwrap();
+        assert!(peaks.unwrap().iter().filter(|peak| **peak > 0.5).count() > 400);
+        let tags = crate::audio::read(&headerless, false, &AtomicBool::new(false)).unwrap();
+        assert!(tags.bit_depth.is_none_or(|bits| bits == 0));
     }
 
     #[cfg(target_os = "linux")]

@@ -110,7 +110,11 @@ int lw_scan_next(void *raw, LWScanEntry *out, char **error) {
             }
             if (!under(target, scan->root) || excluded(scan, target)) continue;
             if (stat(target, &st)) goto bad;
-        } else if (S_ISDIR(st.st_mode) && !package(name) && !push(scan, path)) goto bad;
+        } else if (S_ISDIR(st.st_mode) && !package(name) && !push(scan, path)) {
+            // A drive's root-only lost+found must not hide the rest of the music.
+            if (errno == EACCES) continue;
+            goto bad;
+        }
         if (!S_ISREG(st.st_mode) && !S_ISDIR(st.st_mode)) continue;
         const char *relative = path + strlen(scan->root);
         if (*relative == '/') ++relative;

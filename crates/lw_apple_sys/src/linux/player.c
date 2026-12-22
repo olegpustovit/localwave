@@ -6,6 +6,8 @@
 
 #define PCM "audio/x-raw,format=F32LE,layout=interleaved,rate=48000,channels=2"
 #define LEAD (190 * GST_MSECOND)
+// Two seconds of pump passes.
+#define DURATION_QUERIES 200
 // A seek waits this long at most for the output to restart after the one before it, so a slow stream can still be left.
 #define SEEK_HOLD (250 * G_TIME_SPAN_MILLISECOND)
 
@@ -20,6 +22,7 @@ typedef struct Item {
     double duration;
     // Only the pump touches decoder progress once an item is installed.
     gboolean loading, decoding, fed, eos, seek;
+    unsigned queries;
     double offset;
     GstClockTime start, end;
 } Item;
@@ -106,7 +109,8 @@ void *lw_player_prepare(const char *path, uint64_t token, uint64_t occurrence, i
     reason = "The audio file could not be decoded";
     if (!item->decoder || !item->sink || !uri) goto failed;
     gst_object_ref_sink(item->sink);
-    g_object_set(item->sink, "caps", caps, "sync", FALSE, "max-buffers", 8u, NULL);
+    // Parsers need about a second of frames to estimate a duration that no header gives.
+    g_object_set(item->sink, "caps", caps, "sync", FALSE, "max-buffers", 60u, NULL);
     g_object_set(item->decoder, "flags", 2, "uri", uri, "audio-sink", item->sink, NULL);
     item->bus = gst_element_get_bus(item->decoder);
     if (remote) return item;
@@ -256,6 +260,14 @@ static void service_item(Player *p, Item *item) {
             push(p, 5, NULL);
         }
     }
+    // Without a VBR header the parser estimates the duration only after several frames.
+    gint64 estimate;
+    if (item->duration <= 0 && item->queries < DURATION_QUERIES && ++item->queries &&
+        gst_element_query_duration(item->decoder, GST_FORMAT_TIME, &estimate) && estimate > 0) {
+        g_autoptr(GMutexLocker) lock = g_mutex_locker_new(&p->lock);
+        item->duration = (double)estimate / GST_SECOND;
+        if (item == p->items[0]) push(p, 4, item);
+    }
     if (item->decoding) return;
     item->decoding = TRUE;
     if (gst_element_set_state(item->decoder, GST_STATE_PLAYING) != GST_STATE_CHANGE_FAILURE) return;
@@ -352,7 +364,8 @@ static gpointer pump(gpointer raw) {
         gboolean loading = FALSE;
         for (unsigned i = 0; i < count; i++) {
             service_item(p, items[i]);
-            loading |= !items[i]->status;
+            loading |= !items[i]->status ||
+                (items[i]->status == 1 && items[i]->duration <= 0 && items[i]->queries < DURATION_QUERIES);
         }
         gboolean failure = error_pending(p->bus);
         gboolean run = playing && item && item->status == 1 && !failure;
@@ -407,7 +420,7 @@ static gpointer pump(gpointer raw) {
                 p->flush = TRUE;
                 state(p, 1);
                 continue;
-            } else if (clocked) state(p, 2);
+            } else state(p, clocked ? 2 : 1);
             if (clocked) {
                 restarting = 0;
                 if (p->seek) continue;

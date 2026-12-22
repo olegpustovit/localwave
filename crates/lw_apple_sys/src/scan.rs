@@ -180,6 +180,13 @@ mod tests {
         .unwrap();
         std::os::unix::fs::symlink(root.join("missing.flac"), root.join("dangling.flac")).unwrap();
         std::os::unix::fs::symlink("/etc/hosts", root.join("outside.flac")).unwrap();
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let blocked = root.join("lost+found");
+            std::fs::create_dir(&blocked).unwrap();
+            std::fs::set_permissions(&blocked, std::fs::Permissions::from_mode(0o000)).unwrap();
+        }
         let data = crate::bookmarks::create(&root).unwrap();
         let access = Access::resolve(&data).unwrap();
         let excluded = [

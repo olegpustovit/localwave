@@ -118,10 +118,13 @@ static void discover(Audio *a, const char *path) {
         GstClockTime duration = gst_discoverer_info_get_duration(info);
         if (GST_CLOCK_TIME_IS_VALID(duration)) a->numbers[0] = (double)duration / GST_SECOND;
         a->numbers[1] = gst_discoverer_audio_info_get_sample_rate(audio);
-        a->numbers[2] = gst_discoverer_audio_info_get_depth(audio);
         a->numbers[6] = gst_discoverer_audio_info_get_bitrate(audio);
         g_autoptr(GstCaps) caps = gst_discoverer_stream_info_get_caps(streams->data);
         if (caps) a->text[5] = gst_pb_utils_get_codec_description(caps);
+        // A lossy codec has no bit depth; the discoverer reports its decoder's output.
+        const char *codec = caps ? gst_structure_get_name(gst_caps_get_structure(caps, 0)) : "";
+        if (!strcmp(codec, "audio/x-flac") || !strcmp(codec, "audio/x-alac") || !strcmp(codec, "audio/x-raw"))
+            a->numbers[2] = gst_discoverer_audio_info_get_depth(audio);
         if (a->text[5]) a->lengths[5] = strlen(a->text[5]);
         tags(a, gst_discoverer_stream_info_get_tags(streams->data));
         GstDiscovererStreamInfo *root = gst_discoverer_info_get_stream_info(info);

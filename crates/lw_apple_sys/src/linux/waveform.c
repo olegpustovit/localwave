@@ -66,8 +66,14 @@ static int decode(GstElement *pipeline, GstAppSink *sink, int (*cancelled)(void 
             continue;
         }
         deadline = g_get_monotonic_time() + 3 * G_USEC_PER_SEC;
-        if (!duration && (!gst_element_query_duration(pipeline, GST_FORMAT_TIME, &duration) || duration <= 0))
-            return 2;
+        // Without a VBR header the parser estimates the duration only after several frames.
+        for (int i = 0; !duration && i < 50 && !cancelled(user); i++) {
+            if (!gst_element_query_duration(pipeline, GST_FORMAT_TIME, &duration) || duration <= 0) {
+                duration = 0;
+                g_usleep(10000);
+            }
+        }
+        if (!duration) return 2;
         if (!accumulate(sample, duration, peaks, error)) return 0;
     }
     if (!duration) return 2;
@@ -94,7 +100,7 @@ int lw_waveform_decode(const char *path, int known, const LWFileInfo *expected,
     if (!pipeline || !sink || !uri) return fail(error, "Could not configure waveform reader");
     gst_object_ref_sink(sink);
     g_autoptr(GstCaps) caps = gst_caps_from_string("audio/x-raw,format=F32LE,layout=interleaved");
-    g_object_set(sink, "sync", FALSE, "max-buffers", 4u, "caps", caps, NULL);
+    g_object_set(sink, "sync", FALSE, "max-buffers", 60u, "caps", caps, NULL);
     g_object_set(pipeline, "flags", 2, "uri", uri, "audio-sink", sink, NULL);
     int result = decode(pipeline, GST_APP_SINK(sink), cancelled, user, peaks, error);
     gst_element_set_state(pipeline, GST_STATE_NULL);

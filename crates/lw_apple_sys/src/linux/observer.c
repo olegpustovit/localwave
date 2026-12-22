@@ -44,6 +44,7 @@ static gboolean walk(Observer *o, int fd, GHashTable *dirs, GChecksum *sum) {
         } else if (e->fts_info == FTS_D) {
             int wd = inotify_add_watch(fd, e->fts_path, IN_ONLYDIR | IN_CREATE | IN_CLOSE_WRITE |
                 IN_ATTRIB | IN_DELETE | IN_MOVE | IN_DELETE_SELF | IN_MOVE_SELF);
+            if (wd < 0 && errno == EACCES && e->fts_level) continue;
             if (wd < 0) { ok = FALSE; break; }
             g_hash_table_insert(dirs, GINT_TO_POINTER(wd), g_strdup(e->fts_path));
         }
