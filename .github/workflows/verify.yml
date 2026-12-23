@@ -106,7 +106,7 @@ jobs:
       - name: Install Vulkan software driver and validation
         run: |
           sudo apt-get update
-          sudo apt-get install -y libvulkan-dev mesa-vulkan-drivers vulkan-validationlayers libdbus-1-dev glslang-tools spirv-tools
+          sudo apt-get install -y libvulkan-dev mesa-vulkan-drivers vulkan-validationlayers libdbus-1-dev libfontconfig-dev fonts-noto-color-emoji glslang-tools spirv-tools
       - name: Check headless core and the native renderer oracle
         working-directory: pxui
         run: |
