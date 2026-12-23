@@ -1,7 +1,9 @@
-Music servers now sync by themselves.
+Add a music server from the Mac sidebar.
 
-Just open the app: your server syncs on launch and whenever you come back to it, with progress shown under Folders ("Syncing…", "Server is still scanning…" or an error). A library stuck at ~100 songs fills up to the full catalog within a few seconds, no Rescan needed.
+On the Mac, the button under Sources now opens a menu for a folder, some files or a server (OpenSubsonic/Navidrome). Before, it opened the file picker and there was no way to reach the server form.
 
-Settings now shows the version and build (this is 1.0.1 (22)) so you can confirm the update.
+iPhone and iPad: the same server form is under Folders, +. This build also updates the UI framework, so please report anything that looks or scrolls differently.
+
+Settings shows 1.0.1 (24).
 
 Known limit: the server password field shows the text while typing.
