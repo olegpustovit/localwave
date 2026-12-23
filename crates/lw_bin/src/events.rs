@@ -42,6 +42,21 @@ impl FileDrop {
         event: &mut HostEvent,
         user: Option<i64>,
     ) -> Option<Result<DroppedFiles, &'static str>> {
+        // The library stores paths as text: leave out names that are not UTF-8 and keep the rest.
+        if let HostEvent::FilesDroppedBytes { position, paths } = event {
+            let paths: Vec<_> = std::mem::take(paths)
+                .into_iter()
+                .filter_map(|path| String::from_utf8(path).ok())
+                .collect();
+            *event = HostEvent::FilesDropped {
+                position: *position,
+                paths: if paths.is_empty() {
+                    Err("No dropped path is UTF-8".into())
+                } else {
+                    Ok(paths)
+                },
+            };
+        }
         if matches!(
             event,
             HostEvent::FileDragMoved(_) | HostEvent::FilesDropped { .. }
@@ -200,6 +215,19 @@ mod tests {
             );
             assert!(!drop.hovered());
         }
+        let bytes = |paths| HostEvent::FilesDroppedBytes {
+            position: (10.0, 20.0),
+            paths,
+        };
+        let bad = b"/bad\xff.flac".to_vec();
+        assert_eq!(
+            drop.event(&mut bytes(vec![b"/ok.flac".to_vec(), bad.clone()]), None)
+                .unwrap()
+                .unwrap()
+                .paths,
+            [std::path::PathBuf::from("/ok.flac")]
+        );
+        assert!(drop.event(&mut bytes(vec![bad]), None).unwrap().is_err());
         drop.event(&mut HostEvent::FileDragMoved((1.0, 2.0)), None);
         let mut batch = completed(Ok(vec!["/first.flac".into()]));
         assert_eq!(
