@@ -16,4 +16,7 @@ until [ -S "$XDG_RUNTIME_DIR/localwave-test" ]; do
   sleep 0.1
 done
 unset DISPLAY
+# Headless Weston stamps frames with CLOCK_MONOTONIC_RAW, but Mesa's FIFO mode schedules them by CLOCK_MONOTONIC. The two
+# drift apart, and a frame is then held for that long. Mailbox sends no schedule; frame callbacks still pace the window.
+export MESA_VK_WSI_PRESENT_MODE=mailbox
 WAYLAND_DISPLAY=localwave-test LOCALWAVE_TEST_COMPOSITOR=1 dbus-run-session -- "$@"
