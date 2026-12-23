@@ -6,7 +6,7 @@
 A virtual kwin_wayland at 1.25 scale, a private session bus, temporary XDG directories and a silent audio
 sink. The program is driven as a user's desktop would: a file-chooser portal answers "Add folder", AT-SPI presses
 its controls, MPRIS moves playback, and KWin minimises and closes its window.
-Needs kwin_wayland, ffmpeg and python3-gobject.
+Needs kwin_wayland, kscreen-doctor, ffmpeg and python3-gobject.
 """
 import argparse, os, pathlib, shutil, subprocess, sys, tempfile, threading, time
 from gi.repository import Gio, GLib
@@ -57,10 +57,13 @@ class Desktop:
         threading.Thread(target=loop.run, daemon=True).start()
         environment = dict(os.environ, KWIN_SCREENSHOT_NO_PERMISSION_CHECKS="1")
         self.kwin = subprocess.Popen(
-            ["kwin_wayland", "--virtual", "--width", "2000", "--height", "1250", "--scale", "1.25", "--no-lockscreen",
+            ["kwin_wayland", "--virtual", "--width", "2000", "--height", "1250", "--no-lockscreen",
              "--no-global-shortcuts", "--socket", "lw-e2e"], env=environment, stdout=subprocess.DEVNULL,
             stderr=open(root / "kwin.log", "w"))
         until("KWin", lambda: self.owner("org.kde.KWin") and (root / "run/lw-e2e").exists())
+        # KWin's virtual output ignores --scale.
+        subprocess.run(["kscreen-doctor", "output.1.scale.1.25"], check=True, timeout=20, stdout=subprocess.DEVNULL,
+                       env=dict(environment, WAYLAND_DISPLAY="lw-e2e", QT_QPA_PLATFORM="wayland"))
 
     def choose(self, bus, sender, path, interface, method, arguments, invocation):
         options = arguments.unpack()[2]

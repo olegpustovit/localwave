@@ -374,6 +374,7 @@ dependencies = [
  "cosmic-text",
  "font_sys",
  "pxui_types",
+ "skrifa 0.40.0",
  "swash",
 ]
 
