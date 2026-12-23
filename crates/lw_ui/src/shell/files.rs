@@ -1025,16 +1025,14 @@ fn folder_page(
                         ),
                         None if entry.audio => {
                             // Not imported yet: Swift imports on play; here the row offers Import.
-                            if ui
-                                .button(
-                                    "import-file",
-                                    "Import",
-                                    &PLATE
-                                        .size(Size::Px(72.0), Size::Px(36.0))
-                                        .disabled(files.busy),
-                                )
-                                .clicked
-                            {
+                            let import = ui.button(
+                                "import-file",
+                                "Import",
+                                &PLATE
+                                    .size(Size::Px(72.0), Size::Px(36.0))
+                                    .disabled(files.busy),
+                            );
+                            if import.clicked {
                                 *intent = Some(Intent::Files(Request::ImportPath {
                                     user: location.user,
                                     source: location.source,
