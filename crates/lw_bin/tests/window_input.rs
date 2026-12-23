@@ -896,11 +896,9 @@ fn worker_artwork_uploads_render_warm_and_refresh_without_replaying_covers() {
         );
         // The first ten clocks visit every digit before measuring the warm glyph/image paths.
         if frame >= 10 {
-            // pxui's Vulkan queue keeps its last 16 GPU times; the 17th draw grows that list to its final size.
-            let history = cfg!(target_os = "linux") && frame == 16;
             assert_eq!(
                 mem_sys::local_alloc_count(),
-                if history { 1 } else { 0 },
+                0,
                 "warm artwork build, glyphs, image wrappers and native draw"
             );
         }
