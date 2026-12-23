@@ -42,7 +42,10 @@ jobs:
 
   linux:
     runs-on: ubuntu-latest
-    container: fedora:45
+    # Privileged so the ordinary test user below may create namespaces (a mount test and the image decoder's sandbox).
+    container:
+      image: fedora:45
+      options: --privileged
     timeout-minutes: 15
     steps:
       - name: Install build dependencies (README, Linux)
@@ -51,16 +54,25 @@ jobs:
             wayland-devel libxkbcommon-devel dbus-devel vulkan-headers vulkan-loader-devel sqlite-devel \
             gstreamer1-devel gstreamer1-plugins-base-devel glib2-devel gdk-pixbuf2-devel libsecret-devel libcurl-devel \
             gstreamer1-plugins-good gstreamer1-plugin-libav fontconfig google-noto-sans-cjk-vf-fonts \
+            google-noto-sans-arabic-vf-fonts google-noto-sans-devanagari-vf-fonts util-linux shadow-utils \
             mesa-vulkan-drivers mesa-dri-drivers weston dbus-daemon desktop-file-utils
       - uses: actions/checkout@v4
         with:
           submodules: true
           fetch-depth: 0
       - run: git config --global --add safe.directory '*'
+      # Root ignores file permissions, which the storage tests rely on.
+      - name: Hand the checkout to an ordinary user
+        run: |
+          if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
+            echo 0 > /proc/sys/kernel/apparmor_restrict_unprivileged_userns
+          fi
+          useradd -m tester
+          chown -R tester .
       - name: Build the installable program
-        run: make install PREFIX="$PWD/target/prefix"
+        run: runuser -u tester -- env HOME=/home/tester make install PREFIX="$PWD/target/prefix"
       - name: Check the crates and the Wayland window
-        run: LW_AUDIO_FAKESINK=1 make check
+        run: runuser -u tester -- env HOME=/home/tester LW_AUDIO_FAKESINK=1 make check
 
   pxui:
     runs-on: macos-26
