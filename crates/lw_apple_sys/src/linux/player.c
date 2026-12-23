@@ -5,7 +5,8 @@
 #include <sys/stat.h>
 
 #define PCM "audio/x-raw,format=F32LE,layout=interleaved,rate=48000,channels=2"
-#define LEAD (190 * GST_MSECOND)
+// Covers the sink's 200 ms buffer plus a Bluetooth device's latency; volume applies after this queue.
+#define LEAD GST_SECOND
 // Two seconds of pump passes.
 #define DURATION_QUERIES 200
 // A seek waits this long at most for the output to restart after the one before it, so a slow stream can still be left.
