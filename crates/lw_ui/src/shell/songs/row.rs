@@ -76,7 +76,8 @@ pub(in crate::shell) fn equalizer(ui: &mut Ui, playing: bool, visible: bool, id:
     });
 }
 
-pub(in crate::shell) fn availability(ui: &mut Ui, row: Row<'_>, visible: bool) {
+/// `step` is the song's download progress (`Downloads::step`).
+pub(in crate::shell) fn availability(ui: &mut Ui, row: Row<'_>, step: Option<u8>, visible: bool) {
     if row.blocked {
         // Swift's blocked glyph: a tertiary 1.5-point outline with a 2-point bar along its foot
         let root = ui.node(
@@ -94,13 +95,15 @@ pub(in crate::shell) fn availability(ui: &mut Ui, row: Row<'_>, visible: bool) {
         });
         return ui.set_state(&root, -1);
     }
-    glyph(ui, (row.state, row.availability, row.pinned), visible);
+    glyph(ui, (row.state, row.availability, row.pinned), step, visible);
 }
 
-/// Swift's LWStateGlyph from its three inputs; Files rows share it.
+/// Swift's LWStateGlyph from its three inputs; Files rows share it. A song waiting for its offline copy is a still accent
+/// outline; it blinks while the server is asked and fills from its foot as the song arrives.
 pub(in crate::shell) fn glyph(
     ui: &mut Ui,
     (state, available, pinned): (lw_core::FileState, Option<lw_core::FileAvailability>, bool),
+    step: Option<u8>,
     visible: bool,
 ) {
     use lw_core::{FileAvailability, FileState};
@@ -109,6 +112,7 @@ pub(in crate::shell) fn glyph(
         Node::stack().w_px(10.0).h_px(10.0).role(Role::Image),
     );
     let label = match state {
+        FileState::CopyPending if step.is_none() => "Waiting for its offline copy",
         FileState::CopyPending => "Preparing offline copy",
         FileState::Failed => "File unavailable — retry",
         _ => match available {
@@ -180,48 +184,47 @@ pub(in crate::shell) fn glyph(
                     Fill::new(ink).fractional(),
                 );
             }
+            if state == FileState::CopyPending
+                && let Some(step) = step
+            {
+                let filled = 10.0 * f32::from(step) / f32::from(crate::Downloads::STEPS);
+                paint.fill(
+                    Rect::new(x, y + 10.0 - filled, 10.0, filled),
+                    Fill::new(accent).fractional(),
+                );
+            }
             if state == FileState::Failed {
                 paint.line((x + 1.0, y + 9.0), (x + 9.0, y + 1.0), Stroke::new(accent));
             }
         }
     });
-    if state == FileState::CopyPending {
+    if state == FileState::CopyPending && step == Some(0) {
         use pxui::{Keyframes, ui::Keyframe};
         let active = visible && !ui.tokens().reduced_motion;
         let changed = ui.state(&root, -1) != i64::from(active);
         ui.set_state(&root, i64::from(active));
         ui.within(&root, &mut |ui| {
-            for (index, key) in ["left", "right"].into_iter().enumerate() {
-                let half = ui.view_of(key, &0, |ui| {
-                    let fill = ui.node("fill", Node::column().w(Size::Grow).h(Size::Grow));
-                    let accent = Rgba::token(ColorToken::ACCENT);
-                    ui.canvas(&fill, move |paint, rect| {
-                        paint.fill(
-                            Rect::new(rect.x + index as f32 * 5.0, rect.y, 5.0, 10.0),
-                            Fill::new(accent).fractional(),
-                        )
-                    });
+            let asked = ui.view_of("asked", &0, |ui| {
+                let fill = ui.node("fill", Node::column().w(Size::Grow).h(Size::Grow));
+                let accent = Rgba::token(ColorToken::ACCENT);
+                ui.canvas(&fill, move |paint, rect| {
+                    paint.fill(rect, Fill::new(accent).fractional())
                 });
-                if changed {
-                    let curve = crate::motion::steps(1, 0.5);
-                    if active {
-                        ui.animate_keys(
-                            &half,
-                            &[
-                                Keyframe::opacity(0.0, 1.0).curve(curve),
-                                Keyframe::opacity(0.5, 0.0).curve(curve),
-                                Keyframe::opacity(1.0, 1.0).curve(curve),
-                            ],
-                            &BLINK_LOOP.offset(index as f32 * 0.5),
-                        );
-                    } else {
-                        ui.animate_keys(
-                            &half,
-                            &[Keyframe::opacity(0.0, if index == 0 { 1.0 } else { 0.0 })
-                                .curve(curve)],
-                            &Keyframes::DEFAULT,
-                        );
-                    }
+            });
+            if changed {
+                let clear = Keyframe::opacity(0.0, 0.0);
+                if active {
+                    ui.animate_keys(
+                        &asked,
+                        &[
+                            clear,
+                            Keyframe::opacity(0.5, 0.5),
+                            Keyframe::opacity(1.0, 0.0),
+                        ],
+                        &BLINK_LOOP,
+                    );
+                } else {
+                    ui.animate_keys(&asked, &[clear], &Keyframes::DEFAULT);
                 }
             }
         });
@@ -236,7 +239,7 @@ pub(super) struct Rows<'a> {
     pub(super) table: &'a SongTable,
     pub(super) state: &'a ShellState,
     pub(super) player: &'a PlayerView<'a>,
-    pub(super) widths: [f32; 8],
+    pub(super) widths: [f32; 7],
     pub(super) density: f32,
     pub(super) revision: u64,
     pub(super) numbered: bool,
@@ -309,7 +312,8 @@ impl Rows<'_> {
         let visual_revision = if active_mark {
             // its marks pause out of view: the list rebuilds the row every frame (`ListState::LIVE`, set from this next frame)
             state.song_live.borrow_mut().1.push(index);
-            crate::hash((revision, current && player.playing, visible))
+            let step = player.downloads.step(row.id);
+            crate::hash((revision, current && player.playing, visible, step))
         } else {
             revision
         };
@@ -347,10 +351,8 @@ impl Rows<'_> {
                         let y = layout.y(baseline(column));
                         let left = if column == Column::Number { 32.0 } else { 8.0 };
                         ui.label_at(
-                            [
-                                "#", "title", "artist", "album", "format", "state", "time",
-                                "actions",
-                            ][column as usize]
+                            ["#", "title", "artist", "album", "state", "time", "actions"]
+                                [column as usize]
                                 .into(),
                             Rect {
                                 x: x + if column == Column::Time {
@@ -397,7 +399,9 @@ impl Rows<'_> {
             if widths[Column::State as usize] > 0.0 {
                 let x = widths[..Column::State as usize].iter().sum::<f32>() + 8.0;
                 let pending = row.state == lw_core::FileState::CopyPending;
+                let step = player.downloads.step(row.id).filter(|_| pending);
                 let glyph = (
+                    step,
                     row.blocked,
                     row.state as u8,
                     row.availability.map(|value| value as u8),
@@ -410,7 +414,7 @@ impl Rows<'_> {
                     if !pending {
                         ui.retain_palette_paint();
                     }
-                    availability(ui, row, visible);
+                    availability(ui, row, step, visible);
                 });
                 ui.set_node_layout(
                     &mark,
@@ -434,7 +438,7 @@ impl Rows<'_> {
                     }
                 }
             }
-            let x = widths[..7].iter().sum::<f32>();
+            let x = widths[..Column::Actions as usize].iter().sum::<f32>();
             {
                 // placed itself: a positioning column per row is a node per fresh row
                 let more = ui.icon_button(

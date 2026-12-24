@@ -27,12 +27,12 @@ const TITLES: pxui::Button = pxui::Button::DEFAULT
     .label(TEXT_20.grow().color(INK))
     .detail_label(CAPTION.grow().h_px(18.2))
     .name("Save queue as playlist");
-/// Clear up next (`localwave-button` / `ROW`): a 52-point row, its 16-point secondary text 26 in.
+/// Clear up next (`localwave-button` / `ROW`): a 52-point row, its 16-point secondary text 16 in, under the covers.
 const CLEAR_UP_NEXT: pxui::Button = pxui::Button::DEFAULT
     .variant(variant::ROW)
     .size(Size::Grow, Size::Px(52.0))
     .align(Justify::Start)
-    .pad(Edges::new(26.0, 0.0, 0.0, 0.0))
+    .pad(Edges::new(16.0, 0.0, 0.0, 0.0))
     .label(TEXT_16.grow().color(SECONDARY));
 /// The queue sheet: a bottom modal of the content area's width, dismissed by a downward drag with UIKit's thresholds.
 const QUEUE_SHEET: Overlay = Overlay::DEFAULT
@@ -129,202 +129,199 @@ pub(super) fn queue_sheet(
     let cap = (content.h * 0.86 - 33.0).max(0.0) + 33.0;
     let height = wanted.ceil().min(cap);
     let width = content.w;
-    let open = ui
-        .modal("queue-sheet", &QUEUE_SHEET.max_h_px(cap), |ui| {
-            ui.column(Node::column().w(Size::Grow).h_px(height), |ui| {
-                let handle = container(
+    let open = ui.modal("queue-sheet", &QUEUE_SHEET.max_h_px(cap), |ui| {
+        ui.column(Node::column().w(Size::Grow).h_px(height), |ui| {
+            let handle = container(
+                ui,
+                "queue-handle",
+                Axis::Stack,
+                Size::Grow,
+                Size::Px(13.0),
+                &PAPER_FILL,
+            );
+            ui.canvas(&handle, move |paint, rect| {
+                paint.fill(
+                    Rect::new(rect.x + (rect.w - 36.0) * 0.5, rect.y + 8.0, 36.0, 5.0),
+                    Fill::new(Rgba::token(LINE)),
+                );
+            });
+            ui.row(
+                Node::row()
+                    .w(Size::Grow)
+                    .h_px(66.2)
+                    .padding(Edges::new(16.0, 12.0, 6.0, 8.0)),
+                |ui| {
+                    // Swift reaches Save as list from this header's context menu and an a11y action.
+                    let empty = queue.is_none_or(|queue| queue.entries.is_empty());
+                    let titles = ui.button(
+                        "queue-titles",
+                        "Queue",
+                        &TITLES.detail(player.queue_from).disabled(empty),
+                    );
+                    if titles.clicked || titles.secondary {
+                        *intent = Some(Intent::NamePlaylist);
+                    }
+                    if ui
+                        .icon_button(
+                            "close-queue",
+                            icon_sized(Icon::Clear, 22.0),
+                            "Close queue",
+                            &ICON_44.look(&ICON_LOOKS),
+                        )
+                        .clicked
+                    {
+                        *intent = Some(Intent::CloseQueue);
+                    }
+                },
+            );
+            if state.playlist_editing {
+                ui.label(
+                    "Save all tracks in queue order; duplicates are included once.",
+                    TEXT_12.grow().h_px(32.0).color(SECONDARY),
+                );
+                let row = container(
                     ui,
-                    "queue-handle",
-                    Axis::Stack,
+                    "playlist-editor",
+                    Axis::Row,
                     Size::Grow,
-                    Size::Px(13.0),
+                    Size::Px(44.0),
                     &PAPER_FILL,
                 );
-                ui.canvas(&handle, move |paint, rect| {
-                    paint.fill(
-                        Rect::new(rect.x + (rect.w - 36.0) * 0.5, rect.y + 8.0, 36.0, 5.0),
-                        Fill::new(Rgba::token(LINE)),
+                ui.within(&row, &mut |ui| {
+                    let field = ui.node(
+                        "playlist-name-field",
+                        Node::DEFAULT.w(Size::Grow).h(Size::Grow),
+                    );
+                    ui.within(&field, &mut |ui| {
+                        if let Some(value) = ui
+                            .text_field(
+                                "playlist-name",
+                                state.playlist_name.as_str(),
+                                &PLAYLIST_NAME,
+                            )
+                            .changed
+                        {
+                            *intent = Some(
+                                Query::new(value)
+                                    .map_or(Intent::PlaylistNameTooLong, Intent::EditPlaylistName),
+                            );
+                        }
+                    });
+                    let valid = !state.playlist_name_too_long
+                        && !state.playlist_name.as_str().trim().is_empty()
+                        && catalog
+                            .queue
+                            .as_ref()
+                            .is_some_and(|queue| !queue.entries.is_empty());
+                    if ui
+                        .button(
+                            "create-playlist",
+                            "Create",
+                            &queue_action(60.0, "Create playlist from queue").disabled(!valid),
+                        )
+                        .clicked
+                    {
+                        *intent = Some(Intent::SaveQueue(state.playlist_name));
+                    }
+                    if ui
+                        .button(
+                            "cancel-playlist",
+                            "Cancel",
+                            &queue_action(60.0, "Cancel playlist creation"),
+                        )
+                        .clicked
+                    {
+                        *intent = Some(Intent::CancelPlaylistName);
+                    }
+                });
+                ui.label(
+                    if state.playlist_name_too_long {
+                        "Name exceeds 1,024 UTF-8 bytes. Shorten it to save."
+                    } else {
+                        ""
+                    },
+                    TEXT_12.grow().h_px(24.0).color(SECONDARY),
+                );
+            }
+            if notice {
+                ui.label(player.message, TEXT_12.grow().h_px(28.0).color(SECONDARY));
+            }
+            if let Some(song) = now {
+                now_row(ui, player, song, width);
+            }
+            ui.row(
+                Node::row()
+                    .w(Size::Grow)
+                    .h_px(46.2)
+                    .gap(4.0)
+                    .padding(Edges::ZERO.l(16.0).t(20.0).b(8.0)),
+                |ui| {
+                    ui.label("Up next", CAPTION);
+                    ui.label(
+                        queue.map_or("0", |queue| queue.count.as_str()),
+                        MONO_12.h_px(18.2).color(SECONDARY),
+                    );
+                },
+            );
+            if upcoming == 0 {
+                ui.id("queue-empty", |ui| {
+                    ui.row(
+                        Node::row()
+                            .w(Size::Grow)
+                            .h_px(96.0)
+                            .gap(8.0)
+                            .align(Align::Center)
+                            .padding(Edges::ZERO.l(16.0)),
+                        |ui| {
+                            let undo = queue.is_some_and(|queue| queue.can_undo);
+                            ui.label(
+                                if undo {
+                                    "Up next cleared."
+                                } else {
+                                    "Nothing queued."
+                                },
+                                TEXT_14.h_px(20.0).color(SECONDARY),
+                            );
+                            if undo
+                                && ui
+                                    .button(
+                                        "undo",
+                                        "Undo",
+                                        &queue_action(44.0, "Undo clear up next"),
+                                    )
+                                    .clicked
+                            {
+                                *intent = Some(Intent::UndoQueue);
+                            }
+                        },
                     );
                 });
-                ui.row(
-                    Node::row()
-                        .w(Size::Grow)
-                        .h_px(66.2)
-                        .padding(Edges::new(16.0, 12.0, 6.0, 8.0)),
-                    |ui| {
-                        // Swift reaches Save as list from this header's context menu and an a11y action.
-                        let empty = queue.is_none_or(|queue| queue.entries.is_empty());
-                        let titles = ui.button(
-                            "queue-titles",
-                            "Queue",
-                            &TITLES.detail(player.queue_from).disabled(empty),
-                        );
-                        if titles.clicked || titles.secondary {
-                            *intent = Some(Intent::NamePlaylist);
-                        }
-                        if ui
-                            .icon_button(
-                                "close-queue",
-                                icon_sized(Icon::Clear, 22.0),
-                                "Close queue",
-                                &ICON_44.look(&ICON_LOOKS),
-                            )
-                            .clicked
-                        {
-                            *intent = Some(Intent::CloseQueue);
-                        }
-                    },
-                );
-                if state.playlist_editing {
-                    ui.label(
-                        "Save all tracks in queue order; duplicates are included once.",
-                        TEXT_12.grow().h_px(32.0).color(SECONDARY),
-                    );
-                    let row = container(
-                        ui,
-                        "playlist-editor",
-                        Axis::Row,
-                        Size::Grow,
-                        Size::Px(44.0),
-                        &PAPER_FILL,
-                    );
-                    ui.within(&row, &mut |ui| {
-                        let field = ui.node(
-                            "playlist-name-field",
-                            Node::DEFAULT.w(Size::Grow).h(Size::Grow),
-                        );
-                        ui.within(&field, &mut |ui| {
-                            if let Some(value) = ui
-                                .text_field(
-                                    "playlist-name",
-                                    state.playlist_name.as_str(),
-                                    &PLAYLIST_NAME,
-                                )
-                                .changed
-                            {
-                                *intent =
-                                    Some(Query::new(value).map_or(
-                                        Intent::PlaylistNameTooLong,
-                                        Intent::EditPlaylistName,
-                                    ));
-                            }
-                        });
-                        let valid = !state.playlist_name_too_long
-                            && !state.playlist_name.as_str().trim().is_empty()
-                            && catalog
-                                .queue
-                                .as_ref()
-                                .is_some_and(|queue| !queue.entries.is_empty());
-                        if ui
-                            .button(
-                                "create-playlist",
-                                "Create",
-                                &queue_action(60.0, "Create playlist from queue").disabled(!valid),
-                            )
-                            .clicked
-                        {
-                            *intent = Some(Intent::SaveQueue(state.playlist_name));
-                        }
-                        if ui
-                            .button(
-                                "cancel-playlist",
-                                "Cancel",
-                                &queue_action(60.0, "Cancel playlist creation"),
-                            )
-                            .clicked
-                        {
-                            *intent = Some(Intent::CancelPlaylistName);
-                        }
-                    });
-                    ui.label(
-                        if state.playlist_name_too_long {
-                            "Name exceeds 1,024 UTF-8 bytes. Shorten it to save."
-                        } else {
-                            ""
+            } else {
+                ui.id("full-queue-body", |ui| {
+                    ui.column(
+                        Node::column().w(Size::Grow).h(Size::Grow).pad_x(10.0),
+                        |ui| {
+                            ui.view_of(
+                                "full-queue-rows",
+                                &(
+                                    queue.map(|queue| queue.revision),
+                                    std::sync::Arc::as_ptr(&catalog.library) as usize,
+                                    width.to_bits(),
+                                    player.artwork.map_or(0, crate::artwork::Images::revision),
+                                ),
+                                |ui| queue_rows(ui, catalog, true, player, intent),
+                            );
                         },
-                        TEXT_12.grow().h_px(24.0).color(SECONDARY),
                     );
+                });
+                if ui.button("clear", "Clear up next", &CLEAR_UP_NEXT).clicked {
+                    *intent = Some(Intent::ClearQueue);
                 }
-                if notice {
-                    ui.label(player.message, TEXT_12.grow().h_px(28.0).color(SECONDARY));
-                }
-                if let Some(song) = now {
-                    now_row(ui, player, song, width);
-                }
-                ui.row(
-                    Node::row()
-                        .w(Size::Grow)
-                        .h_px(46.2)
-                        .gap(4.0)
-                        .padding(Edges::ZERO.l(16.0).t(20.0).b(8.0)),
-                    |ui| {
-                        ui.label("Up next", CAPTION);
-                        ui.label(
-                            queue.map_or("0", |queue| queue.count.as_str()),
-                            MONO_12.h_px(18.2).color(SECONDARY),
-                        );
-                    },
-                );
-                if upcoming == 0 {
-                    ui.id("queue-empty", |ui| {
-                        ui.row(
-                            Node::row()
-                                .w(Size::Grow)
-                                .h_px(96.0)
-                                .gap(8.0)
-                                .align(Align::Center)
-                                .padding(Edges::ZERO.l(26.0)),
-                            |ui| {
-                                let undo = queue.is_some_and(|queue| queue.can_undo);
-                                ui.label(
-                                    if undo {
-                                        "Up next cleared."
-                                    } else {
-                                        "Nothing queued."
-                                    },
-                                    TEXT_14.h_px(20.0).color(SECONDARY),
-                                );
-                                if undo
-                                    && ui
-                                        .button(
-                                            "undo",
-                                            "Undo",
-                                            &queue_action(44.0, "Undo clear up next"),
-                                        )
-                                        .clicked
-                                {
-                                    *intent = Some(Intent::UndoQueue);
-                                }
-                            },
-                        );
-                    });
-                } else {
-                    ui.id("full-queue-body", |ui| {
-                        ui.column(
-                            Node::column().w(Size::Grow).h(Size::Grow).pad_x(10.0),
-                            |ui| {
-                                ui.view_of(
-                                    "full-queue-rows",
-                                    &(
-                                        queue.map(|queue| queue.revision),
-                                        std::sync::Arc::as_ptr(&catalog.library) as usize,
-                                        width.to_bits(),
-                                        player.artwork.map_or(0, crate::artwork::Images::revision),
-                                    ),
-                                    |ui| queue_rows(ui, catalog, true, player.artwork, intent),
-                                );
-                            },
-                        );
-                    });
-                    if ui.button("clear", "Clear up next", &CLEAR_UP_NEXT).clicked {
-                        *intent = Some(Intent::ClearQueue);
-                    }
-                }
-                spacer(ui, "queue-bottom", 20.0);
-            });
-        })
-        .open;
-    if !open {
+            }
+            spacer(ui, "queue-bottom", 20.0);
+        });
+    });
+    if !open.open && state.queue_visible {
         *intent = Some(Intent::CloseQueue);
     }
 }
@@ -339,7 +336,7 @@ fn now_row(ui: &mut Ui, player: &PlayerView<'_>, song: crate::catalog::Row<'_>, 
             .gap(10.0)
             .align(Align::Center)
             .role(Role::ListItem)
-            .padding(Edges::ZERO.l(24.0).r(16.0)),
+            .padding(Edges::ZERO.l(16.0).r(16.0)),
     );
     ui.a11y_name(&row, song.title);
     ui.within(&row, &mut |ui| {
@@ -388,7 +385,7 @@ pub(super) fn queue_rows(
     ui: &mut Ui,
     catalog: &Catalog,
     sheet: bool,
-    images: Option<&crate::artwork::Images>,
+    player: &PlayerView<'_>,
     intent: &mut Option<Intent>,
 ) {
     let Some(queue) = &catalog.queue else { return };
@@ -495,7 +492,7 @@ pub(super) fn queue_rows(
                                 Size::Px(m.art),
                                 &PANEL_FILL,
                             );
-                            paint_artwork(ui, &art, row, m.art, images);
+                            paint_artwork(ui, &art, row, m.art, player.artwork);
                             ui.a11y_name(&art, "Track artwork");
                             // the title over the artist, centred down the row (the metrics are the device's, so the style is built here)
                             let play = pxui::Button::DEFAULT
@@ -525,16 +522,16 @@ pub(super) fn queue_rows(
                             if ui.button("play-queued", title, &play).clicked {
                                 *intent = Some(Intent::PlayQueue(entry.id));
                             }
-                            // Swift marks songs that are not on this device, or kept offline.
-                            if let Some(row) = row
-                                .filter(|row| row.state != lw_core::FileState::Copied || row.pinned)
-                            {
+                            if let Some(row) = row.filter(crate::catalog::Row::marked) {
                                 ui.column(
                                     Node::column()
                                         .w_px(10.0 + 2.0 * m.glyph)
                                         .h_px(10.0)
                                         .padding(Edges::ZERO.l(m.glyph).r(m.glyph)),
-                                    |ui| super::songs::row::availability(ui, row, true),
+                                    |ui| {
+                                        let step = player.downloads.step(row.id);
+                                        super::songs::row::availability(ui, row, step, true)
+                                    },
                                 );
                             }
                             if ui

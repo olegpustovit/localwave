@@ -117,7 +117,9 @@ pub(super) struct Inbox {
     pub(super) ack: Option<Ack>,
     pub(super) output: Option<Output>,
     pub(super) fault: Option<io::Error>,
-    pub(super) stream_cache: Option<io::Result<crate::library::StreamCacheCopy>>,
+    /// Finished transfers by song.
+    pub(super) transfers: Vec<(i64, io::Result<crate::library::StreamCacheCopy>)>,
+    pub(super) transfer_progress: bool,
     pub(super) status: Status,
     pub(super) closed: bool,
     pub(super) stop_requested: bool,

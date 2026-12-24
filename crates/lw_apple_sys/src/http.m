@@ -25,6 +25,8 @@ static int fail(char **error, NSString *message) {
 @property (nonatomic, strong) NSString *error;
 @property (nonatomic, strong) dispatch_semaphore_t finished;
 @property uint64_t bytes;
+/// No answer from the server: a later attempt can succeed.
+@property (nonatomic) BOOL unreachable;
 @end
 
 @implementation LWHTTPTransfer
@@ -71,7 +73,14 @@ static int fail(char **error, NSString *message) {
 }
 
 - (void)URLSession:(NSURLSession *)session task:(NSURLSessionTask *)task didCompleteWithError:(NSError *)error {
-    if (!self.error) self.error = error.localizedDescription;
+    if (!self.error) {
+        self.error = error.localizedDescription;
+        if ([error.domain isEqualToString:NSURLErrorDomain]) switch (error.code) {
+            case NSURLErrorTimedOut: case NSURLErrorCannotFindHost: case NSURLErrorCannotConnectToHost:
+            case NSURLErrorDNSLookupFailed: case NSURLErrorNetworkConnectionLost: case NSURLErrorNotConnectedToInternet:
+                self.unreachable = YES;
+        }
+    }
     dispatch_semaphore_signal(self.finished);
 }
 @end
@@ -109,6 +118,7 @@ static int receive(NSURL *url, int output, size_t limit, int (*cancelled)(void *
     configuration.HTTPShouldSetCookies = NO;
     configuration.URLCache = nil;
     configuration.URLCredentialStorage = nil;
+    configuration.timeoutIntervalForRequest = 20; // without a byte; a sleeping server must not look like a slow one
 #ifdef LW_INTEROP_TEST
     configuration.protocolClasses = @[LWHTTPFixture.class];
 #endif
@@ -140,7 +150,10 @@ static int receive(NSURL *url, int output, size_t limit, int (*cancelled)(void *
         fail(error, @"HTTPS request cancelled");
         return -1;
     }
-    if (transfer.error) return fail(error, transfer.error);
+    if (transfer.error) {
+        fail(error, transfer.error);
+        return transfer.unreachable ? -3 : 0;
+    }
     if (output >= 0) {
         result->size = transfer.bytes;
         if ((reported != result->size || !reported) && !progress(user, result->size)) {

@@ -170,7 +170,6 @@ fn sort(catalog: &Catalog, rows: &mut [usize], column: Sort, ascending: bool) ->
                 Sort::Title => row.title,
                 Sort::Artist => row.artist,
                 Sort::Album => row.album,
-                Sort::Format => row.format,
                 _ => unreachable!(),
             };
             keys.push((index, Key::new(value)?));

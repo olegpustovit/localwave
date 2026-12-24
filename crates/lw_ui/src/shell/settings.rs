@@ -2,7 +2,7 @@
 //! keys. Use eight pre-parsed themes; never parse in frames. The choice menus are `ui.menu` rows drawn by the app body.
 //! Command-comma uses scalar held-key state rather than allocating routed
 //! vectors. Wrapped paragraph keys include content, including alternating busy/cache summaries.
-//! Preserve overlapping menu presses and warm storage_busy alternation without extending warm-up.
+//! Preserve overlapping menu presses and warm cache-usage alternation without extending warm-up.
 //! Expose only connected actions.
 //!
 use super::*;
@@ -227,20 +227,7 @@ fn chips(
     menu: SettingsMenu,
     intent: &mut Option<Intent>,
 ) {
-    chips_styled(ui, key, items, selected, change, menu, &CHIPS, intent);
-}
-#[allow(clippy::too_many_arguments)]
-fn chips_styled(
-    ui: &mut Ui,
-    key: &'static str,
-    items: &[Segment],
-    selected: Option<usize>,
-    change: impl Fn(i64) -> Change,
-    menu: SettingsMenu,
-    style: &pxui::Segmented,
-    intent: &mut Option<Intent>,
-) {
-    let r = ui.segmented(key, items, selected, style);
+    let r = ui.segmented(key, items, selected, &CHIPS);
     if (r.response.changed || r.response.clicked)
         && let Some(id) = r.chosen_id
     {
@@ -337,38 +324,16 @@ pub(super) fn view(
                 *intent = Some(Intent::Setting(Change::ToggleShowNonAudio));
             }
         }
-        let offline = SWITCH.detail("Prototype only — shows skipped songs and failed downloads");
-        if ui.toggle("no-network", "Simulate no network", settings.simulate_no_network, &offline).changed {
-            *intent = Some(Intent::Setting(Change::ToggleNoNetwork));
-        }
-        let cache_detail = match (settings.cache_gb, compact) {
-            (2, _) => "2 GB limit · Oldest unpinned downloads go first",
-            (32, _) => "32 GB limit · Oldest unpinned downloads go first",
-            (_, true) => "Oldest unpinned downloads go first",
-            _ => "Oldest unpinned downloads go first",
+        // a limit the chips do not list is named; else how much of it is used
+        let cache_detail = match settings.cache_gb {
+            2 => "2 GB limit",
+            32 => "32 GB limit",
+            _ => player.cache_usage,
         };
-        // Swift's flexible row: the chips follow the label 16 points on, not at the row's end; a phone's narrower row shrinks the
-        // label to wrap instead (Swift scales both down)
-        // a phone scales label and chips down together (Swift's `WaveSettingsFlexLayout`): each its natural width times the room's share
-        let flex = compact.then(|| {
-            let mut text = ui.text_service();
-            let mut w = |value: &str, style: Label| text.measure(value, style, None).map_or(0.0, |m| m.width);
-            let label = w("Offline space", TEXT_15).max(w(cache_detail, TEXT_13));
-            let chips = CACHE_SEGMENTS.iter().map(|s| w(s.text, TEXT_13) + 20.0).sum::<f32>() + 4.0;
-            let ratio = ((width - 32.0 - 16.0) / (label + chips)).min(1.0);
-            (label * ratio, chips * ratio)
-        });
         let cache = ui.pressable("cache", ROW.role(Role::Group).gap(16.0), &SETTING, |ui, _| {
-            labels(ui, "Offline space", cache_detail, flex.map_or(Size::Fit, |(label, _)| Size::Px(label)), 0.0);
+            labels(ui, "Offline space", cache_detail, Size::Grow, 0.0);
             let current = CACHE_SEGMENTS.iter().position(|s| s.id == Some(settings.cache_gb));
-            match flex {
-                Some((_, strip)) => {
-                    ui.row(Node::row().w_px(strip).h(Size::Fit), |ui| {
-                        chips_styled(ui, "cache-size", &CACHE_SEGMENTS, current, Change::CacheGB, SettingsMenu::Cache, &CHIPS.grow(), intent);
-                    });
-                }
-                None => chips(ui, "cache-size", &CACHE_SEGMENTS, current, Change::CacheGB, SettingsMenu::Cache, intent),
-            }
+            chips(ui, "cache-size", &CACHE_SEGMENTS, current, Change::CacheGB, SettingsMenu::Cache, intent);
         });
         setting_row(ui, &cache, "Offline space", SettingsMenu::Cache, intent);
         let appearance = ui.pressable("appearance", ROW.role(Role::Group), &SETTING, |ui, _| {
@@ -377,7 +342,8 @@ pub(super) fn view(
             chips(ui, "appearance-chips", &APPEARANCE_SEGMENTS, current, |id| Change::Appearance(APPEARANCES[id as usize]), SettingsMenu::Appearance, intent);
         });
         setting_row(ui, &appearance, "Appearance", SettingsMenu::Appearance, intent);
-        if ui.button("rescan", "Rescan all sources", &RESCAN).clicked {
+        // a phone rescans from each source's Options
+        if !compact && ui.button("rescan", "Rescan all sources", &RESCAN).clicked {
             *intent = Some(Intent::Files(crate::files::Request::RescanAll));
         }
         if !state.app_version.is_empty() {
@@ -385,9 +351,7 @@ pub(super) fn view(
             hairline(ui, &row);
         }
         ui.column(Node::column().w(Size::Grow).h(Size::Fit).gap(8.0).padding(Edges::new(16.0, 24.0, 16.0, 16.0)), |ui| {
-            ui.label("LocalWave keeps folder bookmarks and caches songs as needed. Individually added files are copied; library data stays on this device.", PARAGRAPH_14.color(SECONDARY));
             if ui.button("about-privacy", "About & Privacy", &SETTINGS_LINK).clicked { *intent = Some(Intent::ShowPrivacy); }
-            ui.label(if player.storage_busy || player.cache_usage.is_empty() { "Reading offline space…" } else { player.cache_usage }, PARAGRAPH_14.color(SECONDARY));
             if !player.settings_message.is_empty() { ui.label(player.settings_message, NOTICE); }
             if !player.message.is_empty() { ui.label(player.message, NOTICE); }
         });
@@ -423,7 +387,7 @@ pub(super) fn popup(
         "settings-menu",
         pxui::Point::new(at.0, at.1),
         rows,
-        &CHOICES,
+        &super::songs::fitted(ui, CHOICES),
     );
     if let Some(id) = menu.chosen_id {
         *intent = Some(Intent::Setting(match id {
@@ -553,7 +517,7 @@ mod tests {
         state.apply(Intent::ShowSettings);
         let mut player = PlayerView {
             initialized: true,
-            cache_usage: "0 bytes cached. Kept songs may exceed the limit; Added Files are never removed.",
+            cache_usage: "0 bytes used",
             ..Default::default()
         };
         let mut frame = FrameIn::new(1440.0, 872.0);
@@ -697,7 +661,7 @@ mod tests {
         state.apply(Intent::ShowSettings);
         let mut player = PlayerView {
             initialized: true,
-            cache_usage: "0 bytes cached. Kept songs may exceed the limit; Added Files are never removed.",
+            cache_usage: "0 bytes used",
             ..Default::default()
         };
         let mut frame = FrameIn::new(1440.0, 872.0);
@@ -715,7 +679,7 @@ mod tests {
                     state.settings_menu = menu.map(|menu| (menu, (500.0, 200.0)));
                     state.revision += 1;
                     for _ in 0..3 {
-                        player.storage_busy = index.is_multiple_of(2);
+                        player.cache_usage = ["0 bytes used", "6.6 MB used"][index % 2];
                         player.revision += 1;
                         let position = player.revision as f64;
                         frame.wire.time += 0.02;
@@ -749,7 +713,7 @@ mod tests {
         state.apply(Intent::ShowSettings);
         let player = PlayerView {
             initialized: true,
-            cache_usage: "6.6 MB cached.",
+            cache_usage: "6.6 MB used",
             ..Default::default()
         };
         let mut frame = FrameIn::new(390.0, 778.0);
@@ -766,10 +730,10 @@ mod tests {
             click(&mut ui, &state, &player, &mut frame, at, 0),
             Some(Intent::Setting(Change::ToggleShowNonAudio))
         );
-        let at = point(&ui, "Rescan all sources");
-        assert_eq!(
-            click(&mut ui, &state, &player, &mut frame, at, 0),
-            Some(Intent::Files(crate::files::Request::RescanAll))
+        assert!(
+            !ui.a11y_nodes()
+                .iter()
+                .any(|n| ui.a11y_name_of(n) == "Rescan all sources")
         );
         // The 8 GB segment sits beside its label, not under it.
         let label = ui

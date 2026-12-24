@@ -262,19 +262,19 @@ impl Worker {
                 self.title = Arc::from(song.title.as_str());
                 self.artist = Arc::from(song.artist.as_str());
                 self.album = Arc::from(song.album.as_str());
+                self.length = song
+                    .duration
+                    .filter(|seconds| seconds.is_finite())
+                    .unwrap_or(0.0);
                 self.labels_id = id;
             } else if self.labels_id != id {
                 self.title = self.empty.clone();
                 self.artist = self.empty.clone();
                 self.album = self.empty.clone();
+                self.length = 0.0;
                 self.labels_id = id;
             }
             // else: the current song's row was deleted; it keeps the labels it was playing with.
-            self.info_dirty = true;
-        }
-        if self.info_dirty {
-            self.info_dirty = false;
-            self.info = id.and_then(|id| self.library.now_info(id));
         }
         let transport = self.session.transport();
         let shuffled = self.session.queue().shuffled();
@@ -296,6 +296,7 @@ impl Worker {
             storage_busy: self.storage_pending,
             sharing: self.share_pending.is_some(),
             waveform: self.waveform,
+            downloads: self.downloads(),
             context: self.context.clone(),
             queue_from,
             revision: self.status.revision,
@@ -312,12 +313,14 @@ impl Worker {
             repeat: self.session.repeat(),
             shuffled,
             position: transport.position(),
-            duration: transport.duration(),
+            duration: match transport.duration() {
+                read if read > 0.0 => read,
+                _ => self.length,
+            },
             volume: self.saved.volume.unwrap_or(1.0),
             title: self.title.clone(),
             artist: self.artist.clone(),
             album: self.album.clone(),
-            info: self.info.clone(),
             message: self.message.clone(),
         };
         // Readings taken before the player applied a seek must not replace its target.

@@ -225,9 +225,9 @@ pub(super) const ICON_INVERSE_LOOKS: States = States::of(INK_FILL.text(Rgba::tok
 pub(super) const SIDE_ROW_LOOKS: States = lit(PAPER_FILL, PANEL_FILL).checked(SELECTED_FILL);
 /// The sidebar search row: the panel fill, the selected fill while hovered or held.
 pub(super) const SEARCH_ROW_LOOKS: States = lit(PANEL_FILL, SELECTED_FILL);
-/// The phone song menu's backdrop: near-black at a quarter alpha, the same in both appearances.
-pub(super) const SCRIM: Look = Look::NONE.fill(SCRIM_INK.alpha(64));
-/// Swift's scrim colour, the same in both appearances; overlays dim with it at a run-time alpha.
+/// How far a tappable surface gives under a press.
+pub(super) const PRESSED: f32 = 0.96;
+/// Swift's scrim colour, the same in both appearances: modals dim the page behind them with it.
 pub(super) const SCRIM_INK: Rgba = Rgba::rgb(10, 10, 10);
 /// The waveform's bars: ink at 42 percent (Swift's opacity 0.42 of an opaque ink).
 pub(super) const BAR_INK: Rgba = Rgba::token(INK).alpha(107);
@@ -455,7 +455,6 @@ fn button_body(ui: &mut Ui, c: &pxui::bodies::ButtonConfig) {
             Size::Grow
         })
         .h(Size::Grow)
-        .padding(Edges::new(l, t, r, b))
         .gap(c.gap);
     let row = if c.variant == variant::TOOL {
         row.transition(Some(FADE))
@@ -467,7 +466,32 @@ fn button_body(ui: &mut Ui, c: &pxui::bodies::ButtonConfig) {
     } else {
         row
     };
-    ui.set_node_layout(&c.row, &row);
+    let padding = Edges::new(l, t, r, b);
+    // a button given its own contents (`Ui::button_content`) has them laid out in `c.row`
+    let given =
+        c.icon().is_none() && c.text_of(&c.label).is_empty() && c.text_of(&c.lead).is_empty();
+    if c.variant == variant::TOOL || given {
+        ui.set_node_layout(&c.row, &row.padding(padding));
+        button_parts(ui, c, &c.row, tool);
+        return;
+    }
+    // the plate moves with its contents, so it is theirs, not the box's
+    let width = if c.width().is_none() {
+        Size::Fit
+    } else {
+        Size::Grow
+    };
+    ui.set_node_layout(&c.row, &Node::row().w(width).h(Size::Grow));
+    let state = State::from(c.state);
+    ui.press_scale(state.pressed, PRESSED, |ui| {
+        let parts = ui.node("parts", row.padding(padding));
+        ui.within(&parts, &mut |ui| button_parts(ui, c, &parts, tool));
+    });
+}
+
+/// What a `localwave-button` shows inside its box, and the look of its `plate`.
+fn button_parts(ui: &mut Ui, c: &pxui::bodies::ButtonConfig, plate: &Handle, tool: bool) {
+    use pxui::bodies::BodyConfig;
     if c.variant == variant::LINK {
         // the text over a 1-point rule as wide as it, filled by the button's look (ink without one: `SECONDARY_RULE`, `LINE_RULE`)
         ui.column(Node::column().w(Size::Fit).h(Size::Fit), |ui| {
@@ -491,7 +515,7 @@ fn button_body(ui: &mut Ui, c: &pxui::bodies::ButtonConfig) {
     let state = State::from(c.state);
     let states = c.states_of(&c.states);
     if let Some(states) = states {
-        ui.style(&c.row, states, state);
+        ui.style(plate, states, state);
     }
     // a destructive key (`Button::danger`) inks in the danger colour unless disabled
     let ink = if c.danger() && !state.disabled {
@@ -676,8 +700,6 @@ const TABBAR_DECK: States = States::of(SELECTED_FILL);
 const TABBAR_LOOKS: States = States::of(KEY_FILL).checked(PANEL_FILL);
 /// A library mode's label: secondary, ink while in use.
 const MODE_LOOKS: States = States::of(SECONDARY_TEXT).checked(INK_TEXT);
-/// A library mode's underline: paper, ink while in use.
-const UNDERLINE_LOOKS: States = States::of(PAPER_FILL).checked(INK_FILL);
 /// LocalWave's tabs (registered as `localwave-tabs`). `MODE`: Swift's phone library modes: the bar fit to its tabs 20 apart, 44
 /// high; each tab its 15-point label and the caption count 6 apart in a 42-point line over a 2-point underline, the label and underline
 /// ink on the tab in use. Any other variant, Swift's phone `navigationDeck`: the bar filling its parent on the selected fill, its tabs
@@ -730,7 +752,7 @@ fn tabs_body(ui: &mut Ui, c: &pxui::bodies::TabsConfig) {
                 .h_px(2.0)
                 .margin(Edges::ZERO.t(-1.0)),
         );
-        ui.style(&underline, &UNDERLINE_LOOKS, state);
+        crate::motion::mark(ui, &underline, Rgba::token(INK), state.checked, false);
         return;
     }
     ui.set_node_layout(
@@ -756,7 +778,8 @@ fn tabs_body(ui: &mut Ui, c: &pxui::bodies::TabsConfig) {
     );
     ui.style(&c.node, &TABBAR_LOOKS, state);
     if state.checked {
-        ui.node("mark", Node::row().w_px(6.0).h_px(6.0).look(INK_FILL));
+        let mark = ui.node("mark", Node::row().w_px(6.0).h_px(6.0));
+        crate::motion::mark(ui, &mark, Rgba::token(INK), true, true);
     }
     ui.label(
         c.text_of(&c.text),
@@ -1004,8 +1027,12 @@ fn badge_body(ui: &mut Ui, c: &pxui::bodies::BadgeConfig) {
 
 /// LocalWave's progress (registered as `localwave-progress`), the `METER` look: a 4-point line track 10 points under the row
 /// above, 8 in from each side, filled in ink to the value (no label: the caller lays its own); `BAR` the track alone, as wide as
-/// its row (the caller places it).
+/// its row (the caller places it). Without a value, whatever the variant: `loading_dots`.
 fn progress_body(ui: &mut Ui, c: &pxui::bodies::ProgressConfig) {
+    if c.value().is_none() {
+        loading_dots(ui, &c.row);
+        return;
+    }
     let bar = Node::row().w(Size::Grow).h_px(4.0);
     ui.set_node_layout(
         &c.row,
@@ -1028,6 +1055,61 @@ fn progress_body(ui: &mut Ui, c: &pxui::bodies::ProgressConfig) {
                 .h(Size::Grow)
                 .look(INK_FILL),
         );
+    });
+}
+
+/// Indeterminate work: five dots run in, drift across the middle together and run out. Shows nothing with reduced motion, so
+/// words must say the same.
+fn loading_dots(ui: &mut Ui, row: &Handle) {
+    use crate::motion::{ease_in, out};
+    use pxui::{
+        Fill, Keyframes,
+        theme::{ColorToken, Curve},
+        ui::Keyframe,
+    };
+    const DOT: f32 = 4.0;
+    const LINEAR: Curve = Curve::Bezier {
+        duration: 0.8,
+        points: [0.25, 0.25, 0.75, 0.75],
+    };
+    const LAP: Keyframes = Keyframes::DEFAULT.repeat(pxui::Repeat::Forever);
+    ui.set_node_layout(
+        row,
+        &Node::stack()
+            .w(Size::Grow)
+            .h_px(DOT)
+            .flags(pxui::Flags::CLIP),
+    );
+    let width = ui.rect(row).w;
+    if ui.tokens().reduced_motion || width <= 0.0 {
+        return;
+    }
+    let fresh = ui.state(row, 0) != width.to_bits() as i64;
+    ui.set_state(row, width.to_bits() as i64);
+    ui.within(row, &mut |ui| {
+        for index in 0..5 {
+            let dot = ui.view_of(pxui::Key::Id(index), &0, |ui| {
+                let dot = ui.node("dot", Node::column().w_px(DOT).h_px(DOT));
+                ui.canvas(&dot, |paint, rect| {
+                    paint.fill(rect, Fill::new(Rgba::token(ColorToken::ACCENT)))
+                });
+            });
+            ui.set_node_layout(&dot, &Node::column().w_px(DOT).h_px(DOT).at(-DOT, 0.0));
+            if fresh {
+                let (near, far) = (width * 0.4, width * 0.6);
+                ui.animate_keys(
+                    &dot,
+                    &[
+                        Keyframe::offset(0.0, 0.0, 0.0),
+                        Keyframe::offset(0.6, near, 0.0).curve(out(0.6)),
+                        Keyframe::offset(1.4, far, 0.0).curve(LINEAR),
+                        Keyframe::offset(2.0, width + DOT, 0.0).curve(ease_in(0.6)),
+                        Keyframe::offset(2.6, width + DOT, 0.0),
+                    ],
+                    &LAP.offset(2.6 - index as f32 * 0.14),
+                );
+            }
+        }
     });
 }
 
@@ -1070,7 +1152,8 @@ mod body_tests {
     }
     fn frames(ui: &mut Ui, build: &mut dyn FnMut(&mut Ui)) {
         for _ in 0..2 {
-            crate::testing::frame(ui, &FrameIn::new(200.0, 300.0), build).unwrap();
+            crate::testing::frame(ui, &FrameIn::new(200.0, 300.0).reduced_motion(true), build)
+                .unwrap();
         }
     }
     fn node(ui: &Ui, name: &str) -> pxui::Rect {
@@ -1325,8 +1408,8 @@ mod body_tests {
         );
         assert_eq!(
             remove.x - cancel.x,
-            100.0,
-            "the keys sit side by side from the start"
+            108.0,
+            "the keys sit side by side from the start, 8 apart"
         );
         let id = ui
             .a11y_nodes()
@@ -1339,7 +1422,12 @@ mod body_tests {
             action_code: 1,
             ..Default::default()
         }]);
-        crate::testing::frame(&mut ui, &FrameIn::new(200.0, 300.0), &mut build).unwrap();
+        crate::testing::frame(
+            &mut ui,
+            &FrameIn::new(200.0, 300.0).reduced_motion(true),
+            &mut build,
+        )
+        .unwrap();
         assert_eq!(chosen.get(), Some(0), "the kit takes the key's press");
         let mut ui = ui_of(true);
         frames(&mut ui, &mut |ui| {
@@ -1408,6 +1496,25 @@ mod body_tests {
         assert!(
             (accessory.x + accessory.w - (a.x + a.w - 10.0)).abs() < 1.0,
             "the accessory ends 10 in: {accessory:?} in {a:?}"
+        );
+        // a KEY given its own contents centres them in its box (the phone's "Show all 12 songs")
+        let mut given = |ui: &mut Ui| {
+            const KEY: pxui::Button = pxui::Button::DEFAULT
+                .variant(variant::KEY)
+                .size(Size::Grow, Size::Px(56.0))
+                .centered()
+                .look(&PANEL_LOOKS)
+                .name("Show all");
+            ui.button_content("given", &KEY, |ui, _| {
+                ui.label("Inside", TEXT_12);
+            });
+        };
+        let mut content = ui(true);
+        frames(&mut content, &mut given);
+        let (key, inside) = (node(&content, "Show all"), node(&content, "Inside"));
+        assert!(
+            (inside.x + inside.w / 2.0 - key.x - key.w / 2.0).abs() < 1.0,
+            "{inside:?} is centred in {key:?}"
         );
         let mut plain = |ui: &mut Ui| {
             ui.button_content(

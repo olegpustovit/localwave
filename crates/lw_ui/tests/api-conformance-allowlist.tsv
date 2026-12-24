@@ -1,7 +1,7 @@
 lw_ui/src/shell/albums.rs	R7	let card = ui.pressable(	composite: album card (audit #12)
 lw_ui/src/shell/artists.rs	R7	ui.pressable("artist", node, &PLAIN.look(&SONG_ROW_LOOKS), |ui, _| {	composite: artist row (audit #13)
 lw_ui/src/shell/byline.rs	R7	let node = ui.pressable(key, node, &PLAIN, |_, _| {});	D7: wrapped byline links at app-computed wrap positions (audit #44; no inline-link widget, G11 deferred past 2.0)
-lw_ui/src/shell/compact.rs	R7	let card = ui.pressable("group", node, &PLAIN, |ui, _| content(ui));	composite: compact group card (audit #23)
+lw_ui/src/shell/compact.rs	R7	let card = ui.pressable("group", node, &PLAIN, |ui, state| {	composite: compact group card (audit #23)
 lw_ui/src/shell/compact.rs	R7	let open = ui.pressable("open-player", node, &PLAIN, |ui, _| {	composite: mini player open (audit #22)
 lw_ui/src/shell/compact/list.rs	R7	let card = ui.pressable(	composite: artist page album card (audit #34)
 lw_ui/src/shell/detail.rs	R7	let card = ui.pressable(	composite: artist album card (audit #43)

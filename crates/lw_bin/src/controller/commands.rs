@@ -358,13 +358,17 @@ impl Worker {
             }
             Command::RefreshCatalog => {
                 self.dirty_catalog();
-                self.copies_pending = true;
+                self.request_copies();
                 Action::None
             }
             Command::TogglePins(songs) => {
                 match self.library.toggle_pins(&songs) {
                     Ok(pinned) => {
-                        self.copies_pending |= pinned;
+                        if pinned {
+                            self.request_copies();
+                        } else {
+                            self.transfers.forget(&songs);
+                        }
                         self.dirty_catalog();
                         self.message = self.empty.clone();
                     }
@@ -444,7 +448,7 @@ impl Worker {
             Command::RetryDownload(song) => {
                 match self.library.retry_download(song) {
                     Ok(()) => {
-                        self.copies_pending = true;
+                        self.request_copies();
                         self.dirty_catalog();
                         self.message = self.empty.clone();
                     }

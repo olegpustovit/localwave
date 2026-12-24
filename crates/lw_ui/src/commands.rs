@@ -28,7 +28,6 @@ pub enum Command {
     Repeat,
     AddMusic,
     Rescan(Location),
-    Network,
     Theme,
     Panel,
     Shortcuts,
@@ -44,7 +43,6 @@ impl Command {
             Self::Repeat => "Cycle repeat",
             Self::AddMusic => "Add folder or files…",
             Self::Rescan(_) => "Rescan source",
-            Self::Network => "Simulate no network on / off",
             Self::Theme => "Switch light / dark",
             Self::Panel => "Minimise or restore the player",
             Self::Shortcuts => "Show keyboard shortcuts",
@@ -197,7 +195,7 @@ pub fn static_items() -> &'static [Item] {
     ITEMS.get_or_init(|| {
         use Command::*;
         [
-            PlayPause, Shuffle, Repeat, AddMusic, Network, Theme, Panel, Shortcuts,
+            PlayPause, Shuffle, Repeat, AddMusic, Theme, Panel, Shortcuts,
         ]
         .into_iter()
         .map(|c| {

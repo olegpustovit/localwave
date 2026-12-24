@@ -326,7 +326,11 @@ mod tests {
                     };
                     assert!(state.apply(show));
                     draw(&mut ui, &state, &projected);
-                    assert!(ui.box_of_key(Key::Resolved(list.box_key)).is_none());
+                    // the phone's player is a sheet over its page; the desktop's Settings replace theirs
+                    assert_eq!(
+                        ui.box_of_key(Key::Resolved(list.box_key)).is_some(),
+                        compact
+                    );
                     assert!(state.apply(close));
                     draw(&mut ui, &state, &projected);
                     assert_eq!(

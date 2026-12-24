@@ -103,8 +103,10 @@ impl Debounce {
 
 /// Server actions accepted by the worker, including owned credentials.
 pub enum Request {
-    AddServer {
+    SaveServer {
         user: i64,
+        /// The saved server to change; none adds one.
+        edit: Option<Target>,
         url: String,
         username: String,
         password: String,
@@ -398,7 +400,11 @@ impl Drop for FilesWorker {
 fn publish(shared: &Shared, snapshot: &mut Snapshot) {
     snapshot.revision = snapshot.revision.wrapping_add(1);
     // Error text can quote user-controlled names; clip once here (lw_ui::DISPLAY_LIMIT), not per frame.
-    for text in [&mut snapshot.message, &mut snapshot.progress] {
+    for text in [
+        &mut snapshot.message,
+        &mut snapshot.progress,
+        &mut snapshot.server_error,
+    ] {
         let end = lw_ui::clip(text).len();
         text.truncate(end);
     }
@@ -597,6 +603,18 @@ fn run_jobs(mut library: LibraryWorker, shared: Arc<Shared>, mut snapshot: Snaps
     }
 }
 /// Refresh the sources and the requested page; false when it failed.
+/// Why a server could not be added, in words that say what to do.
+fn server_problem(error: &io::Error) -> String {
+    let text = error.to_string();
+    match error.kind() {
+        io::ErrorKind::HostUnreachable => {
+            "The server is not answering. Check the address, and that this device is on its network or VPN.".into()
+        }
+        _ if text.starts_with("Subsonic error 40:") => "Wrong username or password.".into(),
+        _ if text.starts_with("HTTP status 404") => "There is no music server at this address.".into(),
+        _ => text,
+    }
+}
 fn answer(library: &mut LibraryWorker, snapshot: &mut Snapshot, request: UiRequest) -> bool {
     snapshot.message.clear();
     let result = match refresh_sources(library, snapshot, matches!(request, UiRequest::Roots)) {
@@ -688,7 +706,6 @@ fn refresh_sources(
         snapshot.selection = None;
     }
     snapshot.account = Some(account.user.id);
-    let now = now();
     if stats && let Ok((bytes, limit)) = library.cache_usage() {
         const GIB: f64 = 1_073_741_824.0;
         let gigabytes = if limit == 0 { 8 } else { limit >> 30 };
@@ -700,6 +717,12 @@ fn refresh_sources(
         .into_iter()
         .map(|source| {
             let is_server = source.source_type.as_deref() == Some("subsonic");
+            let server_user = is_server
+                .then(|| {
+                    crate::library::subsonic::Server::from_source(&source.dir_path, String::new())
+                })
+                .and_then(Result::ok)
+                .map_or_else(String::new, |server| server.user);
             let (name, path) = if is_server {
                 let (host, address) = crate::library::subsonic::address(&source);
                 (host.to_owned(), address.to_owned())
@@ -715,7 +738,7 @@ fn refresh_sources(
                 .id
                 .ok_or_else(|| io::Error::other("Source is not saved"))?;
             // Swift shows stats only for sources that have saved songs.
-            let (mut songs, mut local, mut cloud, mut pinned) = (0, 0, 0, 0);
+            let (mut songs, mut cloud, mut pinned) = (0, 0, 0);
             if stats {
                 let saved = library
                     .repository
@@ -723,7 +746,6 @@ fn refresh_sources(
                     .map_err(io::Error::other)?;
                 for (availability, kept) in library.song_states(&saved) {
                     songs += 1;
-                    local += usize::from(availability == FileAvailability::OnDevice);
                     cloud += usize::from(availability == FileAvailability::InCloud);
                     pinned += usize::from(kept);
                 }
@@ -735,37 +757,30 @@ fn refresh_sources(
                 id,
                 root: source.path_id,
                 is_server,
+                server_user,
                 has_backup_folder: is_server && source.bookmark.is_some(),
                 name: lw_ui::clip_owned(name),
-                path: lw_ui::clip_owned(
-                    display.filter(|_| !is_server).map_or(path, |d| d.0.clone()),
-                ),
+                path: lw_ui::clip_owned(display.filter(|_| !is_server).map_or(path, Clone::clone)),
                 current: source.is_current,
                 count: if songs > 0 {
-                    format!("{songs} songs")
+                    lw_ui::catalog::songs(songs)
                 } else {
                     format!("{} indexed items", source.total_paths.unwrap_or(0))
                 },
                 stats: if songs > 0 {
-                    format::stats(pinned, local, cloud)
+                    // a server's songs all live elsewhere: only the kept ones say something
+                    format::stats(pinned, if is_server { 0 } else { cloud })
                 } else {
                     String::new()
                 },
-                scanned: display
-                    .map_or_else(|| format::age(now, source.last_synced_at), |d| d.1.clone()),
                 error: source.sync_error.map(lw_ui::clip_owned),
-                local: if songs > 0 {
-                    local as f32 / songs as f32
-                } else {
-                    0.0
-                },
             })
         })
         .collect::<io::Result<Vec<_>>>()?;
-    snapshot.source_count = if sources.iter().any(|source| source.is_server) {
-        format!("{} sources", sources.len())
-    } else {
-        format!("{} sources, watched for changes", sources.len())
+    // one source needs no count
+    snapshot.source_count = match sources.len() {
+        0 | 1 => String::new(),
+        count => format!("{count} sources"),
     };
     snapshot.sources = Arc::from(sources);
     Ok(())
@@ -889,7 +904,7 @@ fn browse_directory(
                 audio,
                 number: String::new(),
                 kind: lw_ui::clip_owned(if path.is_directory {
-                    format!("Folder · {count} songs")
+                    format!("Folder · {}", lw_ui::catalog::songs(count))
                 } else if audio {
                     let extension = song
                         .and_then(|song| song.file_extension.as_deref())
@@ -910,23 +925,13 @@ fn browse_directory(
                     .and_then(|song| song.duration)
                     .map_or_else(String::new, format::duration),
                 detail: lw_ui::clip_owned({
-                    let size = song.and_then(|song| song.file_size).or(path.file_size);
                     if path.is_directory {
                         "Folder".into()
                     } else if !audio {
-                        size.map_or_else(
-                            || "not audio".into(),
-                            |size| format!("not audio · {}", format::megabytes(size)),
-                        )
+                        "not audio".into()
                     } else {
-                        let extension = song
-                            .and_then(|song| song.file_extension.as_deref())
-                            .or_else(|| Path::new(&path.name).extension().and_then(|e| e.to_str()))
-                            .unwrap_or_default();
-                        let mut parts = vec![extension.to_uppercase()];
-                        parts.extend(size.map(format::megabytes));
-                        parts.extend(song.and_then(|song| song.duration).map(format::duration));
-                        parts.join(" · ")
+                        song.and_then(|song| song.duration)
+                            .map_or_else(String::new, format::duration)
                     }
                 }),
                 song: song.and_then(|song| song.id),
@@ -1024,8 +1029,8 @@ fn browse_directory(
         })),
         detail: format!("{} items", entries.len()),
         summary: format!(
-            "{} songs · {} · {offline} offline",
-            inside.len(),
+            "{} · {} · {offline} offline",
+            lw_ui::catalog::songs(inside.len()),
             format::bytes(inside.iter().filter_map(|song| song.file_size).sum())
         ),
         error: source.sync_error.clone().map(lw_ui::clip_owned),
@@ -1272,29 +1277,52 @@ fn execute(
     let (mut location, rescan, single) = match job {
         Job::Server(request) => {
             return match request {
-                Request::AddServer {
+                Request::SaveServer {
                     user,
+                    edit,
                     url,
                     username,
                     password,
                 } => {
                     snapshot.progress = "Connecting to server…".into();
+                    snapshot.server_error.clear();
                     publish(shared, snapshot);
-                    let source = library.add_server(
+                    let mut saved = false;
+                    let before = snapshot.sources.clone();
+                    let result = library.save_server(
                         user,
+                        edit.map(|target| target.source),
                         &url,
                         &username,
                         password,
                         &shared.cancelled,
                         &mut |count, total| {
+                            // The server took the sign-in: the form can close while its songs arrive.
+                            snapshot.servers_saved +=
+                                u64::from(!std::mem::replace(&mut saved, true));
                             show_server_progress(shared, snapshot, count, total);
                         },
-                    )?;
+                    );
+                    let source = match result {
+                        Ok(source) => source,
+                        Err(error) => {
+                            snapshot.server_error = server_problem(&error);
+                            return Err(error);
+                        }
+                    };
+                    snapshot.servers_saved += u64::from(!saved);
                     if let Some(id) = source.id {
                         shared.request_covers(id);
                     }
                     snapshot.directory = None;
-                    Ok("Server added.".into())
+                    Ok(if edit.is_some() {
+                        "Server updated."
+                    } else if before.iter().any(|known| Some(known.id) == source.id) {
+                        "This server was already added. It is up to date now."
+                    } else {
+                        "Server added."
+                    }
+                    .into())
                 }
                 Request::BackupSource(target) => {
                     backup_source(library, target, None, shared, snapshot)
@@ -1708,8 +1736,9 @@ mod tests {
         assert!(!folder.has_backup_folder);
         for (request, error) in [
             (
-                super::Request::AddServer {
+                super::Request::SaveServer {
                     user,
+                    edit: None,
                     url: "https://music.example.ts.net?invalid=true".into(),
                     username: "listener".into(),
                     password: "fixture-secret".into(),
@@ -2196,7 +2225,7 @@ mod tests {
             "the desktop list shows non-audio files after folders and audio"
         );
         assert_eq!(directory.entries[0].name, "Album");
-        assert_eq!(directory.entries[0].kind, "Folder · 1 songs");
+        assert_eq!(directory.entries[0].kind, "Folder · 1 song");
         assert!(directory.entries[0].size.ends_with(" MB"));
         let notes = &directory.entries[1];
         assert_eq!(
@@ -2220,7 +2249,7 @@ mod tests {
         assert!(directory.entries[1].songs.is_empty());
         assert_eq!(directory.hidden_label, "1 non-audio file hidden ·");
         assert!(
-            directory.summary.starts_with("1 songs · "),
+            directory.summary.starts_with("1 song · "),
             "{}",
             directory.summary
         );
@@ -2334,24 +2363,18 @@ mod tests {
         );
         let card = &worker.snapshot().sources[0];
         assert_eq!(card.name, "Original music 名前");
-        assert!(
-            card.count.ends_with(" songs") && !card.count.starts_with('0'),
-            "{}",
-            card.count
-        );
-        assert!(card.stats.starts_with("0 kept · "), "{}", card.stats);
-        assert!(card.scanned.ends_with(" ago"), "{}", card.scanned);
-        assert!(card.error.is_none() && card.local >= 0.0 && card.local <= 1.0);
+        assert!(card.count == "1 song", "{}", card.count);
+        assert_eq!(card.stats, "");
+        assert!(card.error.is_none());
         assert!(
             worker.snapshot().offline_usage.ends_with(" GB"),
             "{}",
             worker.snapshot().offline_usage
         );
-        assert!(
-            worker
-                .snapshot()
-                .source_count
-                .ends_with(" sources, watched for changes")
+        assert_eq!(
+            worker.snapshot().source_count,
+            "",
+            "one source needs no count"
         );
         worker
             .add_folder(user, base.join("Documents/CoverArt"))

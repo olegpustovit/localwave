@@ -338,6 +338,8 @@ impl LibraryWorker {
         let pinned = !ids.iter().all(|id| before.pinned(*id));
         if pinned {
             self.repository.mark_songs_for_copy(&ids).map_err(db)?;
+        } else {
+            self.repository.forget_songs_for_copy(&ids).map_err(db)?;
         }
         self.preferences.try_set_pins(&ids, pinned)?;
         Ok(pinned)
@@ -761,25 +763,29 @@ mod tests {
             fs::write(path, b"unfinished")?;
             Err(io::Error::other("HTTP status 503"))
         };
-        assert_eq!(
-            worker
-                .process_copy_queue_with(2.0, &cancelled, &mut |_, _| {}, &mut fail.clone())
-                .unwrap()
-                .failed
-                .len(),
-            1
+        let mut fail = fail;
+        let job = worker.next_download(None, &|_| false).unwrap().unwrap();
+        assert_eq!(job.song().id, Some(remote_id));
+        assert!(
+            job.download_with(&cancelled, &mut |_| {}, &mut fail)
+                .is_err()
         );
-        assert_eq!(
-            worker
-                .repository
-                .get_song(remote_id)
-                .unwrap()
-                .unwrap()
-                .file_state,
-            FileState::Failed
+        worker.fail_download(remote_id).unwrap();
+        let state = |worker: &LibraryWorker| {
+            let song = worker.repository.get_song(remote_id).unwrap();
+            song.unwrap().file_state
+        };
+        assert_eq!(state(&worker), FileState::Failed);
+        assert!(
+            worker.next_download(None, &|_| false).unwrap().is_none(),
+            "a failed song is tried again only while it is kept"
         );
-        assert!(!documents.join("Music/first.flac").exists());
         worker.repository.mark_song_for_copy(remote_id).unwrap();
+        worker
+            .repository
+            .forget_songs_for_copy(&[remote_id])
+            .unwrap();
+        assert_eq!(state(&worker), FileState::BookmarkOnly);
         let mut download = |server: &Source,
                             id: &str,
                             path: &Path,
@@ -791,6 +797,8 @@ mod tests {
             progress(11);
             Ok(11)
         };
+        let local_id = local_song.id.unwrap();
+        worker.repository.mark_song_for_copy(local_id).unwrap();
         assert_eq!(
             worker
                 .process_copy_queue_with(
@@ -803,19 +811,10 @@ mod tests {
                 .kind(),
             io::ErrorKind::Interrupted
         );
-        assert_eq!(
-            worker
-                .repository
-                .get_song(remote_id)
-                .unwrap()
-                .unwrap()
-                .file_state,
-            FileState::CopyPending
-        );
-        assert!(!documents.join("Music/first.flac").exists());
+        let song = worker.repository.get_song(local_id).unwrap().unwrap();
+        assert_eq!(song.file_state, FileState::CopyPending);
+        assert!(!documents.join("Music/fallback.flac").exists());
         cancelled.store(false, Ordering::Relaxed);
-        let local_id = local_song.id.unwrap();
-        worker.repository.mark_song_for_copy(local_id).unwrap();
         let mut progress = Vec::new();
         assert_eq!(
             worker
@@ -827,21 +826,16 @@ mod tests {
                 )
                 .unwrap()
                 .copied,
-            2
+            1
         );
-        assert_eq!(progress, [(local_id, 11), (remote_id, 11)]);
-        for id in [local_id, remote_id] {
-            let song = worker.repository.get_song(id).unwrap().unwrap();
-            assert_eq!(song.file_state, FileState::Copied);
-            assert_eq!(
-                fs::read(documents.join(song.local_file_path.unwrap())).unwrap(),
-                b"audio bytes"
-            );
-            assert_eq!(
-                song.source_id,
-                if id == local_id { local.id } else { source.id }
-            );
-        }
+        assert_eq!(progress, [(local_id, 11)]);
+        let song = worker.repository.get_song(local_id).unwrap().unwrap();
+        assert_eq!(song.file_state, FileState::Copied);
+        assert_eq!(
+            fs::read(documents.join(song.local_file_path.unwrap())).unwrap(),
+            b"audio bytes"
+        );
+        assert_eq!(song.source_id, local.id);
     }
 
     #[test]

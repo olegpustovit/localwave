@@ -14,6 +14,27 @@ pub(super) fn parent(route: Route) -> Option<Route> {
     })
 }
 
+/// Which side `to` lies on from `from`: pages run left to right in their tabs' order, a child is past its parent.
+pub(super) fn side(from: Route, to: Route) -> f32 {
+    let place = |route| match route {
+        Route::Albums => 0,
+        Route::Artists => 1,
+        Route::Songs => 2,
+        Route::Files => 3,
+        Route::Lists => 4,
+        Route::Find => 5,
+        _ => 0,
+    };
+    let root = |route| parent(route).unwrap_or(route);
+    if parent(to).is_some() {
+        1.0
+    } else if parent(from) == Some(to) || place(to) < place(root(from)) {
+        -1.0
+    } else {
+        1.0
+    }
+}
+
 #[derive(Clone, Copy, Default)]
 pub(super) struct Origin {
     pub(super) route: Route,

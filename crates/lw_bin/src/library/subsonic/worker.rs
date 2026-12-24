@@ -244,15 +244,25 @@ impl LibraryWorker {
             })
     }
 
-    pub fn add_server(
+    /// Adds a server, or changes the address and sign-in of `edit`; an empty password then keeps the saved one.
+    #[allow(clippy::too_many_arguments)]
+    pub fn save_server(
         &mut self,
         expected_user: i64,
+        edit: Option<i64>,
         url: &str,
         username: &str,
         password: String,
         cancelled: &AtomicBool,
         progress: &mut dyn FnMut(usize, Option<usize>),
     ) -> io::Result<Source> {
+        let edit = edit
+            .map(|id| self.owned_source(expected_user, id))
+            .transpose()?;
+        let password = match &edit {
+            Some(source) if password.is_empty() => load_server(source, true)?.password,
+            _ => password,
+        };
         let server = Server::new(url, username, password)?;
         let mut remote = HttpRemote {
             cancelled,
@@ -260,6 +270,7 @@ impl LibraryWorker {
         };
         self.add_server_with(
             expected_user,
+            edit,
             &server,
             cancelled,
             &mut remote,
@@ -273,6 +284,7 @@ impl LibraryWorker {
     fn add_server_with(
         &mut self,
         expected_user: i64,
+        edit: Option<Source>,
         server: &Server,
         cancelled: &AtomicBool,
         remote: &mut dyn Remote,
@@ -288,15 +300,30 @@ impl LibraryWorker {
         check(cancelled)?;
         validate_account(self, expected_user)?;
         check(cancelled)?;
-        let (source, created) = self
-            .repository
-            .register_remote_source(expected_user, &server.source_dir(), now())
-            .map_err(db)?;
+        let directory = server.source_dir();
+        let (source, created) = match &edit {
+            Some(source) => (
+                self.repository.move_remote_source(source, &directory),
+                false,
+            ),
+            None => self
+                .repository
+                .register_remote_source(expected_user, &directory, now())
+                .map_or_else(
+                    |error| (Err(error), false),
+                    |(source, created)| (Ok(source), created),
+                ),
+        };
+        let source = source.map_err(db)?;
         let id = server_id(&source)?;
         if let Err(error) = store(id, &server.password) {
             if created {
                 self.repository
                     .delete_source_with_locations(&source, &[])
+                    .map_err(db)?;
+            } else if let Some(edit) = &edit {
+                self.repository
+                    .move_remote_source(&source, &edit.dir_path)
                     .map_err(db)?;
             }
             return Err(error);
@@ -732,18 +759,9 @@ mod tests {
                 row.album_artist,
                 row.album,
                 row.format,
-                row.duration,
-                row.file_note
+                row.duration
             ),
-            (
-                "Track One",
-                "Soloist",
-                "Ensemble",
-                "Score",
-                "m4a",
-                "1:58",
-                "4.7 MB"
-            )
+            ("Track One", "Soloist", "Ensemble", "Score", "m4a", "1:58")
         );
         let cover = row.cover_art_path.unwrap();
         assert!(cover.starts_with("CoverArt/"));
@@ -769,18 +787,32 @@ mod tests {
         assert!(!worker.record_playback_start(1, 3.0).unwrap());
         assert!(!worker.retry_remote_playback(1));
         let job = worker.take_stream_cache(1).unwrap().unwrap();
+        // Keeping the song while it downloads must not waste the transfer.
+        assert!(worker.toggle_pins(&[id]).unwrap());
+        let waiting = worker.next_download(Some(id), &|_| false).unwrap();
+        assert_eq!(waiting.unwrap().song().id, Some(id));
+        assert!(
+            worker
+                .next_download(None, &|song| song == id)
+                .unwrap()
+                .is_none()
+        );
         assert!(worker.take_stream_cache(1).unwrap().is_none());
         let copied = job
-            .download_with(&cancelled, &mut |server, remote, destination, _, _| {
-                assert_eq!(server.id, source.id);
-                assert_eq!(remote, "first");
-                assert_eq!(destination.extension().unwrap(), "m4a");
-                let audio = include_bytes!(
-                    "../../../../../Tests/LocalWaveDataTests/Fixtures/tagged-m4a.m4a"
-                );
-                fs::write(destination, audio)?;
-                Ok(audio.len() as u64)
-            })
+            .download_with(
+                &cancelled,
+                &mut |_| {},
+                &mut |server, remote, destination, _, _| {
+                    assert_eq!(server.id, source.id);
+                    assert_eq!(remote, "first");
+                    assert_eq!(destination.extension().unwrap(), "m4a");
+                    let audio = include_bytes!(
+                        "../../../../../Tests/LocalWaveDataTests/Fixtures/tagged-m4a.m4a"
+                    );
+                    fs::write(destination, audio)?;
+                    Ok(audio.len() as u64)
+                },
+            )
             .unwrap();
         assert_eq!(worker.save_stream_cache(copied).unwrap(), Some(id));
         assert!(worker.remote_playback(1));
@@ -852,6 +884,73 @@ mod tests {
     }
 
     #[test]
+    fn editing_a_server_moves_it_with_its_songs_and_a_failed_edit_changes_nothing() {
+        let mut fixture = fixture("edit");
+        let worker = &mut fixture.1;
+        let user = worker.repository.get_or_create_user(-1).unwrap().id;
+        let cancelled = AtomicBool::new(false);
+        let save = |worker: &mut LibraryWorker,
+                    edit: Option<&Source>,
+                    host: &str,
+                    answers: &[&'static str],
+                    keychain: bool| {
+            let server =
+                Server::new(&format!("https://{host}/"), "music", "password".into()).unwrap();
+            worker.add_server_with(
+                user,
+                edit.cloned(),
+                &server,
+                &cancelled,
+                &mut Stub(answers.iter().copied().collect()),
+                |_, _| Ok(()),
+                |_, _| {
+                    keychain
+                        .then_some(())
+                        .ok_or_else(|| io::Error::other("Keychain"))
+                },
+                &mut |_, _| {},
+            )
+        };
+        const SYNC: [&str; 6] = [OK, OK, IDLE, PAGE, EMPTY_PAGE, IDLE];
+        let old = save(worker, None, "old.test", &SYNC, true).unwrap();
+        let other = save(worker, None, "other.test", &SYNC, true).unwrap();
+        let id = old.id.unwrap();
+        let songs = |worker: &LibraryWorker| {
+            let mut songs = worker.repository.songs_in_source(id).unwrap();
+            songs.sort_by_key(|song| song.id);
+            songs
+                .into_iter()
+                .map(|song| (song.id, song.title, song.is_favorite))
+                .collect::<Vec<_>>()
+        };
+        let favorite = songs(worker)[0].0.unwrap();
+        worker.repository.set_favorite(favorite, true).unwrap();
+        let before = songs(worker);
+        assert_eq!((before.len(), before[0].2), (2, 1));
+
+        // a refused password, a locked keychain and an address already in the library leave it where it was
+        assert!(save(worker, Some(&old), "new.test", &[FAILED], true).is_err());
+        assert!(save(worker, Some(&old), "new.test", &[OK], false).is_err());
+        assert!(save(worker, Some(&old), "other.test", &[OK], true).is_err());
+        let kept = worker.repository.source(id).unwrap().unwrap();
+        assert_eq!(kept.dir_path, old.dir_path);
+        assert_eq!(songs(worker), before);
+
+        let moved = save(worker, Some(&old), "new.test", &SYNC, true).unwrap();
+        assert_eq!(moved.id, old.id);
+        assert_eq!(moved.dir_path, "https://music@new.test/");
+        assert_eq!(songs(worker), before, "the same songs, Favorites kept");
+        assert_eq!(worker.repository.sources(user).unwrap().len(), 2);
+        assert!(
+            worker
+                .repository
+                .source(other.id.unwrap())
+                .unwrap()
+                .is_some()
+        );
+    }
+
+    #[test]
     fn server_registration_checks_ping_before_writes_and_rolls_back_keychain_failure() {
         let mut fixture = fixture("register");
         let worker = &mut fixture.1;
@@ -861,6 +960,7 @@ mod tests {
         let error = worker
             .add_server_with(
                 user,
+                None,
                 &server,
                 &cancelled,
                 &mut Stub([FAILED].into()),
@@ -874,6 +974,7 @@ mod tests {
         let error = worker
             .add_server_with(
                 user,
+                None,
                 &server,
                 &cancelled,
                 &mut Stub([OK].into()),
@@ -888,6 +989,7 @@ mod tests {
             worker
                 .add_server_with(
                     user,
+                    None,
                     &server,
                     &cancelled,
                     &mut Stub([OK, OK, IDLE, PAGE, EMPTY_PAGE, IDLE].into()),

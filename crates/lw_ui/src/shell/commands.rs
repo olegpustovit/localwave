@@ -66,7 +66,6 @@ impl ShellState {
                 // shortcut: use Files' existing picker choices until pxui supports mixed file/folder selection.
                 Command::AddMusic => Intent::Navigate(Route::Files),
                 Command::Rescan(location) => Intent::Files(crate::files::Request::Rescan(location)),
-                Command::Network => Intent::Setting(lw_core::preferences::Change::ToggleNoNetwork),
                 Command::Theme => {
                     Intent::Setting(lw_core::preferences::Change::Appearance(if dark {
                         lw_core::preferences::Appearance::Light
@@ -796,10 +795,6 @@ mod tests {
             (
                 Action::Command(Command::Rescan(location)),
                 Intent::Files(crate::files::Request::Rescan(location)),
-            ),
-            (
-                Action::Command(Command::Network),
-                Intent::Setting(lw_core::preferences::Change::ToggleNoNetwork),
             ),
             (
                 Action::Command(Command::Theme),

@@ -50,6 +50,8 @@ pub struct ShellState {
     side_lists: std::cell::RefCell<pxui::ListState>,
     side_route: std::cell::Cell<Option<(Option<Route>, usize)>>,
     pub route: Route,
+    /// The library page the phone's Library tab opens: the last of Albums, Artists and Songs.
+    library: Route,
     page_scroll: scroll::PageScroll,
     history: navigation::History,
     pub selected: Option<usize>,
@@ -107,6 +109,9 @@ pub struct ShellState {
     query_revision: u64,
     revision: u64,
     entry_revision: u64,
+    /// The side the page on screen came from: 1 forward (the right), -1 back.
+    entry_side: f32,
+    player_revision: u64,
     settings_visible: bool,
     app_version: String,
     privacy_visible: bool,
@@ -134,6 +139,7 @@ impl Default for ShellState {
             side_lists: std::cell::RefCell::new(pxui::ListState::new()),
             side_route: std::cell::Cell::new(None),
             route: Route::Songs,
+            library: Route::Albums,
             page_scroll: scroll::PageScroll::default(),
             history: navigation::History::default(),
             selected: None,
@@ -178,6 +184,8 @@ impl Default for ShellState {
             query_revision: 0,
             revision: 0,
             entry_revision: 1,
+            entry_side: 0.0,
+            player_revision: 1,
             settings_visible: false,
             app_version: String::new(),
             privacy_visible: false,
@@ -200,6 +208,7 @@ impl ShellState {
         self.playlist_name = name;
         self.playlist_name_too_long = false;
         (self.song_menu, self.list_menu, self.source_menu) = (None, None, None);
+        (self.page_menu, self.page_lists) = (None, false);
         self.song_lists = false;
         self.settings_menu = None;
         self.commands_visible = false;
@@ -524,13 +533,21 @@ impl ShellState {
         if matches!(
             intent,
             Intent::Navigate(_)
-                | Intent::TogglePlayer
                 | Intent::ShowSettings
                 | Intent::CloseSettings
                 | Intent::ShowPrivacy
                 | Intent::ClosePrivacy
         ) {
             self.entry_revision = self.entry_revision.wrapping_add(1);
+            self.entry_side = match intent {
+                Intent::Navigate(_) if origin.is_some() => -1.0,
+                Intent::Navigate(route) => navigation::side(self.route, route),
+                Intent::ShowSettings | Intent::ShowPrivacy => 1.0,
+                _ => -1.0,
+            };
+        }
+        if matches!(intent, Intent::TogglePlayer) {
+            self.player_revision = self.player_revision.wrapping_add(1);
         }
         if matches!(
             intent,
@@ -605,7 +622,6 @@ impl ShellState {
                 }
             }
             Intent::NewPageList => {
-                (self.page_menu, self.page_lists) = (None, false);
                 self.open_list_dialog(crate::ListDialog::NewPage, Query::default());
             }
             Intent::FolderMenu(entry, at) => {
@@ -639,15 +655,20 @@ impl ShellState {
                 self.server_form = Some(Default::default());
                 self.server_password_revision = self.server_password_revision.wrapping_add(1);
             }
+            Intent::EditServer(form) => {
+                self.source_menu = None;
+                self.server_form = Some(form);
+                self.server_password_revision = self.server_password_revision.wrapping_add(1);
+            }
             Intent::EditServerForm(form) => {
                 if self.server_form.is_some() {
                     self.server_form = Some(form);
                 }
             }
-            Intent::AddServer(_) => {
-                if let Some(form) = &mut self.server_form {
-                    form.password = Some(Query::default());
-                    self.server_password_revision = self.server_password_revision.wrapping_add(1);
+            // The form keeps what was typed until the server accepts it.
+            Intent::AddServer(form) => {
+                if self.server_form.is_some() {
+                    self.server_form = Some(form);
                 }
             }
             Intent::CloseSongMenu => {
@@ -669,6 +690,10 @@ impl ShellState {
                 self.settings_menu = None;
                 self.player_expanded = false;
                 self.route = route;
+                let page = navigation::parent(route).unwrap_or(route);
+                if matches!(page, Route::Albums | Route::Artists | Route::Songs) {
+                    self.library = page;
+                }
                 self.find_results = false;
                 (self.selecting, self.page_menu) = (false, None);
                 self.clear_selection();
@@ -710,7 +735,7 @@ impl ShellState {
             Intent::CloseListMenu => self.list_menu = None,
             Intent::ConfirmDeleteList(list) => {
                 self.delete_list = Some(list);
-                self.list_menu = None;
+                (self.list_menu, self.page_menu) = (None, None);
             }
             Intent::CloseDeleteList => self.delete_list = None,
             Intent::OpenMetadata(edit) => {
@@ -851,7 +876,6 @@ fn library_revision(player: &PlayerView<'_>, catalog: &Catalog, state: &ShellSta
             player.cache_usage.as_ptr() as usize,
             player.cache_usage.len(),
         ),
-        player.storage_busy,
         (
             player.settings_message.as_ptr() as usize,
             player.settings_message.len(),
@@ -1144,7 +1168,7 @@ pub fn shell(
         files::add_music(ui, player, intent);
     }
     if let Some(form) = state.server_form {
-        files::add_server(ui, player, form, state.server_password_revision, intent);
+        files::server_form(ui, player, form, state.server_password_revision, intent);
     }
     if let Some((list, at)) = state.list_menu {
         lists::menu(ui, catalog, list, at, intent);
@@ -1196,34 +1220,6 @@ pub fn shell(
             player.sharing,
             intent,
         );
-    }
-    // Swift's long-press menu blurs the page behind it on a phone.
-    if state.song_menu.is_some() && ui.view_size().width < compact::BREAKPOINT {
-        let pxui::ViewSize { width, height } = ui.view_size();
-        let scrim = ui.view_of("song-menu-backdrop", &0, |ui| {
-            ui.node(
-                "scrim",
-                Node::column().w(Size::Grow).h(Size::Grow).look(SCRIM),
-            );
-        });
-        ui.set_node_layout(
-            &scrim,
-            &Node::column().w_px(width).h_px(height).at(0.0, 0.0),
-        );
-        ui.set_view(&scrim, &pxui::ViewTransform::DEFAULT.blur(14.0));
-    }
-    // Swift's scrims: 0.28 behind the palette and help, 0.32 behind the queue sheet.
-    let dim = if state.queue_visible {
-        82
-    } else if state.commands_visible || state.shortcuts_visible {
-        71
-    } else {
-        0
-    };
-    if dim > 0 {
-        ui.canvas_over(&root, move |paint, rect| {
-            paint.fill(rect, Fill::new(SCRIM_INK.alpha(dim)));
-        });
     }
     if player.file_dragging {
         const TITLE: pxui::Label = pxui::Label::BODY.size(40.0).color(INK);
@@ -1340,6 +1336,11 @@ mod kit;
 #[cfg(test)]
 pub(crate) use kit::TIGHT_3;
 pub use kit::apply_palette;
+
+/// Whether this window gets the phone's layout.
+pub fn compact(ui: &Ui) -> bool {
+    ui.view_size().width < compact::BREAKPOINT
+}
 use kit::*;
 pub(crate) use theme::register_bodies;
 pub use transport::{next_tick, progress_ticks};

@@ -53,9 +53,8 @@ pub(super) struct Worker {
     pub(super) title: Arc<str>,
     pub(super) artist: Arc<str>,
     pub(super) album: Arc<str>,
-    pub(super) info: Option<Arc<lw_ui::now_info::NowInfo>>,
-    /// Refresh `info` (song changed, or a start recorded a play).
-    pub(super) info_dirty: bool,
+    /// The library's length of that song, shown until the player has read the file's.
+    pub(super) length: f64,
     pub(super) message: Arc<str>,
     pub(super) empty: Arc<str>,
     pub(super) status: Status,
@@ -63,7 +62,7 @@ pub(super) struct Worker {
     pub(super) empty_from: Option<u64>,
     pub(super) deferred: [Option<Ticket>; 3],
     pub(super) stream_fallbacks: [Option<(Ticket, Ticket)>; 3],
-    pub(super) stream_cache: Option<super::background::StreamTransfer>,
+    pub(super) transfers: super::background::Transfers,
 }
 pub(super) fn now() -> f64 {
     SystemTime::now()
@@ -141,11 +140,10 @@ impl Worker {
                 labels_id: None,
                 waveform_key: None,
                 waveform: None,
+                length: 0.0,
                 title: empty.clone(),
                 artist: empty.clone(),
                 album: empty.clone(),
-                info: None,
-                info_dirty: false,
                 message: empty.clone(),
                 empty,
                 status: Status::default(),
@@ -153,7 +151,7 @@ impl Worker {
                 empty_from: None,
                 deferred: [None; 3],
                 stream_fallbacks: [None; 3],
-                stream_cache: None,
+                transfers: super::background::Transfers::new(copies_pending),
             })
         };
         let mut worker = match setup() {
@@ -189,7 +187,7 @@ impl Worker {
                 inbox = shared.changed.wait(inbox).unwrap();
             }
         }
-        worker.stop_stream_cache();
+        worker.stop_transfers();
         let _ = worker.library.release_all_playback();
         let retired = {
             let mut inbox = shared.inbox.lock().unwrap();
@@ -250,7 +248,6 @@ impl Worker {
             {
                 if self.library.record_playback_start(event.token(), now())? {
                     self.browse_dirty = true;
-                    self.info_dirty = true;
                 }
             }
             if dirty {
@@ -285,7 +282,7 @@ impl Worker {
                 self.saved.current_index = index;
             }
             self.retire()?;
-            self.update_stream_cache();
+            let wake_at = self.update_transfers();
             if self.library.take_playback_file_changes() {
                 self.dirty_catalog();
             }
@@ -339,6 +336,9 @@ impl Worker {
                             }
                             catalog.queue = self.queue.clone();
                             self.catalog = catalog;
+                            if reload {
+                                self.transfers.shown();
+                            }
                             self.publish_catalog();
                         }
                         Err(error) => {
@@ -365,11 +365,20 @@ impl Worker {
                 && inbox.events.is_empty()
                 && inbox.ack.is_none()
                 && inbox.fault.is_none()
-                && inbox.stream_cache.is_none()
+                && inbox.transfers.is_empty()
+                && !inbox.transfer_progress
                 && !inbox.dirty
                 && inbox.retired_catalog.is_none()
             {
-                inbox = self.shared.changed.wait(inbox).unwrap();
+                let Some(at) = wake_at else {
+                    inbox = self.shared.changed.wait(inbox).unwrap();
+                    continue;
+                };
+                let left = at.saturating_duration_since(std::time::Instant::now());
+                if left.is_zero() {
+                    break;
+                }
+                inbox = self.shared.changed.wait_timeout(inbox, left).unwrap().0;
             }
         }
     }

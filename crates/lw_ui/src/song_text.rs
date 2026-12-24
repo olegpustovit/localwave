@@ -26,7 +26,7 @@ pub struct Window {
     library: usize,
     view: usize,
     route: Route,
-    widths: [f32; 8],
+    widths: [f32; 7],
     density: f32,
     current: Option<i64>,
     /// rows the list built (shaped, or requested by the list itself)
@@ -44,7 +44,7 @@ impl Window {
     pub(crate) fn new(
         catalog: &Catalog,
         route: Route,
-        widths: [f32; 8],
+        widths: [f32; 7],
         density: f32,
         current: Option<i64>,
         first: usize,
@@ -120,7 +120,7 @@ impl Window {
             let label = body_label(column, current);
             let value = body_value(&row, column, numbered, number);
             let mut width = available;
-            if matches!(column, Column::Number | Column::Format | Column::Time) {
+            if matches!(column, Column::Number | Column::Time) {
                 let natural = catalog.song_body_width(index, column, position + 1, numbered);
                 // numbers draw unwrapped at their natural width (row_layout)
                 if natural > available && column != Column::Number {
@@ -214,7 +214,7 @@ const CURRENT_CELL: pxui::Label = CELL.weight(500);
 pub(crate) fn body_label(column: Column, current: bool) -> pxui::Label {
     match column {
         Column::Number => NUMBER,
-        Column::Format | Column::Time => MONO_CELL,
+        Column::Time => MONO_CELL,
         _ if current => CURRENT_CELL,
         _ => CELL,
     }
@@ -223,7 +223,7 @@ pub(crate) fn body_label(column: Column, current: bool) -> pxui::Label {
 pub(crate) const fn body_line_height(column: Column) -> f32 {
     match column {
         Column::Number => NUMBER_LINE,
-        Column::Format | Column::Time => MONO_LINE,
+        Column::Time => MONO_LINE,
         _ => CELL_LINE,
     }
 }
@@ -239,13 +239,6 @@ pub(crate) fn body_value<'a>(
         Column::Title => row.title,
         Column::Artist => row.artist,
         Column::Album => row.album,
-        Column::Format => {
-            if row.has_format {
-                row.format
-            } else {
-                "—"
-            }
-        }
         Column::Time => row.duration,
         _ => "",
     }
@@ -321,7 +314,7 @@ mod prewarm_tests {
             Window::new(
                 &catalog,
                 Route::Songs,
-                [100.0; 8],
+                [100.0; 7],
                 density,
                 None,
                 first,

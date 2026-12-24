@@ -110,9 +110,14 @@ impl App {
                     .map_or_else(
                         || Err(std::io::ErrorKind::InvalidInput.into()),
                         |(user, (url, username, password))| {
-                            files.request_server(FilesRequest::AddServer {
+                            files.request_server(FilesRequest::SaveServer {
                                 user,
-                                url: url.into(),
+                                edit: form.edited_source(),
+                                url: if url.contains("://") {
+                                    url.into()
+                                } else {
+                                    format!("https://{url}")
+                                },
                                 username: username.into(),
                                 password: password.into(),
                             })
@@ -470,21 +475,16 @@ impl App {
                     // folder page the deck's actions apply to the marked saved songs.
                     let folder = shell_state.route == lw_ui::catalog::Route::Files;
                     let collection = shell_state.collection(player.catalog());
-                    let (songs, context) = if folder {
+                    let songs = if folder {
                         let Some(directory) = files.snapshot().directory.as_ref() else {
                             return Ok(Some(Schedule::NextFrame));
                         };
-                        (
-                            std::sync::Arc::<[i64]>::from(
-                                shell_state.selected_folder_songs(directory),
-                            ),
-                            None,
-                        )
+                        std::sync::Arc::<[i64]>::from(shell_state.selected_folder_songs(directory))
                     } else {
                         let Some(collection) = collection else {
                             return Ok(Some(Schedule::NextFrame));
                         };
-                        (collection.ids.clone(), Some(collection.context.clone()))
+                        collection.ids.clone()
                     };
                     if action == lw_ui::PageAction::Duplicate {
                         // One transaction creates "<name> copy" holding the same songs in order.
@@ -497,17 +497,6 @@ impl App {
                         return Ok(Some(Schedule::NextFrame));
                     } else {
                         match action {
-                            lw_ui::PageAction::Play => Command::Configure {
-                                songs,
-                                start: 0,
-                                autoplay: true,
-                                context,
-                            },
-                            lw_ui::PageAction::Shuffle => Command::ShuffleAll {
-                                songs,
-                                seed: now.to_bits(),
-                                context,
-                            },
                             lw_ui::PageAction::PlayNext => Command::InsertNext(songs),
                             lw_ui::PageAction::AddToQueue => Command::Append(songs),
                             lw_ui::PageAction::KeepOffline => Command::TogglePins(songs),
@@ -754,6 +743,7 @@ impl App {
                 | lw_ui::Intent::FilesFilter(_)
                 | lw_ui::Intent::ShowAddMusic
                 | lw_ui::Intent::ShowAddServer
+                | lw_ui::Intent::EditServer(_)
                 | lw_ui::Intent::EditServerForm(_) => {
                     unreachable!("handled by ShellState")
                 }
@@ -795,8 +785,11 @@ impl App {
                         shell_state.apply(lw_ui::Intent::CloseDeleteList);
                         // Routes address lists by position, which the deletion shifts.
                         if matches!(shell_state.route, lw_ui::catalog::Route::Collection(_)) {
-                            shell_state
-                                .apply(lw_ui::Intent::Navigate(lw_ui::catalog::Route::Songs));
+                            shell_state.apply(lw_ui::Intent::Navigate(if lw_ui::compact(ui) {
+                                lw_ui::catalog::Route::Lists
+                            } else {
+                                lw_ui::catalog::Route::Songs
+                            }));
                         }
                     }
                     _ => {}

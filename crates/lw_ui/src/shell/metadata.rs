@@ -42,7 +42,7 @@ pub(super) fn editor(
     ];
     let sheet = ui.dialog(
         "edit-metadata",
-        "Edit Metadata",
+        "Edit info",
         &buttons,
         &EDIT_METADATA.w_px(width),
         &mut |ui| {
@@ -93,7 +93,7 @@ pub(super) fn confirm_delete(
         .map(|index| catalog.row(index).title);
     let buttons = [
         DialogButton::new("Cancel").cancel(),
-        DialogButton::new("Delete Song")
+        DialogButton::new("Delete song")
             .danger()
             .disabled(!title.is_some()),
     ];

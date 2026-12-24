@@ -35,7 +35,8 @@ unsafe extern "C" {
     fn lw_free_string(text: *mut c_char);
 }
 
-/// Fetch a bounded HTTPS response on a worker thread. Only HTTP 200 succeeds.
+/// Fetch a bounded HTTPS response on a worker thread. Only HTTP 200 succeeds; a server that does not answer is
+/// `HostUnreachable`.
 pub fn get(url: &str, max_bytes: usize, cancelled: &AtomicBool) -> io::Result<Vec<u8>> {
     get_body(url, max_bytes, cancelled, None)
 }
@@ -164,6 +165,7 @@ fn transfer(
         }
         -1 => io::Error::new(io::ErrorKind::Interrupted, error),
         -2 => io::Error::new(io::ErrorKind::InvalidInput, error),
+        -3 => io::Error::new(io::ErrorKind::HostUnreachable, error),
         _ => error,
     })
 }

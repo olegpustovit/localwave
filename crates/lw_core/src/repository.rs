@@ -389,8 +389,21 @@ impl LibraryRepository {
         })
     }
 
+    /// Songs waiting for an offline copy, or whose last one failed: those of folders on this machine.
     pub fn songs_needing_copy(&self) -> Result<Vec<Song>> {
-        query_songs(&self.db, "WHERE s.fileState IN (1,3) ORDER BY s.id", &[])
+        query_songs(
+            &self.db,
+            "WHERE s.fileState IN (1,3) AND NOT EXISTS(SELECT 1 FROM sources src WHERE src.id=s.sourceId AND src.type='subsonic') ORDER BY s.id",
+            &[],
+        )
+    }
+    /// The same for songs on a server, `first` (the playing song) ahead of the others.
+    pub fn songs_needing_download(&self, first: Option<i64>) -> Result<Vec<Song>> {
+        query_songs(
+            &self.db,
+            "WHERE s.fileState IN (1,3) AND EXISTS(SELECT 1 FROM sources src WHERE src.id=s.sourceId AND src.type='subsonic') ORDER BY s.id IS NOT ?, s.id",
+            &[first.map_or(Null, Integer)],
+        )
     }
 
     pub fn cache_owners(&self) -> Result<Vec<crate::cache::Owner>> {
@@ -439,6 +452,19 @@ impl LibraryRepository {
                         "UPDATE songs SET fileState=1 WHERE fileState!=2 AND id IN ({placeholders})"
                     ),
                     &parameters,
+                )?;
+            }
+            Ok(())
+        })
+    }
+
+    /// Songs no longer kept offline stop waiting for a copy that has not arrived.
+    pub fn forget_songs_for_copy(&mut self, ids: &[i64]) -> Result<()> {
+        self.db.transaction(|db| {
+            for id in ids {
+                db.execute(
+                    "UPDATE songs SET fileState=0 WHERE fileState=1 AND id=?",
+                    &[Integer(*id)],
                 )?;
             }
             Ok(())

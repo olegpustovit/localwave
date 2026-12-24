@@ -226,6 +226,7 @@ pub struct Status {
     pub storage_busy: bool,
     pub sharing: bool,
     pub waveform: Option<lw_core::waveform::Peaks>,
+    pub downloads: lw_ui::Downloads,
     pub revision: u64,
     pub stable_revision: u64,
     pub initialized: bool,
@@ -245,7 +246,6 @@ pub struct Status {
     pub title: Arc<str>,
     pub artist: Arc<str>,
     pub album: Arc<str>,
-    pub info: Option<Arc<lw_ui::now_info::NowInfo>>,
     pub context: Arc<PlaybackContext>,
     /// The queue sheet's "From <context>[ · shuffled]" line, formatted here when the context or shuffle changes.
     pub queue_from: Arc<str>,
@@ -301,6 +301,7 @@ impl Default for Status {
             storage_busy: false,
             sharing: false,
             waveform: None,
+            downloads: lw_ui::Downloads::default(),
             revision: 0,
             stable_revision: 0,
             context: Arc::new(PlaybackContext::Library),
@@ -322,7 +323,6 @@ impl Default for Status {
             title: Arc::from(""),
             artist: Arc::from(""),
             album: Arc::from(""),
-            info: None,
             message: Arc::from(""),
         }
     }

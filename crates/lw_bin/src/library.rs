@@ -26,7 +26,7 @@ pub mod subsonic;
 mod waveform;
 pub use cache::CopySummary;
 pub use playback::PreparedPlayback;
-pub(crate) use stream_cache::StreamCacheCopy;
+pub(crate) use stream_cache::{StreamCacheCopy, StreamCacheJob};
 
 struct Root {
     bookmark: Vec<u8>,
@@ -62,7 +62,7 @@ pub struct LibraryWorker {
     pub trust_stored_availability: bool,
     /// Reference fixtures only (Swift's `LWReferenceFixture.sourceDisplay`): root and scan-age labels
     /// for source id 1, 2, … in place of the real path and age.
-    pub reference_sources: Vec<(String, String)>,
+    pub reference_sources: Vec<String>,
     #[cfg(test)]
     pub(crate) server_remote: Option<Box<dyn subsonic::Remote>>,
     /// The table text styles, resolved on the UI thread before the worker opened (`TableStyles::resolve`).

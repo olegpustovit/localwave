@@ -26,7 +26,6 @@ use lw_apple_sys::{audio, player::Prepared};
 use lw_core::Song;
 use std::io;
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
 pub struct PreparedPlayback {
@@ -274,27 +273,6 @@ impl LibraryWorker {
             lw_apple_sys::history::touch_cache_file(path, &root, now);
         }
         Ok(true)
-    }
-    /// The Now panel's metadata block for `song`, formatted here so frames only draw it.
-    pub fn now_info(&self, song: i64) -> Option<Arc<lw_ui::now_info::NowInfo>> {
-        let row = self.repository.get_song(song).ok()??;
-        let source = row
-            .source_id
-            .and_then(|id| self.repository.source(id).ok().flatten())
-            .and_then(|source| {
-                if source.source_type.as_deref() == Some("subsonic") {
-                    return Some(subsonic::address(&source).0.to_owned());
-                }
-                let path = super::file_path(&source.dir_path).ok()?;
-                let name = path.file_name()?;
-                Some(name.to_string_lossy().into_owned())
-            });
-        let plays = self.playback_history().get(song).plays;
-        Some(Arc::new(lw_ui::now_info::NowInfo::new(
-            &row,
-            source.as_deref(),
-            plays,
-        )))
     }
     pub fn playback_history(&self) -> lw_apple_sys::history::History {
         self.preferences.history()
@@ -1078,7 +1056,6 @@ mod tests {
                 3.0,
             )
             .unwrap();
-        worker.preferences.set_no_network(true);
         let mut settings = worker.load_settings();
         settings.download_ahead = false;
         worker.save_settings(&settings).unwrap();
@@ -1087,6 +1064,7 @@ mod tests {
         assert!(worker.may_prepare_ahead(id, 3.0).unwrap());
         settings.download_ahead = true;
         worker.save_settings(&settings).unwrap();
+        worker.preferences.set_no_network(true);
         assert!(
             worker
                 .prepare_playback(cloud.id.unwrap(), 107, 8, 3.0, &cancel)

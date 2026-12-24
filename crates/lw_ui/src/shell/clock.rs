@@ -171,15 +171,24 @@ pub(super) fn matrix_clock(ui: &mut Ui, seconds: u64, height: f32, color: ColorT
         let before = &before_buffer[..before_len];
         let colon = shown_len - 3;
         let masks = std::array::from_fn::<_, 7, _>(|row| {
-            let mut masks = [0u128; 2];
+            // the dots of the digits that stay, of the ones that change the dots both share, and the new ones
+            let mut masks = [0u128; 3];
             for (index, byte) in shown.iter().copied().enumerate() {
                 let bits = if index == colon {
                     [0, 0, 1, 0, 1, 0, 0][row]
                 } else {
                     DIGITS[(byte - b'0') as usize][row]
                 };
-                let changing = usize::from(before.get(index) != Some(&byte));
-                masks[changing] |= u128::from(bits) << (index * 5);
+                let at = index * 5;
+                match before.get(index) {
+                    Some(old) if *old == byte => masks[0] |= u128::from(bits) << at,
+                    Some(old) if before_len == shown_len && old.is_ascii_digit() => {
+                        let kept = bits & DIGITS[(old - b'0') as usize][row];
+                        masks[1] |= u128::from(kept) << at;
+                        masks[2] |= u128::from(bits & !kept) << at;
+                    }
+                    _ => masks[2] |= u128::from(bits) << at,
+                }
             }
             masks
         });
@@ -201,35 +210,37 @@ pub(super) fn matrix_clock(ui: &mut Ui, seconds: u64, height: f32, color: ColorT
             }
         };
         // Only the changing dots need separate table entries for their row-by-row fades.
-        let stable = masks.map(|row| row[0]);
         let common = (shown_len, colon, unit.to_bits(), color.0);
-        let stable = ui.view_of("stable", &(stable, common), |ui| {
-            ui.retain_palette_paint();
-            let cells = ui.node("cells", Node::column().w(Size::Grow).h(Size::Grow));
-            ui.canvas(&cells, move |paint, rect| {
-                let mut y = 0.0;
-                for mask in stable {
-                    row_paint(
-                        paint,
-                        Rect {
-                            y: rect.y + y,
-                            ..rect
-                        },
-                        mask,
-                    );
-                    y += unit;
-                }
+        for (part, key) in ["stable", "kept"].into_iter().enumerate() {
+            let lit = masks.map(|row| row[part]);
+            let view = ui.view_of(key, &(lit, common), |ui| {
+                ui.retain_palette_paint();
+                let cells = ui.node("cells", Node::column().w(Size::Grow).h(Size::Grow));
+                ui.canvas(&cells, move |paint, rect| {
+                    let mut y = 0.0;
+                    for mask in lit {
+                        row_paint(
+                            paint,
+                            Rect {
+                                y: rect.y + y,
+                                ..rect
+                            },
+                            mask,
+                        );
+                        y += unit;
+                    }
+                });
+                ui.retain_view_on_resize();
             });
-            ui.retain_view_on_resize();
-        });
-        ui.set_node_layout(
-            &stable,
-            &Node::column().w(Size::Grow).h_px(height).at(0.0, 0.0),
-        );
+            ui.set_node_layout(
+                &view,
+                &Node::column().w(Size::Grow).h_px(height).at(0.0, 0.0),
+            );
+        }
         let animate = old != seconds && !ui.tokens().reduced_motion;
         let mut y = 0.0;
         for (row, key) in ROW_KEYS.into_iter().enumerate() {
-            let mask = masks[row][1];
+            let mask = masks[row][2];
             let visual = ui.view_of(key, &(mask, common), |ui| {
                 ui.retain_palette_paint();
                 let cells = ui.node("cells", Node::column().w(Size::Grow).h(Size::Grow));

@@ -13,7 +13,14 @@ pub(in crate::shell) fn popup(
     sharing: bool,
     intent: &mut Option<Intent>,
 ) {
+    let phone = ui.view_size().width < crate::shell::compact::BREAKPOINT;
     let click = at;
+    // on a phone the menu keeps the page's 16-point inset; its row already plays on a tap
+    let at = if phone {
+        (at.0.min(ui.view_size().width - 216.0), at.1)
+    } else {
+        at
+    };
     // A folder page row and the playing song (`NOW_MENU`) have no collection; the saved song only has to exist.
     let files = state.route == Route::Files || target.2 == NOW_MENU;
     let present = if files {
@@ -39,7 +46,7 @@ pub(in crate::shell) fn popup(
     let edit = row.and_then(|row| edit(&row));
     // Swift's LWTrackMenu order.
     let candidates = [
-        Some(MenuItem::new("Play").id(PLAY)),
+        (!phone).then_some(MenuItem::new("Play").id(PLAY)),
         Some(MenuItem::new("Play next").id(PLAY_NEXT)),
         Some(MenuItem::new("Add to queue").id(QUEUE)),
         Some(MenuItem::new("Add to list").id(LISTS)),
@@ -83,7 +90,7 @@ pub(in crate::shell) fn popup(
         "song-menu",
         pxui::Point::new(at.0, at.1),
         &rows[..count],
-        &MENU.name("Song actions"),
+        &fitted(ui, MENU.name("Song actions")),
     );
     let song = target.1;
     // "Add to list" closes this menu and opens the list panel.
@@ -131,6 +138,14 @@ const DELETE: i64 = 12;
 const REMOVE: i64 = 13;
 
 /// LocalWave's context menus: 36-point rows from 200 points wide, 6 points above the first row and below the last.
+/// A menu's rows on this screen: a phone's are 44 points, a finger's reach.
+pub(in crate::shell) fn fitted<'a>(ui: &Ui, menu: Menu<'a>) -> Menu<'a> {
+    if ui.view_size().width < crate::shell::compact::BREAKPOINT {
+        menu.row_h(44.0)
+    } else {
+        menu
+    }
+}
 pub(in crate::shell) const MENU: Menu<'static> = Menu::DEFAULT.row_h(36.0).w_px(200.0).padding(6.0);
 /// An "Add to list" panel: at most eight rows tall, its edges included; the rest scroll.
 pub(in crate::shell) const LISTS_MENU: Menu<'static> =
@@ -139,6 +154,19 @@ pub(in crate::shell) const LISTS_MENU: Menu<'static> =
 pub(in crate::shell) const NEW_LIST: i64 = -1;
 /// The most rows an "Add to list" panel holds; lists past it are not offered.
 pub(in crate::shell) const LIST_ROWS: usize = 256;
+
+/// Where an "Add to list" panel opens to stand on a deck key: its bottom edge on the key's top.
+pub(in crate::shell) fn lists_over(
+    ui: &Ui,
+    catalog: &Catalog,
+    key: (f32, f32),
+    except: Option<i64>,
+) -> (f32, f32) {
+    let count = list_rows(&mut [MenuItem::new(""); LIST_ROWS], catalog, except);
+    let menu = fitted(ui, LISTS_MENU);
+    let height = count as f32 * menu.row_h.unwrap_or(36.0) + 2.0 * menu.padding + 2.0;
+    (key.0, key.1 - height.min(menu.max_h.unwrap_or(height)))
+}
 
 /// The song menu's "Add to list" panel: "New list…", then the other lists (or a note that there are none).
 fn lists(
@@ -159,7 +187,7 @@ fn lists(
         "song-lists",
         pxui::Point::new(at.0, at.1),
         &rows[..count],
-        &LISTS_MENU,
+        &fitted(ui, LISTS_MENU),
     );
     match menu.chosen_id {
         Some(NEW_LIST) => *intent = Some(Intent::NewList(Some(song))),

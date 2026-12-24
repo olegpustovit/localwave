@@ -37,12 +37,16 @@ pub enum Request {
     Cancel,
 }
 
-/// Bounded text for the Add Server form. Debug output omits credentials.
+/// Bounded text for the server form. Debug output omits credentials.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct ServerForm {
     pub(crate) url: Option<Query>,
     pub(crate) username: Option<Query>,
     pub(crate) password: Option<Query>,
+    /// The saved server this form edits; an empty password keeps the saved one.
+    pub(crate) edit: Option<Target>,
+    /// `Snapshot::servers_saved` when the form was sent: a later count closes it.
+    pub(crate) sent: Option<u64>,
 }
 
 impl Default for ServerForm {
@@ -51,6 +55,8 @@ impl Default for ServerForm {
             url: Some(Query::default()),
             username: Some(Query::default()),
             password: Some(Query::default()),
+            edit: None,
+            sent: None,
         }
     }
 }
@@ -62,13 +68,34 @@ impl std::fmt::Debug for ServerForm {
 }
 
 impl ServerForm {
-    /// Validated form values in URL, username, password order.
+    pub(crate) fn editing(target: Target, folder: &Folder) -> Self {
+        Self {
+            url: Query::new(&folder.path),
+            username: Query::new(&folder.server_user),
+            edit: Some(target),
+            ..Self::default()
+        }
+    }
+    /// Filled-in values in address, username, password order; the address may leave out `https://`.
     pub fn credentials(&self) -> Option<(&str, &str, &str)> {
-        let url = self.url.as_ref()?.as_str();
-        let username = self.username.as_ref()?.as_str();
+        let url = self.url.as_ref()?.as_str().trim();
+        let username = self.username.as_ref()?.as_str().trim();
         let password = self.password.as_ref()?.as_str();
-        (url.starts_with("https://") && !username.is_empty() && !password.is_empty())
-            .then_some((url, username, password))
+        (!url.is_empty()
+            && !self.insecure()
+            && !username.is_empty()
+            && (!password.is_empty() || self.edit.is_some()))
+        .then_some((url, username, password))
+    }
+    pub(crate) fn insecure(&self) -> bool {
+        self.url.as_ref().is_some_and(|url| {
+            let url = url.as_str().trim_start();
+            url.get(..7)
+                .is_some_and(|scheme| scheme.eq_ignore_ascii_case("http://"))
+        })
+    }
+    pub fn edited_source(&self) -> Option<Target> {
+        self.edit
     }
 }
 
@@ -80,17 +107,15 @@ pub struct Folder {
     pub name: String,
     pub path: String,
     pub is_server: bool,
+    /// A server's username; empty for folders.
+    pub server_user: String,
     pub has_backup_folder: bool,
     /// "34 songs", or "N indexed items" until the source has saved songs.
     pub count: String,
-    /// "0 kept · 28 on device · 6 in cloud"; empty without saved songs.
+    /// "2 kept offline · 6 in cloud", each part only when it is not zero.
     pub stats: String,
-    /// Relative scan age ("2 min. ago") or "Not scanned".
-    pub scanned: String,
     /// The source's sync error (access expired, moved, ...).
     pub error: Option<String>,
-    /// Share of saved songs on this device, 0..=1, for the card's bar.
-    pub local: f32,
     pub current: bool,
 }
 
@@ -114,7 +139,7 @@ pub struct Entry {
     pub size: String,
     /// "2:29"; empty without a saved song.
     pub time: String,
-    /// Compact row detail: "FLAC · 20.3 MB · 2:29", "Folder" or "not audio · 1.0 MB".
+    /// Compact row detail: "2:29", "Folder" or "not audio".
     pub detail: String,
     /// The saved song behind an audio row (menu and play); None until imported.
     pub song: Option<i64>,
@@ -200,6 +225,9 @@ pub struct Snapshot {
     pub message: String,
     pub progress: String,
     pub syncing_server: Option<i64>,
+    /// Counts servers added or edited, and why the last attempt failed.
+    pub servers_saved: u64,
+    pub server_error: String,
     pub busy: bool,
     pub catalog_revision: u64,
     pub selection: Option<Selection>,

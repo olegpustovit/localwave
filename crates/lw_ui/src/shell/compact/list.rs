@@ -66,7 +66,10 @@ pub(super) fn songs(
     };
     let detail_page = matches!(state.route, Route::Album(_) | Route::Collection(_));
     if collection.rows.is_empty() && artist.is_none() && !detail_page {
-        ui.label("No songs here yet.", EMPTY_NOTE);
+        // Find's header already says what to type, or that nothing was found
+        if state.route != Route::Find {
+            empty(ui, "No songs here yet.");
+        }
         return;
     }
     let cx = Cx {
@@ -126,6 +129,7 @@ pub(super) fn songs(
                 pxui::SelectMode::None
             })
             .open_on_click(!cx.selecting);
+        let entry = crate::motion::Page::new(ui, state.entry_revision).from(state.entry_side);
         let mut song_rows = state.song_rows.borrow_mut();
         // a kept row shows what these hold (U2b.4.13, as the desktop list); a swiped row follows its gesture, so it rebuilds every frame
         song_rows.revision = Some(crate::hash((
@@ -137,6 +141,7 @@ pub(super) fn songs(
             (
                 player.current_id,
                 player.artwork.map_or(0, crate::artwork::Images::revision),
+                player.downloads,
             ),
             (cx.selecting, cx.list, cx.numbered, width.to_bits()),
         )));
@@ -161,7 +166,7 @@ pub(super) fn songs(
                     find_result_keys(ui, catalog, intent);
                 }
                 SectionPart::Header | SectionPart::Trailing => {}
-                SectionPart::Row(index) => row(ui, &cx, index, &cell, intent),
+                SectionPart::Row(index) => row(ui, &cx, index, (&cell, &entry), intent),
             },
         );
         drop(song_rows);
@@ -235,7 +240,7 @@ fn row(
     ui: &mut Ui,
     cx: &Cx<'_>,
     index: usize,
-    cell: &pxui::CellState,
+    (cell, entry): (&pxui::CellState, &crate::motion::Page),
     intent: &mut Option<Intent>,
 ) {
     let Cx {
@@ -307,7 +312,7 @@ fn row(
                     Axis::Column,
                     Size::Grow,
                     Size::Fit,
-                    &PAPER_FILL,
+                    &Look::NONE,
                 );
                 ui.within(&labels, &mut |ui| {
                     ui.label(
@@ -324,15 +329,21 @@ fn row(
                     } else if selecting {
                         row.artist
                     } else if numbered {
-                        if row.availability == Some(lw_core::FileAvailability::InCloud) {
-                            row.cloud_note
-                        } else {
-                            row.file_note
+                        // an album names its artist once, above; a guest shows on the row
+                        match &*collection.context {
+                            lw_core::context::PlaybackContext::Album { artist, .. }
+                                if crate::clip(artist) == row.artist =>
+                            {
+                                ""
+                            }
+                            _ => row.artist,
                         }
                     } else {
                         row.subtitle
                     };
-                    ui.label(note, ROW_NOTE);
+                    if !note.is_empty() {
+                        ui.label(note, ROW_NOTE);
+                    }
                 });
                 if selecting {
                     if cx.list.is_some() {
@@ -340,13 +351,7 @@ fn row(
                     }
                     return;
                 }
-                let glyph = row.blocked
-                    || row.pinned
-                    || row.availability != Some(lw_core::FileAvailability::OnDevice)
-                    || matches!(
-                        row.state,
-                        lw_core::FileState::CopyPending | lw_core::FileState::Failed
-                    );
+                let glyph = row.marked();
                 // Swift's state glyph and time share an inner row 8 apart; a blocked row has no time
                 if glyph || !row.blocked {
                     ui.id("state-time", |ui| {
@@ -364,7 +369,10 @@ fn row(
                                             .h_px(10.0)
                                             .center(),
                                         |ui| {
-                                            super::super::songs::row::availability(ui, row, true);
+                                            let step = player.downloads.step(row.id);
+                                            super::super::songs::row::availability(
+                                                ui, row, step, true,
+                                            );
                                         },
                                     );
                                 }
@@ -405,7 +413,13 @@ fn row(
         let faded = ui.view_of("blocked", &key, &mut build);
         ui.set_view(&faded, &pxui::ViewTransform::DEFAULT.opacity(0.45));
     } else {
-        build(ui);
+        // a page's rows feather in; each gives under a press until a swipe takes it
+        let held = cell.held && g.swipe == 0.0 && !selecting;
+        let revision = crate::motion::always();
+        let view = ui.view_of("row", &revision, |ui| {
+            ui.press_scale(held, PRESSED, &mut build)
+        });
+        entry.row(ui, &view, index);
     }
     // Swift's hairline over every row but the first, 16 points in
     if index > 0 {
@@ -903,7 +917,7 @@ fn find_result_keys(ui: &mut Ui, catalog: &Catalog, intent: &mut Option<Intent>)
 }
 
 /// Play and Shuffle keys.
-fn play_keys(ui: &mut Ui, offline: Option<bool>, enabled: bool, intent: &mut Option<Intent>) {
+fn play_keys(ui: &mut Ui, offline: Option<Offline>, enabled: bool, intent: &mut Option<Intent>) {
     ui.row(
         Node::row()
             .w(Size::Grow)
@@ -937,14 +951,8 @@ fn play_keys(ui: &mut Ui, offline: Option<bool>, enabled: bool, intent: &mut Opt
             {
                 *intent = Some(Intent::ShuffleCollection);
             }
-            if let Some(kept) = offline
-                && ui
-                    .button(
-                        "keep-offline",
-                        if kept { "Kept offline" } else { "Keep offline" },
-                        &offline_key(kept).disabled(!enabled),
-                    )
-                    .clicked
+            if let Some(offline) = offline
+                && offline_key(ui, offline, enabled)
             {
                 *intent = Some(Intent::Page(crate::PageAction::KeepOffline));
             }
@@ -953,25 +961,74 @@ fn play_keys(ui: &mut Ui, offline: Option<bool>, enabled: bool, intent: &mut Opt
 }
 
 /// Swift's third play key on albums only (its list page has Play and Shuffle).
-fn offline_state(cx: &Cx<'_>) -> Option<bool> {
+fn offline_state(cx: &Cx<'_>) -> Option<Offline> {
     matches!(
         &*cx.collection.context,
         lw_core::context::PlaybackContext::Album { .. }
     )
-    .then(|| {
-        !cx.collection.rows.is_empty()
-            && cx
-                .collection
-                .rows
-                .iter()
-                .all(|&row| cx.catalog.row(row).pinned)
-    })
+    .then(|| Offline::of(cx.catalog, cx.collection, &cx.player.downloads))
 }
-/// The Keep offline key: the offline icon (Kept while kept) and checked while kept.
-pub(in crate::shell) const fn offline_key(kept: bool) -> pxui::Button<'static> {
-    PLAY_KEY
-        .icon(icon_drawing(if kept { Icon::Kept } else { Icon::Offline }))
-        .selected(kept)
+/// How far keeping a page's songs offline has come.
+#[derive(Clone, Copy, PartialEq)]
+pub(in crate::shell) enum Offline {
+    No,
+    /// The share of the songs that is on this device, 0..=1.
+    Downloading(f32),
+    Kept,
+}
+impl Offline {
+    pub(in crate::shell) fn of(
+        catalog: &Catalog,
+        collection: &crate::catalog::Collection,
+        downloads: &crate::Downloads,
+    ) -> Self {
+        let (mut waiting, mut steps) = (false, 0);
+        for &row in collection.rows.iter() {
+            let row = catalog.row(row);
+            if !row.pinned {
+                return Self::No;
+            }
+            let pending = row.state == lw_core::FileState::CopyPending;
+            waiting |= pending;
+            steps += usize::from(if pending {
+                downloads.step(row.id).unwrap_or(0)
+            } else {
+                crate::Downloads::STEPS
+            });
+        }
+        match collection.rows.len() * usize::from(crate::Downloads::STEPS) {
+            0 => Self::No,
+            all if waiting => Self::Downloading(steps as f32 / all as f32),
+            _ => Self::Kept,
+        }
+    }
+}
+/// The Keep offline key: a bar along its foot fills while the songs download, and it is checked once they are all here.
+pub(in crate::shell) fn offline_key(ui: &mut Ui, offline: Offline, enabled: bool) -> bool {
+    let (label, icon) = match offline {
+        Offline::No => ("Keep offline", Icon::Offline),
+        Offline::Downloading(_) => ("Downloading", Icon::Offline),
+        Offline::Kept => ("Kept offline", Icon::Kept),
+    };
+    let key = ui.button(
+        "keep-offline",
+        label,
+        &PLAY_KEY
+            // its longest word fits, and the keys beside it keep still as the words change
+            .size(Size::Px(140.0), Size::Px(PLAY_BAR))
+            .icon(icon_drawing(icon))
+            .selected(offline == Offline::Kept)
+            .disabled(!enabled),
+    );
+    if let Offline::Downloading(share) = offline {
+        ui.canvas_over(&key.handle, move |paint, rect| {
+            paint.fill(
+                Rect::new(rect.x, rect.y + rect.h - 3.0, rect.w * share, 3.0),
+                Fill::new(Rgba::token(ColorToken::ACCENT)).fractional(),
+            )
+        });
+    }
+    key.clicked
 }
 /// Swift's playKeyButtons (`localwave-button` / `KEY`): its slot's width, `PLAY_BAR` high, the icon and 15-point label centred 8
 /// apart, ink on the panel fill; `PLAY_PRIMARY` paper on ink (Play).
@@ -1226,7 +1283,8 @@ fn selection_bar(ui: &mut Ui, cx: &Cx<'_>, intent: &mut Option<Intent>) {
         *intent = Some(match key {
             "play-next" => Intent::PlayNext(id),
             "add-to-list" => {
-                Intent::SelectionLists(index, id, collection.key, (rect.x, rect.y - 36.0 * 8.0))
+                let at = songs::lists_over(ui, cx.catalog, (rect.x, rect.y), remove);
+                Intent::SelectionLists(index, id, collection.key, at)
             }
             "offline" => Intent::KeepOffline(id),
             "remove" => Intent::RemoveFromList {
@@ -1258,6 +1316,7 @@ fn album_lead(ui: &mut Ui, cx: &Cx<'_>, intent: &mut Option<Intent>) {
         std::sync::Arc::as_ptr(&catalog.library) as usize,
         width.to_bits(),
         player.artwork.map_or(0, crate::artwork::Images::revision),
+        player.downloads,
         select_revision(state),
     ));
     ui.id("album-lead", |ui| {
@@ -1328,8 +1387,6 @@ fn album_lead(ui: &mut Ui, cx: &Cx<'_>, intent: &mut Option<Intent>) {
                                     }
                                     spacer(ui, "summary-gap", 8.0);
                                     ui.label(&collection.summary, SUMMARY);
-                                    spacer(ui, "format-gap", 2.0);
-                                    ui.label(&collection.format, MONO_12.color(SECONDARY));
                                 },
                             );
                         },
@@ -1372,7 +1429,7 @@ fn collection_lead(ui: &mut Ui, cx: &Cx<'_>, intent: &mut Option<Intent>) {
                 );
                 ui.within(&column, &mut |ui| {
                     nav_row(ui, cx, intent);
-                    // Swift's phone list page counts songs only; automatic lists keep "updates itself"
+                    // Swift's phone list page counts songs only
                     let summary = match collection.context.as_ref() {
                         lw_core::context::PlaybackContext::Playlist { .. } => {
                             collection.summary.split(" · ").next().unwrap_or_default()
@@ -1381,7 +1438,19 @@ fn collection_lead(ui: &mut Ui, cx: &Cx<'_>, intent: &mut Option<Intent>) {
                     };
                     titles(ui, &collection.title, summary);
                     spacer(ui, "keys-gap", 16.0);
-                    play_keys(ui, offline_state(cx), !collection.rows.is_empty(), intent);
+                    // nothing to play yet: the keys' place says how songs get here
+                    if collection.rows.is_empty() {
+                        let note = if cx.list.is_some() {
+                            "No songs here yet. Add them from any song's menu."
+                        } else {
+                            "No songs here yet."
+                        };
+                        ui.row(Node::row().w(Size::Grow).pad_x(16.0), |ui| {
+                            ui.label(note, EMPTY_NOTE);
+                        });
+                        return;
+                    }
+                    play_keys(ui, offline_state(cx), true, intent);
                     spacer(ui, "list-gap", 16.0);
                 });
             });

@@ -1,6 +1,6 @@
 //! prepare_tables on the library worker prepares column preferences, number labels and widths, pins, action
 //! labels and per-song occurrence keys. Frames select maxima in bounded work, never scanning
-//! collections or constructing text engines. Formats compare original case and render lowercase.
+//! collections or constructing text engines.
 //! Stable occurrence scopes survive sorting; duplicate queue entries retain distinct visual state.
 //! Playing bars and the 2 Hz pending-copy pulse use retained pxui repeat keyframes; ticks never
 //! rebuild row content. Start on identity/activity changes, stop when hidden/paused, and show static
@@ -19,7 +19,7 @@ use crate::song_text::{body_label, body_line_height, body_value};
 
 #[derive(Clone, Copy)]
 struct RowLayout {
-    sizes: [(f32, f32); 8],
+    sizes: [(f32, f32); 7],
     ascent: f32,
     descent: f32,
     height: f32,
@@ -27,7 +27,7 @@ struct RowLayout {
 fn baseline(column: Column) -> f32 {
     match column {
         Column::Number => 13.0,
-        Column::Format | Column::Time => 12.0,
+        Column::Time => 12.0,
         Column::State => 10.0,
         _ => 14.0,
     }
@@ -43,11 +43,11 @@ fn row_layout(
     (index, row): (usize, &crate::catalog::Row<'_>),
     (number, number_label): (usize, &str),
     numbered: bool,
-    (widths, density): ([f32; 8], f32),
+    (widths, density): ([f32; 7], f32),
     current: bool,
 ) -> RowLayout {
     let mut layout = RowLayout {
-        sizes: [(0.0, 0.0); 8],
+        sizes: [(0.0, 0.0); 7],
         ascent: 0.0,
         descent: 0.0,
         height: 38.0,
@@ -63,7 +63,7 @@ fn row_layout(
         } else if column == Column::State {
             (10.0, 10.0)
         } else {
-            if matches!(column, Column::Number | Column::Format | Column::Time) {
+            if matches!(column, Column::Number | Column::Time) {
                 // the cell's own label: measuring keys match drawing and prewarm
                 let natural = catalog.song_body_width(index, column, number, numbered);
                 // Swift's number column is sized in Geist Mono and its label overflows into the padding: never wrap digits
@@ -107,8 +107,6 @@ fn heading_value(column: Column, sorted: Option<bool>) -> &'static str {
         (Column::Artist, Some(false)) => "Artist ↓",
         (Column::Album, Some(true)) => "Album ↑",
         (Column::Album, Some(false)) => "Album ↓",
-        (Column::Format, Some(true)) => "Format ↑",
-        (Column::Format, Some(false)) => "Format ↓",
         (Column::Time, Some(true)) => "Time ↑",
         (Column::Time, Some(false)) => "Time ↓",
         _ => column.title(),
@@ -118,7 +116,7 @@ fn heading_value(column: Column, sorted: Option<bool>) -> &'static str {
 fn heading_height(
     ui: &mut Ui,
     catalog: &Catalog,
-    widths: [f32; 8],
+    widths: [f32; 7],
     applied: Option<(Sort, bool)>,
 ) -> f32 {
     let mut height = 16.8f32;
@@ -206,7 +204,7 @@ const SONGS: pxui::SelectionList = pxui::SelectionList::DEFAULT
     .bare();
 
 /// The song columns' headings this frame: every column (hidden ones 0 wide), the sortable ones sort keys other than the original order.
-fn heading_columns(widths: [f32; 8]) -> [pxui::Column<'static>; 8] {
+fn heading_columns(widths: [f32; 7]) -> [pxui::Column<'static>; 7] {
     std::array::from_fn(|i| {
         let column = Column::ALL[i];
         // each heading is followed by the heading row's 1-point separator: a point narrower, it starts where the rows' column does
@@ -531,6 +529,8 @@ pub(super) fn song_drop(ui: &mut Ui, target: &Handle) -> Option<(bool, i64)> {
 }
 mod menu;
 pub(in crate::shell) use menu::NOW_MENU;
-pub(super) use menu::{LIST_ROWS, LISTS_MENU, MENU, NEW_LIST, list_rows, popup};
+pub(super) use menu::{
+    LIST_ROWS, LISTS_MENU, MENU, NEW_LIST, fitted, list_rows, lists_over, popup,
+};
 #[cfg(test)]
 mod tests;

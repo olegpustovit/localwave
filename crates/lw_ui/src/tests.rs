@@ -669,6 +669,7 @@ fn queue_sheet_virtualizes_upcoming_rows_and_saves_bounded_names_without_warm_al
     frame.wire.width = 390.0;
     frame.wire.height = 778.0;
     for _ in 0..3 {
+        frame.wire.time += 1.0;
         crate::testing::frame(&mut ui, &frame, &mut |ui| {
             shell(ui, &player, position, &catalog, &state, &mut intent)
         })
@@ -1041,7 +1042,9 @@ fn find_token_chips_toggle_without_warm_allocations_wrap_and_reject_oversized_qu
         let chip = ui
             .a11y_nodes()
             .iter()
-            .find(|node| node.is_role(pxui::ui::Role::CheckBox) && ui.a11y_name_of(node) == "flac")
+            .find(|node| {
+                node.is_role(pxui::ui::Role::CheckBox) && ui.a11y_name_of(node) == "offline"
+            })
             .unwrap();
         assert_eq!(
             chip.states & pxui::A11yStates::CHECKED.bits() != 0,
@@ -1068,7 +1071,7 @@ fn find_token_chips_toggle_without_warm_allocations_wrap_and_reject_oversized_qu
         })
         .unwrap();
         let expected = if cycle % 2 == 0 {
-            "CAFÉ flac"
+            "CAFÉ offline"
         } else {
             "CAFÉ"
         };
@@ -1103,13 +1106,10 @@ fn find_token_chips_toggle_without_warm_allocations_wrap_and_reject_oversized_qu
             .iter()
             .filter(|node| {
                 node.is_role(pxui::ui::Role::CheckBox)
-                    && matches!(
-                        ui.a11y_name_of(node),
-                        "flac" | "cloud" | "offline" | "year:2019" | "unplayed"
-                    )
+                    && matches!(ui.a11y_name_of(node), "offline" | "unplayed")
             })
             .collect();
-        assert_eq!(chips.len(), 5);
+        assert_eq!(chips.len(), 2);
         for (index, chip) in chips.iter().enumerate() {
             assert!(
                 chip.rect.x >= 0.0
@@ -1127,19 +1127,7 @@ fn find_token_chips_toggle_without_warm_allocations_wrap_and_reject_oversized_qu
                 );
             }
         }
-        if width == 390.0 {
-            // The phone header has 16 pt gutters (Swift): all five chips fit one row.
-            assert!(chips.iter().all(|c| c.rect.y == chips[0].rect.y));
-        } else if width == 320.0 {
-            assert!(chips[4].rect.y > chips[0].rect.y, "{width} wraps");
-            assert_eq!(chips[4].rect.y - chips[0].rect.y, 38.0, "6pt row gap");
-        } else if width == 1440.0 {
-            assert!(
-                chips.iter().all(|c| c.rect.y == chips[0].rect.y),
-                "{width} {:?}",
-                chips.iter().map(|c| c.rect).collect::<Vec<_>>()
-            );
-        }
+        assert_eq!(chips[0].rect.y, chips[1].rect.y, "one row at {width}");
     }
     let maximum = "🎵".repeat(browse::MAX_QUERY_BYTES / 4);
     state.apply(Intent::Search(Query::new(&maximum).unwrap()));
@@ -1151,7 +1139,7 @@ fn find_token_chips_toggle_without_warm_allocations_wrap_and_reject_oversized_qu
     let id = ui
         .a11y_nodes()
         .iter()
-        .find(|node| node.is_role(pxui::ui::Role::CheckBox) && ui.a11y_name_of(node) == "flac")
+        .find(|node| node.is_role(pxui::ui::Role::CheckBox) && ui.a11y_name_of(node) == "offline")
         .unwrap()
         .id;
     ui.inject_a11y(&[pxui::A11yAction {
@@ -2249,11 +2237,7 @@ fn global_shortcuts_emit_swift_intents_and_stay_quiet_for_fields_and_modals() {
         Some(Intent::Play)
     );
     position.set(10.0);
-    for c in [
-        commands::Command::Shuffle,
-        commands::Command::Network,
-        commands::Command::Settings,
-    ] {
+    for c in [commands::Command::Shuffle, commands::Command::Settings] {
         assert_eq!(c.key().is_some(), !c.hint().is_empty());
     }
     let alt = input::Key::Alt.code();
@@ -2921,68 +2905,6 @@ fn favorite_key_heart_and_menu_emit_set_favorite_from_the_current_state() {
 }
 
 #[test]
-fn favorite_burst_runs_only_on_the_off_to_on_transition_and_respects_reduced_motion() {
-    let make = |on: i64, id: i64| {
-        prepared(
-            (1..=2)
-                .map(|n| lw_core::Song {
-                    id: Some(n),
-                    title: format!("Track {n}"),
-                    is_favorite: if n == id { on } else { 1 - on },
-                    ..Default::default()
-                })
-                .collect(),
-        )
-    };
-    for (reduced, expect_burst) in [(0, true), (1, false)] {
-        let state = ShellState::default();
-        let mut ui = test_ui(Platform::Apple, Some(15), &[FONT, MONO]);
-        let mut time = 0.0;
-        // The controller bumps the stable revision whenever the current entry changes.
-        let (mut revision, mut last_id) = (1, None);
-        let mut run = |catalog: &catalog::Catalog, id: i64, seconds: f64| {
-            time += seconds;
-            revision += u64::from(last_id != Some(id));
-            last_id = Some(id);
-            let player = PlayerView {
-                initialized: true,
-                current_id: Some(id),
-                revision,
-                ..PlayerView::default()
-            };
-            let frame = {
-                let mut frame = FrameIn::new(1440.0, 872.0).time(time);
-                frame.wire.reduced_motion = reduced;
-                frame
-            };
-            crate::testing::frame(&mut ui, &frame, &mut |ui| {
-                shell(ui, &player, 0.0, catalog, &state, &mut None)
-            })
-            .unwrap();
-            ui.output().repaint_at.is_finite()
-        };
-        let (off, on) = (make(0, 1), make(1, 1));
-        for _ in 0..40 {
-            run(&off, 1, 0.5);
-        }
-        assert!(!run(&off, 1, 0.5), "idle heart never animates");
-        assert_eq!(
-            run(&on, 1, 0.01),
-            expect_burst,
-            "off to on starts the burst"
-        );
-        for _ in 0..4 {
-            run(&on, 1, 0.2);
-        }
-        assert!(!run(&on, 1, 0.2), "the burst settles");
-        // Switching to a song that is already a favourite is not a toggle.
-        let other = make(0, 2);
-        run(&other, 2, 0.5);
-        assert!(!run(&other, 1, 0.01), "track change never bursts");
-    }
-}
-
-#[test]
 fn sidebar_follows_swift_order_and_smart_lists_count_from_worker_snapshots() {
     use lw_core::{FileAvailability, Song};
     mem_sys::set_peer(pxui::library_counter);
@@ -2998,7 +2920,11 @@ fn sidebar_follows_swift_order_and_smart_lists_count_from_worker_snapshots() {
         song(1, Some(FileAvailability::OnDevice), GIB * 3 / 2),
         song(2, Some(FileAvailability::OnDevice), GIB),
         song(3, Some(FileAvailability::InCloud), GIB),
-        song(4, None, 0),
+        // a server's song whose download finished
+        Song {
+            file_state: lw_core::FileState::Copied,
+            ..song(4, Some(FileAvailability::InCloud), 0)
+        },
     ]);
     // Played once: song 1; kept: songs 2 and 3.
     catalog.prepare_smart_lists(
@@ -3015,7 +2941,7 @@ fn sidebar_follows_swift_order_and_smart_lists_count_from_worker_snapshots() {
         counts[3..],
         [
             ("Kept offline", "2"),
-            ("On this device now", "2"),
+            ("On this device now", "3"),
             ("Never played", "3")
         ]
     );
@@ -3457,7 +3383,6 @@ fn empty_palette_lists_swift_commands_over_the_live_page_without_a_worker_round_
         ("Shuffle on or off", "S"),
         ("Cycle repeat", "R"),
         ("Add folder or files…", commands::Command::AddMusic.hint()),
-        ("Simulate no network on / off", ""),
         ("Switch light / dark", ""),
         ("Minimise or restore the player", "I"),
         ("Show keyboard shortcuts", "?"),
@@ -3500,94 +3425,6 @@ fn empty_palette_lists_swift_commands_over_the_live_page_without_a_worker_round_
 }
 
 #[test]
-fn now_panel_draws_title_and_worker_formatted_metadata_without_warm_allocations() {
-    mem_sys::set_peer(pxui::library_counter);
-    let song = lw_core::Song {
-        id: Some(7),
-        title: "Field Day".into(),
-        artist: "Juno Abara".into(),
-        album: "Weather Systems".into(),
-        file_extension: Some("flac".into()),
-        sample_rate: Some(96_000.0),
-        bit_depth: Some(24),
-        file_size: Some(108_113_920),
-        file_state: lw_core::FileState::Copied,
-        relative_path: Some("Weather Systems/Field Day.flac".into()),
-        ..Default::default()
-    };
-    let info = now_info::NowInfo::new(&song, Some("Google Drive"), 16);
-    let updates = [i64::MIN, 8, 29, i64::MAX]
-        .map(|count| now_info::NowInfo::new(&song, Some("Google Drive"), count));
-    let catalog = prepared(vec![song]);
-    let state = ShellState::default();
-    let mut player = PlayerView {
-        initialized: true,
-        revision: 1,
-        current_id: Some(7),
-        title: "Field Day",
-        artist: "Juno Abara",
-        album: "Weather Systems",
-        duration: 224.0,
-        info: Some(&info),
-        ..Default::default()
-    };
-    let mut ui = crate::test_ui(Platform::Apple, Some(15), &[FONT, MONO]);
-    ui.set_a11y(true);
-    let frame = FrameIn::new(1440.0, 872.0);
-    for round in 0..10 {
-        mem_sys::local_reset();
-        crate::testing::frame(&mut ui, &frame, &mut |ui| {
-            shell(ui, &player, 101.0, &catalog, &state, &mut None)
-        })
-        .unwrap();
-        if round > 5 {
-            assert_eq!(mem_sys::local_alloc_count(), 0, "warm Now panel frame");
-        }
-    }
-    let panel = ui
-        .a11y_nodes()
-        .iter()
-        .find(|node| ui.a11y_name_of(node) == "Current track artwork")
-        .unwrap()
-        .rect;
-    let below = |name: &str| {
-        let node = ui
-            .a11y_nodes()
-            .iter()
-            .find(|node| ui.a11y_name_of(node) == name && node.rect.x >= panel.x)
-            .unwrap_or_else(|| panic!("no node named {name} in the panel"));
-        node.rect.y
-    };
-    // Title, then the metadata rows in Swift's order: Format, Size, File, Plays.
-    let order = [
-        below("Field Day"),
-        below("flac · 96 kHz · 24 bit"),
-        below("103.1 MB · on device"),
-        below("Google Drive / Weather Systems"),
-        below("16"),
-    ];
-    assert!(order.windows(2).all(|pair| pair[0] < pair[1]), "{order:?}");
-    for (index, update) in updates.iter().enumerate() {
-        player.info = Some(update);
-        player.revision += 1;
-        mem_sys::local_reset();
-        crate::testing::frame(&mut ui, &frame, &mut |ui| {
-            shell(ui, &player, 101.0, &catalog, &state, &mut None)
-        })
-        .unwrap();
-        let allocations = mem_sys::local_alloc_count();
-        if index > 0 {
-            assert_eq!(allocations, 0, "warm play count update {}", update.plays);
-        }
-        assert!(
-            ui.a11y_nodes()
-                .iter()
-                .any(|node| ui.a11y_name_of(node) == update.plays)
-        );
-    }
-}
-
-#[test]
 fn clip_keeps_char_boundaries_and_oversized_metadata_shows_clipped_everywhere() {
     use crate::catalog::Route;
     use lw_core::{context::PlaybackContext, queue::Entry};
@@ -3614,7 +3451,6 @@ fn clip_keeps_char_boundaries_and_oversized_metadata_shows_clipped_everywhere() 
         relative_path: Some(format!("{}/a.flac", huge("z"))),
         ..Default::default()
     };
-    let info = now_info::NowInfo::new(&song, Some(&huge("s")), 1);
     let mut catalog = prepared(vec![song]);
     catalog.add_collection(
         &huge("L"),
@@ -3658,11 +3494,6 @@ fn clip_keeps_char_boundaries_and_oversized_metadata_shows_clipped_everywhere() 
         );
     }
     assert!(catalog.queue.as_ref().unwrap().heading.len() <= limit + 16);
-    assert!(
-        [&info.format, &info.file, &info.folder]
-            .iter()
-            .all(|text| text.len() <= limit)
-    );
     // The playback context keeps the full name: only display strings are clipped.
     assert!(
         matches!(&*catalog.collections.last().unwrap().context, PlaybackContext::Playlist { name, .. } if name.len() == 100 * 1024)
@@ -3676,7 +3507,6 @@ fn clip_keeps_char_boundaries_and_oversized_metadata_shows_clipped_everywhere() 
         artist: crate::clip(&artist),
         album: crate::clip(&album),
         duration: 30.0,
-        info: Some(&info),
         ..Default::default()
     };
     let routes = [

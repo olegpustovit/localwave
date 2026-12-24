@@ -5,9 +5,7 @@ use crate::catalog::Catalog;
 use crate::{Intent, ListDialog};
 
 /// The playlist name input of the list dialog: Done ends editing.
-const LIST_NAME: pxui::TextField = pxui::TextField::DEFAULT
-    .action(pxui::ReturnKey::Done)
-    .name("List name");
+const LIST_NAME: pxui::TextField = super::files::FIELD.name("List name");
 
 /// The playlist behind a collection, by id; `None` when it was removed meanwhile.
 pub(super) fn playlist_title(catalog: &Catalog, list: i64) -> Option<&str> {
@@ -42,7 +40,7 @@ pub(super) fn menu(
         "list-menu",
         pxui::Point::new(at.0, at.1),
         &rows,
-        &songs::MENU.name("List actions"),
+        &songs::fitted(ui, songs::MENU.name("List actions")),
     );
     match menu.chosen_id {
         Some(RENAME) => {
@@ -73,7 +71,7 @@ pub(super) fn confirm_delete(
     let title = playlist_title(catalog, list);
     let buttons = [
         DialogButton::new("Cancel").cancel(),
-        DialogButton::new("Delete List")
+        DialogButton::new("Delete list")
             .danger()
             .primary()
             .disabled(!title.is_some()),
@@ -131,20 +129,11 @@ pub(super) fn name_dialog(
         &buttons,
         &super::files::SHEET_DIALOG.w_px(width),
         &mut |ui| {
-            let field = ui.node(
-                "list-name-field",
-                Node::DEFAULT.w(Size::Grow).h(Size::Px(40.0)),
-            );
-            ui.within(&field, &mut |ui| {
-                if let Some(value) = ui
-                    .text_field("list-name", state.playlist_name.as_str(), &LIST_NAME)
-                    .changed
-                {
-                    *intent = Some(
-                        Query::new(value)
-                            .map_or(Intent::PlaylistNameTooLong, Intent::EditPlaylistName),
-                    );
-                }
+            let name = state.playlist_name.as_str();
+            super::files::field(ui, name, &LIST_NAME, "", true, &mut |value| {
+                *intent = Some(
+                    Query::new(value).map_or(Intent::PlaylistNameTooLong, Intent::EditPlaylistName),
+                );
             });
             ui.label(
                 if state.playlist_name_too_long {

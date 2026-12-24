@@ -202,7 +202,6 @@ impl Commands {
             rescan
                 .as_ref()
                 .map(|(location, _)| Command::Rescan(*location)),
-            Some(Command::Network),
             Some(Command::Theme),
             Some(Command::Panel),
             Some(Command::Shortcuts),

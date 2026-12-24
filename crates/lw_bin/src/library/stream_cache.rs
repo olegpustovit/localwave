@@ -2,7 +2,7 @@
 //! under the cache guard, after checking the song/import version and source identity.
 use super::{LibraryWorker, cache::music_root, check, db, subsonic};
 use lw_apple_sys::copy::CopiedFile;
-use lw_core::{Song, Source};
+use lw_core::{FileState, Song, Source};
 use std::fs;
 use std::io;
 use std::path::PathBuf;
@@ -31,13 +31,21 @@ impl Drop for StreamCacheCopy {
 }
 
 impl StreamCacheJob {
-    pub(crate) fn download(self, cancelled: &AtomicBool) -> io::Result<StreamCacheCopy> {
-        self.download_with(cancelled, &mut subsonic::download)
+    pub(crate) fn song(&self) -> &Song {
+        &self.song
+    }
+    pub(crate) fn download(
+        self,
+        cancelled: &AtomicBool,
+        progress: &mut dyn FnMut(u64),
+    ) -> io::Result<StreamCacheCopy> {
+        self.download_with(cancelled, progress, &mut subsonic::download)
     }
 
     pub(super) fn download_with(
         self,
         cancelled: &AtomicBool,
+        progress: &mut dyn FnMut(u64),
         download: &mut subsonic::Download<'_>,
     ) -> io::Result<StreamCacheCopy> {
         check(cancelled)?;
@@ -51,7 +59,7 @@ impl StreamCacheJob {
             &self.extension,
             &stage,
             cancelled,
-            &mut |_| {},
+            progress,
             download,
         ) {
             Ok(file) => {
@@ -74,6 +82,53 @@ impl StreamCacheJob {
 }
 
 impl LibraryWorker {
+    /// The next kept server song still to download, `first` (the playing song) ahead of the others.
+    pub(crate) fn next_download(
+        &self,
+        first: Option<i64>,
+        skip: &dyn Fn(i64) -> bool,
+    ) -> io::Result<Option<StreamCacheJob>> {
+        let kept = self.preferences.import_snapshot();
+        let songs = self.repository.songs_needing_download(first).map_err(db)?;
+        let Some(song) = songs.into_iter().find(|song| {
+            let id = song.id.unwrap();
+            !skip(id) && (song.file_state != FileState::Failed || kept.pinned(id))
+        }) else {
+            return Ok(None);
+        };
+        let source = self
+            .server_source(&song)?
+            .ok_or_else(|| io::Error::other("The song's server was removed"))?;
+        let remote_id = song
+            .relative_path
+            .clone()
+            .ok_or_else(|| io::Error::other("Server song ID is missing"))?;
+        let extension = self
+            .repository
+            .remote_song_suffix(source.id.unwrap(), &remote_id)
+            .map_err(db)?
+            .or_else(|| song.file_extension.clone())
+            .ok_or_else(|| io::Error::other("Server audio format is missing"))?;
+        Ok(Some(StreamCacheJob {
+            song,
+            source,
+            remote_id,
+            extension,
+            music: music_root(&self.paths.documents)?,
+        }))
+    }
+    /// A kept song whose download failed for good offers Retry; one no longer waiting stays as it is.
+    pub(crate) fn fail_download(&self, id: i64) -> io::Result<()> {
+        if let Some(song) = self.repository.get_song(id).map_err(db)?
+            && song.file_state == FileState::CopyPending
+        {
+            let path = song.local_file_path.as_deref();
+            self.repository
+                .update_cached_file(id, path, FileState::Failed, song.file_state, path)
+                .map_err(db)?;
+        }
+        Ok(())
+    }
     pub(crate) fn save_stream_cache(&self, copy: StreamCacheCopy) -> io::Result<Option<i64>> {
         let StreamCacheCopy {
             job, file, salt, ..
@@ -82,6 +137,15 @@ impl LibraryWorker {
             return Ok(None);
         }
         let id = job.song.id.unwrap();
+        // Keeping the song, or its last copy failing, during the transfer changes only its state: the file still fits.
+        let Some(song) = self.repository.get_song(id).map_err(db)?.filter(|song| {
+            song.file_state != FileState::Copied
+                && (song.song_key, song.path_hash, song.source_id)
+                    == (job.song.song_key, job.song.path_hash, job.song.source_id)
+                && song.relative_path == job.song.relative_path
+        }) else {
+            return Ok(None);
+        };
         let name = format!("{}-{salt}.{}", job.remote_id, job.extension);
         let stored = format!("Music/{name}");
         let path = job.music.join(name);
@@ -90,7 +154,7 @@ impl LibraryWorker {
         fs::hard_link(&file.path, &path)?;
         match self
             .repository
-            .save_stream_cache(&job.song, &stored, &job.source, &job.remote_id)
+            .save_stream_cache(&song, &stored, &job.source, &job.remote_id)
             .map_err(db)
         {
             Ok(true) => {

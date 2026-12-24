@@ -354,6 +354,25 @@ impl LibraryRepository {
         })
     }
 
+    /// Points a saved server at another address or username; the next sync reads its whole catalog.
+    pub fn move_remote_source(&mut self, source: &Source, directory: &str) -> Result<Source> {
+        let id = required(source.id)?;
+        self.db.transaction(|db| {
+            let mut taken = false;
+            db.query("SELECT 1 FROM sources WHERE userId=? AND dirPath=? AND type='subsonic' AND id!=?", &[Integer(source.user_id), Text(directory), Integer(id)], &mut |_| {
+                taken = true;
+                Ok(())
+            })?;
+            if taken {
+                return Err(Error::invalid("This server is already in your library"));
+            }
+            if source.dir_path != directory {
+                db.execute("UPDATE sources SET dirPath=?,pathId=?,syncError=NULL,lastSyncedAt=NULL WHERE id=? AND type='subsonic'", &[Text(directory), Integer(crate::hash_string(directory)), Integer(id)])?;
+            }
+            required(crate::catalog::source(db, id)?)
+        })
+    }
+
     pub fn set_current_source(&mut self, user_id: i64, source_id: i64) -> Result<Source> {
         self.db
             .transaction(|db| select_source(db, user_id, source_id))

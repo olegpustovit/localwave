@@ -17,7 +17,7 @@ pub(super) fn needs_start_flag(catalog: &Catalog, did_start: bool) -> bool {
 
 pub(super) const LIBRARY_EMPTY: &str =
     "Your music starts with a folder. Add music in Folders to build your library.";
-pub(super) const FIND_HINT: &str = "Search spans every source, including folders that are not in an album. Add a word like flac or cloud to filter.";
+pub(super) const FIND_HINT: &str = "Search spans every source, including folders that are not in an album. Add offline or unplayed to filter.";
 
 /// Shorter windows (a phone in landscape) scroll the page.
 const SHORT: f32 = 640.0;
@@ -110,6 +110,12 @@ const CHOOSE: pxui::Button = pxui::Button::DEFAULT
     .gap(8.0)
     .label(TEXT_15.color(PAPER).weight(500))
     .look(&INK_LOOKS);
+const CONNECT_SERVER: pxui::Button = pxui::Button::DEFAULT
+    .variant(variant::KEY)
+    .size(Size::Grow, Size::Px(52.0))
+    .centered()
+    .label(TEXT_15.weight(500))
+    .look(&PLAY_KEY_LOOKS);
 /// The Google Drive disclosure (`localwave-disclosure`): the 1-pixel sliced triangle and the 13-point title.
 const DRIVE: pxui::Disclosure = pxui::Disclosure::DEFAULT;
 pub(super) const DRIVE_HELP: &str = crate::commands::label(
@@ -143,7 +149,6 @@ fn page(
             );
             ui.within(&top, &mut |ui| {
                 ui.label("LocalWave", CAPTION.grow());
-                ui.label("v2", MONO_DIM.w_px(16.0));
             });
             spacer(ui, "count-gap", 28.0);
             let count = container(
@@ -224,6 +229,13 @@ fn page(
                 .clicked
             {
                 *intent = Some(Intent::ChooseFolder);
+            }
+            spacer(ui, "server-gap", 8.0);
+            if ui
+                .button("connect-server", "Connect a server", &CONNECT_SERVER)
+                .clicked
+            {
+                *intent = Some(Intent::ShowAddServer);
             }
             spacer(ui, "links-gap", 4.0);
             let links = container(

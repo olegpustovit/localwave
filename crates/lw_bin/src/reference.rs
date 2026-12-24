@@ -55,13 +55,13 @@ fn manifest() -> Result<Json, String> {
     parse(&std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?)
 }
 
-/// Swift's fixture source labels: (root, scanned) per source, in source-id order.
-pub fn source_display() -> std::io::Result<Vec<(String, String)>> {
+/// Swift's fixture source roots, one per source, in source-id order.
+pub fn source_display() -> std::io::Result<Vec<String>> {
     let data = manifest().map_err(std::io::Error::other)?;
     Ok(data
         .items("sources")
         .iter()
-        .map(|s| (s.str("root").to_owned(), s.str("scanned").to_owned()))
+        .map(|s| s.str("root").to_owned())
         .collect())
 }
 

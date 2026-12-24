@@ -106,14 +106,7 @@ pub(super) fn now_top(
                 }
             })
         });
-        crate::motion::enter(
-            ui,
-            &information,
-            1,
-            (0.0, 10.0),
-            crate::motion::BASE,
-            crate::motion::QUICK + 0.045,
-        );
+        crate::motion::song(ui, &information, player.current_id.unwrap_or(0), catalog);
         if favorite_button(ui, favorite)
             && let Some((song, on)) = favorite
         {
@@ -164,14 +157,13 @@ pub(super) fn now_clock(ui: &mut Ui, player: &PlayerView<'_>, position: f64) {
     );
 }
 
-/// The Now panel under its clock: the track metadata, a notice and Up next.
+/// The Now panel under its clock: a notice and Up next.
 pub(super) fn now_bottom(
     ui: &mut Ui,
     player: &PlayerView<'_>,
     catalog: &Catalog,
     intent: &mut Option<Intent>,
 ) {
-    metadata(ui, player.info);
     // A playback notice takes room from the (growing) queue viewport only while it shows.
     if !player.message.is_empty() {
         ui.label(player.message, TEXT_13.grow().h_px(44.0).color(SECONDARY));
@@ -192,7 +184,7 @@ pub(super) fn now_bottom(
                     std::sync::Arc::as_ptr(&catalog.library) as usize,
                     player.artwork.map_or(0, crate::artwork::Images::revision),
                 ),
-                |ui| queue_rows(ui, catalog, false, player.artwork, intent),
+                |ui| queue_rows(ui, catalog, false, player, intent),
             );
         },
     );
@@ -278,83 +270,42 @@ pub(super) fn favorite_button(ui: &mut Ui, current: Option<(i64, bool)>) -> bool
     clicked
 }
 
-/// Format / Size / File / Plays under a hairline, drawn from the worker-prepared strings.
-fn metadata(ui: &mut Ui, info: Option<&crate::now_info::NowInfo>) {
-    let Some(info) = info else {
-        return;
-    };
-    spacer(ui, "metadata-gap", 14.0);
-    rule(ui, "metadata-divider", false);
-    spacer(ui, "metadata-top", 12.0);
-    let revision = crate::hash(info as *const crate::now_info::NowInfo as usize);
-    ui.column(Node::column().h_px(79.2), |ui| {
-        ui.view_of("now-metadata", &revision, |ui| {
-            ui.column(Node::column().w(Size::Grow).h(Size::Fit).gap(4.0), |ui| {
-                for (key, label, value, ink) in [
-                    ("format", "Format", &info.format, SECONDARY),
-                    ("size", "Size", &info.size, SECONDARY),
-                    ("file", "File", &info.file, INK),
-                    ("plays", "Plays", &info.plays, SECONDARY),
-                ] {
-                    let row = ui.node(
-                        key,
-                        Node::row()
-                            .w(Size::Grow)
-                            .h_px(16.8)
-                            .gap(8.0)
-                            .role(Role::Label),
-                    );
-                    ui.within(&row, &mut |ui| {
-                        ui.label(label, FOOTNOTE.w_px(64.0));
-                        if key == "file" {
-                            // Swift's folder link: ink text cut at the row's end (no ellipsis), a hairline 14 points down as wide as it
-                            ui.stack(
-                                Node::stack()
-                                    .w(Size::Fit)
-                                    .h_px(16.8)
-                                    .shrink(1.0)
-                                    .flags(Flags::CLIP),
-                                |ui| {
-                                    ui.label(value, MONO_12.ellipsis_none().color(ink));
-                                    ui.node(
-                                        "underline",
-                                        Node::column()
-                                            .w(Size::Grow)
-                                            .h_px(1.0)
-                                            .at(0.0, 14.0)
-                                            .look(LINE_FILL),
-                                    );
-                                },
-                            );
-                        } else if key == "plays"
-                            && value.len() <= 20
-                            && value.parse::<i64>().is_ok()
-                        {
-                            play_count(ui, value, ink);
-                        } else {
-                            ui.label(value, MONO_12.grow().ellipsis_middle().color(ink));
-                        }
-                    });
-                    ui.a11y_name(&row, if key == "file" { &info.folder } else { value });
-                }
-            });
-        });
-    });
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pxui::{FrameIn, Platform};
 
-fn play_count(ui: &mut Ui, value: &str, ink: ColorToken) {
-    let mut digits = [0; 20];
-    let len = value.len();
-    digits[..len].copy_from_slice(value.as_bytes());
-    let node = ui.node(
-        "play-count",
-        Node::column().w(Size::Grow).h_px(16.8).role(Role::Label),
-    );
-    ui.a11y_name(&node, value);
-    ui.canvas(&node, move |paint, rect| {
-        let style = MONO_12.color(ink);
-        let value = std::str::from_utf8(&digits[..len]).expect("ASCII play count");
-        // The fixed Now panel fits all 20 characters of a signed count.
-        paint.text_chars(pxui::Point::new(rect.x, rect.y), style, value);
-    });
+    #[test]
+    fn favorite_burst_runs_only_on_the_off_to_on_transition_and_respects_reduced_motion() {
+        for (reduced, expect_burst) in [(0, true), (1, false)] {
+            let mut ui = crate::test_ui(Platform::Apple, Some(15), &[crate::FONT, crate::MONO]);
+            let mut time = 0.0;
+            let mut run = |song: i64, on: bool, seconds: f64| {
+                time += seconds;
+                let mut frame = FrameIn::new(100.0, 100.0).time(time);
+                frame.wire.reduced_motion = reduced;
+                crate::testing::frame(&mut ui, &frame, &mut |ui| {
+                    favorite_button(ui, Some((song, on)));
+                })
+                .unwrap();
+                ui.output().repaint_at.is_finite()
+            };
+            for _ in 0..4 {
+                run(1, false, 0.5);
+            }
+            assert!(!run(1, false, 0.5), "idle heart never animates");
+            assert_eq!(
+                run(1, true, 0.01),
+                expect_burst,
+                "off to on starts the burst"
+            );
+            for _ in 0..4 {
+                run(1, true, 0.2);
+            }
+            assert!(!run(1, true, 0.2), "the burst settles");
+            // Switching to a song that is already a favourite is not a toggle.
+            run(2, false, 0.5);
+            assert!(!run(1, true, 0.01), "track change never bursts");
+        }
+    }
 }

@@ -72,6 +72,7 @@ pub(super) fn popup(
     ];
     let server_rows = [
         rescan,
+        MenuItem::new("Edit server").id(EDIT).disabled(busy),
         MenuItem::new("Back up to server").id(BACKUP).disabled(busy),
         remove,
     ];
@@ -80,6 +81,7 @@ pub(super) fn popup(
     } else {
         (&folder_rows[..], OPTIONS)
     };
+    let style = super::songs::fitted(ui, style);
     let menu = ui.menu("source-menu", pxui::Point::new(at.0, at.1), rows, &style);
     let location = Location {
         user: target.user,
@@ -90,6 +92,9 @@ pub(super) fn popup(
         Some(OPEN) => *intent = Some(Intent::Files(Request::Browse(location))),
         Some(RESCAN) => *intent = Some(Intent::Files(Request::Rescan(location))),
         Some(RECONNECT) => *intent = Some(Intent::ReconnectSource(target)),
+        Some(EDIT) => {
+            *intent = source.map(|folder| Intent::EditServer(ServerForm::editing(target, folder)))
+        }
         Some(BACKUP) => *intent = Some(Intent::BackupSource(target)),
         Some(IMPORT) => *intent = shown.map(|location| Intent::Files(Request::Import(location))),
         Some(_) => *intent = Some(Intent::ConfirmRemoveSource(target)),
@@ -115,6 +120,7 @@ const PLAY: i64 = 4;
 const SHUFFLE: i64 = 5;
 const IMPORT: i64 = 6;
 const BACKUP: i64 = 7;
+const EDIT: i64 = 8;
 
 pub(super) fn confirm_remove(
     ui: &mut Ui,
@@ -242,7 +248,7 @@ pub(super) fn sheet_key(ui: &mut Ui, c: &pxui::bodies::ButtonConfig) {
         &if c.variant == variant::CHOICES {
             Node::column().w(Size::Grow).h(Size::Fit).gap(8.0)
         } else {
-            Node::row().w(Size::Grow).h_px(40.0)
+            Node::row().w(Size::Grow).h_px(40.0).gap(8.0)
         },
     );
     ui.set_node_layout(
@@ -300,8 +306,8 @@ const FILES_BACK: pxui::Button = pxui::Button::DEFAULT
     .gap(4.0)
     .label(TEXT_14.color(SECONDARY).role(Role::Unknown))
     .name("Back");
-/// The Folders page's "+" (Add music): the 24-point plus in ink.
-const ADD_MUSIC_KEY: pxui::IconButton = ICON_44.look(&ICON_LOOKS);
+/// A page title's key (Folders' "+", the server form's close): its icon in ink.
+const TITLE_KEY: pxui::IconButton = ICON_44.look(&ICON_LOOKS);
 /// A phone folder's 52-point keys (Shuffle, Keep offline): ink on the panel fill, paper on ink while checked (kept).
 const KEY_52: pxui::IconButton = icon_key(52.0, 52.0).look(&KEY_52_LOOKS);
 const KEY_52_LOOKS: States = PLAY_KEY_LOOKS.checked(INK_FILL.text(Rgba::token(PAPER)));
@@ -567,7 +573,7 @@ fn source_page(
                     "add-music",
                     icon_sized(Icon::Plus, 24.0),
                     "Add music",
-                    &ADD_MUSIC_KEY.disabled(!enabled),
+                    &TITLE_KEY.disabled(!enabled),
                 )
                 .clicked
             {
@@ -626,19 +632,40 @@ fn source_page(
             (files.syncing_server == Some(folder.id)).then_some((files.progress.as_str(), compact));
         source_card(ui, user, folder, progress, intent);
     }
-    ui.column(Node::column().w(Size::Grow).h(Size::Fit).margin(Edges::ZERO.t(16.0)), |ui| {
-        rule(ui, "offline-rule", false);
-        spacer(ui, "offline-gap", 16.0);
-        let label = container(ui, "offline-label", Axis::Row, Size::Grow, Size::Px(19.6), &PAPER_FILL);
-        ui.within(&label, &mut |ui| {
-            ui.label("Offline space", BODY_INK.grow());
-            ui.label(&files.offline_usage, MONO_12.color(INK));
-        });
-        spacer(ui, "offline-bar-gap", 10.0);
-        ui.progress("offline", "Offline space", Some(files.offline_fraction), &BAR);
-        spacer(ui, "offline-note-gap", 8.0);
-        ui.label("Cloud songs download when played and the next two download ahead. Pinned folders stay.", PARAGRAPH_13.color(SECONDARY));
-    });
+    ui.column(
+        Node::column()
+            .w(Size::Grow)
+            .h(Size::Fit)
+            .margin(Edges::ZERO.t(16.0)),
+        |ui| {
+            rule(ui, "offline-rule", false);
+            spacer(ui, "offline-gap", 16.0);
+            let label = container(
+                ui,
+                "offline-label",
+                Axis::Row,
+                Size::Grow,
+                Size::Px(19.6),
+                &PAPER_FILL,
+            );
+            ui.within(&label, &mut |ui| {
+                ui.label("Offline space", BODY_INK.grow());
+                ui.label(&files.offline_usage, MONO_12.color(INK));
+            });
+            spacer(ui, "offline-bar-gap", 10.0);
+            ui.progress(
+                "offline",
+                "Offline space",
+                Some(files.offline_fraction),
+                &BAR,
+            );
+            spacer(ui, "offline-note-gap", 8.0);
+            ui.label(
+                "Songs download as you play them, two ahead. What you keep offline stays.",
+                PARAGRAPH_13.color(SECONDARY),
+            );
+        },
+    );
 }
 
 /// A source folder's card: 17 in, 8 under; the folder card's line border (ink while the folder needs reconnecting).
@@ -715,6 +742,7 @@ fn source_card(
                                     Some(lw_core::FileAvailability::Unknown),
                                     false,
                                 ),
+                                None,
                                 true,
                             );
                         },
@@ -751,21 +779,23 @@ fn source_card(
                     });
                 });
             } else {
-                spacer(ui, "source-bar-gap", 14.0);
-                ui.progress("source-bar", "On this device", Some(folder.local), &BAR);
-                spacer(ui, "source-bar-end", 10.0);
-                let footer = container(
-                    ui,
-                    "source-footer",
-                    Axis::Row,
-                    Size::Grow,
-                    Size::Px(18.2),
-                    &PAPER_FILL,
-                );
-                ui.within(&footer, &mut |ui| {
-                    ui.label(&folder.stats, CAPTION.grow());
-                    ui.label(&folder.scanned, CAPTION);
-                });
+                spacer(ui, "source-gap", 14.0);
+                if !folder.stats.is_empty() {
+                    let footer = container(
+                        ui,
+                        "source-footer",
+                        Axis::Row,
+                        Size::Grow,
+                        Size::Px(18.2),
+                        &PAPER_FILL,
+                    );
+                    ui.within(&footer, &mut |ui| {
+                        ui.label(&folder.stats, CAPTION.grow());
+                    });
+                    if folder.is_server {
+                        spacer(ui, "buttons-gap", 12.0);
+                    }
+                }
                 if folder.is_server {
                     let options = ui.button(
                         "source-options",
@@ -841,6 +871,7 @@ fn folder_page(
                     Some(lw_core::FileAvailability::Unknown),
                     false,
                 ),
+                None,
                 true,
             );
             ui.label(message, TEXT_14.grow().h_px(20.0).color(INK));
@@ -1021,6 +1052,7 @@ fn folder_page(
                         Some(glyph) => super::songs::row::glyph(
                             ui,
                             (glyph.state, glyph.availability, glyph.pinned),
+                            None,
                             true,
                         ),
                         None if entry.audio => {
@@ -1278,6 +1310,7 @@ fn compact_folder(
                     Some(lw_core::FileAvailability::Unknown),
                     false,
                 ),
+                None,
                 true,
             );
             ui.label(message, TEXT_13.grow().h_px(18.9).color(INK));
@@ -1442,6 +1475,7 @@ fn compact_folder(
                             Some(glyph) if entry.audio => super::songs::row::glyph(
                                 ui,
                                 (glyph.state, glyph.availability, glyph.pinned),
+                                None,
                                 true,
                             ),
                             _ => mark(ui, entry.directory, Rgba::token(SECONDARY)),
@@ -1559,7 +1593,7 @@ fn compact_folder(
                     if let Some((key, rect)) = super::compact::list::deck(ui, selected > 0, false) {
                         *intent = Some(match key {
                             "play-next" => Intent::Page(crate::PageAction::PlayNext),
-                            "add-to-list" => Intent::PageListChoices((rect.x, rect.y - 36.0 * 8.0)),
+                            "add-to-list" => Intent::PageListChoices((rect.x, rect.y)),
                             "offline" => Intent::Page(crate::PageAction::KeepOffline),
                             _ => Intent::Page(crate::PageAction::AddToQueue),
                         });
@@ -1604,7 +1638,7 @@ pub(super) fn folder_menu(
         "folder-menu",
         pxui::Point::new(x, at.1),
         &rows,
-        &super::songs::MENU.name("Folder actions"),
+        &super::songs::fitted(ui, super::songs::MENU.name("Folder actions")),
     );
     match menu.chosen_id {
         Some(OPEN) => {
@@ -1652,89 +1686,221 @@ pub(super) fn add_music(ui: &mut Ui, player: &PlayerView<'_>, intent: &mut Optio
     }
 }
 
-pub(super) fn add_server(
+/// The phone's server form is a page of its own: its fields keep their place when the keyboard comes and goes.
+const SERVER_PAGE: pxui::Overlay = pxui::Overlay::DEFAULT
+    .present(pxui::Presentation::Full)
+    .dismiss(pxui::DismissOpts::DEFAULT)
+    .name("Music server");
+/// A form field: its editor is as tall as its plate, so a tap anywhere on it lands in the text.
+const FIELD_TEXT: Label = TEXT_17.line_height(48.0).color(INK);
+pub(super) const FIELD: pxui::TextField = pxui::TextField::SEARCH.action(pxui::ReturnKey::Done);
+/// The form's own key: paper on ink, tertiary on the panel until everything is filled in.
+const CONNECT: pxui::Button = pxui::Button::DEFAULT
+    .variant(variant::KEY)
+    .size(Size::Grow, Size::Px(52.0))
+    .centered()
+    .label(TEXT_15.weight(500))
+    .look(&CONNECT_LOOKS);
+const CONNECT_LOOKS: States = PLAY_PRIMARY_LOOKS.disabled(PANEL_FILL.text(Rgba::token(TERTIARY)));
+
+/// Adds a music server, or changes a saved one (`ServerForm::edit`): a page on the phone, a dialog on the desktop.
+pub(super) fn server_form(
     ui: &mut Ui,
     player: &PlayerView<'_>,
-    mut form: ServerForm,
-    password_revision: i64,
+    form: ServerForm,
+    revision: i64,
     intent: &mut Option<Intent>,
 ) {
-    const INPUT: pxui::TextField = pxui::TextField::SEARCH.action(pxui::ReturnKey::Done);
-    const URL: pxui::SearchField = pxui::SearchField::DEFAULT
-        .action(pxui::ReturnKey::Done)
-        .name("Server URL")
-        .placeholder("https://music.example.ts.net");
     let files = player.files;
-    let ready = files.is_some_and(|files| files.account.is_some() && !files.busy);
-    let buttons = [
-        DialogButton::new("Cancel").cancel(),
-        DialogButton::new("Add server")
-            .primary()
-            .disabled(!ready || form.credentials().is_none()),
-    ];
-    let status = if let Some(files) = files.filter(|files| files.busy) {
-        files.progress.as_str()
-    } else if form.url.is_none() || form.username.is_none() || form.password.is_none() {
-        "A field exceeds 1,024 UTF-8 bytes. Shorten it to continue."
-    } else if let Some(url) = form.url.as_ref().map(Query::as_str)
-        && !url.is_empty()
-        && !url.starts_with("https://")
+    if form
+        .sent
+        .is_some_and(|sent| files.is_some_and(|files| files.servers_saved != sent))
     {
-        "Use a server URL that starts with https://."
-    } else {
-        files.map_or("", |files| files.message.as_str())
-    };
-    let sheet = ui.dialog(
-        "add-server",
-        "Add Server",
-        &buttons,
-        &Dialog::DEFAULT.variant(variant::FORM).w_px(sheet_width(ui)),
-        &mut |ui| {
-            let mut edited = false;
-            ui.label("Server URL", TEXT_12.grow().h_px(16.0).color(SECONDARY));
-            if let Some(value) = ui
-                .search_field(
-                    "server-url",
-                    form.url.as_ref().map_or("", Query::as_str),
-                    &URL,
-                )
-                .changed
-            {
-                form.url = Query::new(value);
-                edited = true;
-            }
-            // The plain editor keeps undo by key. Give each submitted password a fresh key.
-            for (label, key, value) in [
-                ("Username", Key::Label("server-user"), &mut form.username),
-                ("Password", Key::Id(password_revision), &mut form.password),
-            ] {
-                let field = ui.node(key, Node::DEFAULT.w(Size::Grow).h_px(32.0));
-                ui.within(&field, &mut |ui| {
-                    if let Some(text) = ui
-                        .text_field(
-                            "input",
-                            value.as_ref().map_or("", Query::as_str),
-                            &INPUT.name(label),
-                        )
-                        .changed
-                    {
-                        *value = Query::new(text);
-                        edited = true;
-                    }
-                });
-            }
-            if edited {
-                *intent = Some(Intent::EditServerForm(form));
-            }
-            ui.label(status, TEXT_12.grow().h_px(20.0).color(SECONDARY));
-        },
-    );
-    match sheet.chosen {
-        Some(1) if ready && form.credentials().is_some() => *intent = Some(Intent::AddServer(form)),
-        Some(0) => *intent = Some(Intent::CloseSourceMenu),
-        _ if sheet.dismissed => *intent = Some(Intent::CloseSourceMenu),
-        _ => {}
+        *intent = Some(Intent::CloseSourceMenu);
+        return;
     }
+    let title = if form.edit.is_some() {
+        "Edit server"
+    } else {
+        "Add server"
+    };
+    let open = if ui.view_size().width < compact::BREAKPOINT {
+        ui.modal("server-page", &SERVER_PAGE, |ui| {
+            let page = ui.node(
+                "page",
+                Node::column()
+                    .w(Size::Grow)
+                    .h(Size::Grow)
+                    .padding(Edges::ZERO.l(16.0).r(16.0))
+                    .look(PAPER_FILL),
+            );
+            ui.within(&page, &mut |ui| {
+                ui.row(
+                    Node::row()
+                        .w(Size::Grow)
+                        .h_px(52.0)
+                        .margin(Edges::ZERO.b(20.0).r(-10.0))
+                        .align(Align::Center),
+                    |ui| {
+                        ui.label(title, PAGE_TITLE.grow());
+                        if ui
+                            .icon_button("close", icon_drawing(Icon::Clear), "Close", &TITLE_KEY)
+                            .clicked
+                        {
+                            *intent = Some(Intent::CloseSourceMenu);
+                        }
+                    },
+                );
+                server_fields(ui, files, form, revision, intent);
+            });
+        })
+        .open
+    } else {
+        let sheet = ui.dialog(
+            "server-dialog",
+            title,
+            &[DialogButton::new("Cancel").cancel()],
+            &SHEET_DIALOG.w_px(sheet_width(ui)),
+            &mut |ui| server_fields(ui, files, form, revision, intent),
+        );
+        !sheet.dismissed && sheet.chosen.is_none()
+    };
+    if !open && intent.is_none() {
+        *intent = Some(Intent::CloseSourceMenu);
+    }
+}
+
+/// A form's field: a 48-point plate, underlined while it has the keyboard. `take` gives it the keyboard when it first appears.
+pub(super) fn field(
+    ui: &mut Ui,
+    value: &str,
+    style: &pxui::TextField,
+    prompt: &str,
+    take: bool,
+    changed: &mut dyn FnMut(&str),
+) {
+    let plate = ui.node(
+        "plate",
+        Node::column()
+            .w(Size::Grow)
+            .h_px(48.0)
+            .pad_x(14.0)
+            .look(PANEL_FILL),
+    );
+    let mut focused = false;
+    ui.within(&plate, &mut |ui| {
+        let field = ui.text_field_styled("input", value, style, FIELD_TEXT, prompt, TERTIARY);
+        let editor = field.response.handle;
+        focused = field.response.focused;
+        if let Some(text) = field.changed {
+            changed(text);
+        }
+        if take && ui.state(&editor, 0) == 0 {
+            ui.focus_box(&editor);
+            ui.set_state(&editor, 1);
+        }
+    });
+    if focused {
+        ui.canvas_over(&plate, |paint, rect| {
+            paint.fill(
+                Rect::new(rect.x, rect.y + rect.h - 2.0, rect.w, 2.0),
+                Fill::new(Rgba::token(ColorToken::ACCENT)).fractional(),
+            )
+        });
+    }
+}
+
+fn server_fields(
+    ui: &mut Ui,
+    files: Option<&crate::files::Snapshot>,
+    mut form: ServerForm,
+    revision: i64,
+    intent: &mut Option<Intent>,
+) {
+    let busy = files.is_none_or(|files| files.account.is_none() || files.busy);
+    let connecting = busy && form.sent.is_some();
+    let ready = !busy && form.credentials().is_some();
+    let kept = if form.edit.is_some() { "Unchanged" } else { "" };
+    let mut edited = false;
+    for (index, name, prompt, style, value) in [
+        (
+            0,
+            "Address",
+            "music.example.com",
+            FIELD.email_keyboard(true),
+            &mut form.url,
+        ),
+        (1, "Username", "", FIELD, &mut form.username),
+        (2, "Password", kept, FIELD.secure(true), &mut form.password),
+    ] {
+        // The editor keeps undo by key: each opened form starts with fresh ones.
+        let id = Key::Id(revision * 4 + index);
+        ui.id(id, |ui| {
+            ui.label(name, CAPTION);
+            spacer(ui, "name-gap", 6.0);
+            let shown = *value;
+            let shown = shown.as_ref().map_or("", Query::as_str);
+            field(ui, shown, &style.name(name), prompt, false, &mut |text| {
+                // Text over the form's 1,024 bytes is refused; the field keeps what it had.
+                if let Some(text) = Query::new(text) {
+                    *value = Some(text);
+                    edited = true;
+                }
+            });
+            spacer(ui, "field-gap", 16.0);
+        });
+    }
+    if edited {
+        *intent = Some(Intent::EditServerForm(form));
+    }
+    let key = CONNECT.disabled(!ready);
+    let label = if connecting {
+        "Connecting…"
+    } else if form.edit.is_some() {
+        "Save"
+    } else {
+        "Connect"
+    };
+    if ui.button("connect", label, &key).clicked && intent.is_none() {
+        form.sent = files.map(|files| files.servers_saved);
+        *intent = Some(Intent::AddServer(form));
+    }
+    let (note, ink) = if form.insecure() {
+        (
+            "LocalWave connects over https only. Use the server's https address.",
+            DANGER,
+        )
+    } else if connecting {
+        ("", SECONDARY)
+    } else if busy {
+        ("Finishing other work on your folders first.", SECONDARY)
+    } else if form.sent.is_some() {
+        (
+            files.map_or("", |files| files.server_error.as_str()),
+            DANGER,
+        )
+    } else {
+        (
+            "Works with Navidrome and other Subsonic servers.",
+            SECONDARY,
+        )
+    };
+    ui.id("server-note", |ui| {
+        ui.column(
+            Node::column()
+                .w(Size::Grow)
+                .h(Size::Fit)
+                .min_h(54.0)
+                .padding(Edges::ZERO.t(14.0)),
+            |ui| {
+                if connecting {
+                    ui.progress("connecting", "Connecting", None, &BAR);
+                } else {
+                    ui.label(note, PARAGRAPH_14.color(ink));
+                }
+            },
+        );
+    });
 }
 
 const ON_THIS_DEVICE: &str = label("on this Mac", "on this computer");
@@ -1753,11 +1919,11 @@ fn legend(ui: &mut Ui) {
             .align(Align::Center)
             .padding(Edges::ZERO.l(4.0)),
         |ui| {
-            super::songs::row::glyph(ui, (Copied, Some(OnDevice), true), true);
+            super::songs::row::glyph(ui, (Copied, Some(OnDevice), true), None, true);
             ui.label("kept offline", FOOTNOTE);
-            super::songs::row::glyph(ui, (Copied, Some(OnDevice), false), true);
+            super::songs::row::glyph(ui, (Copied, Some(OnDevice), false), None, true);
             ui.label(ON_THIS_DEVICE, FOOTNOTE);
-            super::songs::row::glyph(ui, (Copied, Some(InCloud), false), true);
+            super::songs::row::glyph(ui, (Copied, Some(InCloud), false), None, true);
             ui.label("in cloud", FOOTNOTE);
         },
     );
@@ -1909,7 +2075,7 @@ mod tests {
     }
 
     #[test]
-    fn server_form_validates_submits_clears_password_and_shows_worker_error() {
+    fn server_form_validates_submits_keeps_its_text_on_error_and_closes_once_saved() {
         mem_sys::set_peer(pxui::library_counter);
         for size in [(1440.0, 872.0), (390.0, 844.0)] {
             let mut ui = crate::test_ui(Platform::Apple, Some(15), &[crate::FONT, crate::MONO]);
@@ -1933,9 +2099,7 @@ mod tests {
             let enabled = |ui: &Ui| {
                 ui.a11y_nodes()
                     .iter()
-                    .find(|node| {
-                        node.is_role(Role::Button) && ui.a11y_name_of(node) == "Add server"
-                    })
+                    .find(|node| node.is_role(Role::Button) && ui.a11y_name_of(node) == "Connect")
                     .unwrap()
                     .states
                     & pxui::A11yStates::ENABLED.bits()
@@ -1954,7 +2118,7 @@ mod tests {
 
             // Drive the real fields to verify the retained model gets each change.
             for (name, value) in [
-                ("Server URL", "http://music.example.ts.net"),
+                ("Address", "http://music.example.ts.net"),
                 ("Username", "listener"),
                 ("Password", "fixture-secret"),
             ] {
@@ -1982,12 +2146,9 @@ mod tests {
                 draw(&mut ui, &files, &state, &mut time);
                 assert!(!enabled(&ui));
             }
-            assert_eq!(
-                click(&mut ui, &files, &state, &mut time, "Add server"),
-                None
-            );
+            assert_eq!(click(&mut ui, &files, &state, &mut time, "Connect"), None);
             let mut form = state.server_form.unwrap();
-            form.url = Query::new("https://music.example.ts.net");
+            form.url = Query::new(" music.example.ts.net ");
             state.apply(Intent::EditServerForm(form));
             draw(&mut ui, &files, &state, &mut time);
             assert!(enabled(&ui));
@@ -1999,30 +2160,49 @@ mod tests {
                 "warm server form allocated"
             );
 
-            let submit = click(&mut ui, &files, &state, &mut time, "Add server").unwrap();
+            let submit = click(&mut ui, &files, &state, &mut time, "Connect").unwrap();
             let Intent::AddServer(submitted) = submit else {
                 panic!("expected AddServer")
             };
             assert_eq!(
                 submitted.credentials(),
-                Some(("https://music.example.ts.net", "listener", "fixture-secret"))
+                Some(("music.example.ts.net", "listener", "fixture-secret"))
             );
             state.apply(submit);
-            files.message = "Server sources are not available yet".into();
+            files.server_error = "Wrong username or password.".into();
             files.revision += 1;
             draw(&mut ui, &files, &state, &mut time);
-            assert!(!enabled(&ui));
+            assert!(enabled(&ui), "a refused form can be sent again as it is");
             let password = ui
                 .a11y_nodes()
                 .iter()
                 .find(|node| node.is_role(Role::TextField) && ui.a11y_name_of(node) == "Password")
                 .unwrap();
             assert!(ui.a11y_value_of(password).is_none_or(str::is_empty));
-            assert!(names(&ui).contains(&files.message));
+            assert!(names(&ui).contains(&files.server_error));
 
-            let cancel = click(&mut ui, &files, &state, &mut time, "Cancel");
+            let close = if size.0 < compact::BREAKPOINT {
+                "Close"
+            } else {
+                "Cancel"
+            };
+            let cancel = click(&mut ui, &files, &state, &mut time, close);
             assert_eq!(cancel, Some(Intent::CloseSourceMenu));
-            state.apply(cancel.unwrap());
+            files.servers_saved += 1;
+            files.revision += 1;
+            let mut saved = None;
+            frame_at(
+                size,
+                &mut ui,
+                &files,
+                &catalog,
+                &state,
+                &mut time,
+                &[],
+                &mut saved,
+            );
+            assert_eq!(saved, Some(Intent::CloseSourceMenu));
+            state.apply(saved.unwrap());
             assert!(state.server_form.is_none());
         }
     }
@@ -2136,13 +2316,12 @@ mod tests {
             root: id + 10,
             name: name.into(),
             path: "/Music/Library".into(),
+            server_user: String::new(),
             is_server: false,
             has_backup_folder: false,
             count: "34 songs".into(),
-            stats: "0 kept · 28 on device · 6 in cloud".into(),
-            scanned: "2 min. ago".into(),
+            stats: "2 kept offline · 6 in cloud".into(),
             error: error.map(Into::into),
-            local: 0.82,
             current: id == 1,
         };
         let mut files = Snapshot {
@@ -2169,14 +2348,13 @@ mod tests {
             "2 sources, watched for changes",
             "iCloud Drive",
             "34 songs",
-            "0 kept · 28 on device · 6 in cloud",
-            "2 min. ago",
+            "2 kept offline · 6 in cloud",
             "Access expired.",
             "Reconnect folder",
             "Options",
             "Offline space",
             "0.0 of 8 GB",
-            "Cloud songs download when played and the next two download ahead. Pinned folders stay.",
+            "Songs download as you play them, two ahead. What you keep offline stays.",
         ] {
             assert!(
                 seen.iter().any(|name| name == expected),
@@ -3341,7 +3519,7 @@ mod tests {
                 .any(|name| name == "01 Here.flac" || name == "03 New.flac"),
             "{seen:?}"
         );
-        // A folder row's song menu plays inside the folder's context.
+        // A folder row's song menu acts on the saved song; a tap on the row plays it.
         let library = crate::tests::prepared(vec![lw_core::Song {
             id: Some(9),
             title: "Here".into(),
@@ -3363,7 +3541,7 @@ mod tests {
         let play = ui
             .a11y_nodes()
             .iter()
-            .find(|node| node.is_role(Role::MenuItem) && ui.a11y_name_of(node) == "Play")
+            .find(|node| node.is_role(Role::MenuItem) && ui.a11y_name_of(node) == "Play next")
             .unwrap()
             .id;
         ui.inject_a11y(&[pxui::A11yAction {
@@ -3382,7 +3560,7 @@ mod tests {
             &[],
             &mut menu,
         );
-        assert_eq!(menu, Some(Intent::PlayFile(9)));
+        assert_eq!(menu, Some(Intent::PlayNext(9)));
         state.apply(Intent::CloseSongMenu);
         state.apply(Intent::Files(Request::Roots));
         assert_eq!(

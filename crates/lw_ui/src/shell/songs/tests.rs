@@ -111,7 +111,7 @@ fn song_table_matches_native_columns_baselines_and_fitted_durations_at_both_dens
                     "full-width song row: {:?}",
                     row.rect
                 );
-                // Swift's Mac table keeps Format, On device and Time at their text's width when short of room (the simulator
+                // Swift's Mac table keeps On device and Time at their text's width when short of room (the simulator
                 // wrapped "4:00" at 400 and 520): no row wraps at any width
                 let wrapped = false;
                 for (name, y, h) in [
@@ -150,7 +150,7 @@ fn song_table_matches_native_columns_baselines_and_fitted_durations_at_both_dens
                 for (name, visible) in [
                     ("The National", width >= 400.0),
                     ("A midnight album", width >= 520.0),
-                    ("flac", width >= 680.0),
+                    ("flac", false),
                 ] {
                     assert_eq!(
                         ui.a11y_nodes()
@@ -366,7 +366,9 @@ fn retained_bars_match_native_phases_and_pending_copy_pulses_without_warm_builds
             });
             let file_state = ui.node("file-state", Node::column().w_px(10.0).h_px(10.0));
             ui.within(&file_state, &mut |ui| {
-                ui.view_of("file-state", &0, |ui| row::availability(ui, song, true));
+                ui.view_of("file-state", &0, |ui| {
+                    row::availability(ui, song, Some(0), true)
+                });
             });
         };
         crate::testing::frame(&mut ui, &frame, &mut build).unwrap();
@@ -425,11 +427,11 @@ fn retained_bars_match_native_phases_and_pending_copy_pulses_without_warm_builds
         for (time, pending, reduced, changed) in [
             (2.0, false, 0, true),
             (3.0, true, 0, true),
-            (3.25, true, 0, false),
+            (3.25, true, 0, true),
             (3.5, true, 0, true),
-            (3.75, true, 0, false),
+            (3.75, true, 0, true),
             (4.0, true, 0, true),
-            (4.25, true, 1, false),
+            (4.25, true, 1, true),
             (5.0, true, 1, false),
         ] {
             if !pending || time == 3.0 {
@@ -446,7 +448,7 @@ fn retained_bars_match_native_phases_and_pending_copy_pulses_without_warm_builds
                 let file_state = ui.node("file-state", Node::column().w_px(10.0).h_px(10.0));
                 ui.within(&file_state, &mut |ui| {
                     ui.view_of("file-state", &state_revision, |ui| {
-                        row::availability(ui, song, true)
+                        row::availability(ui, song, Some(0), true)
                     });
                 });
             })
@@ -825,7 +827,11 @@ fn availability_state_pop_matches_native_scale_and_preserves_song_identity_witho
         ui.a11y_nodes()
             .iter()
             .find(|node| {
-                node.is_role(Role::Image) && ui.a11y_name_of(node) == "Checking availability"
+                node.is_role(Role::Image)
+                    && matches!(
+                        ui.a11y_name_of(node),
+                        "Checking availability" | "On this device"
+                    )
             })
             .unwrap()
             .rect
@@ -1013,7 +1019,7 @@ fn prewarmed_song_cells_match_normal_wrapping_density_current_weight_and_album_n
                     .flat_map(|(position, &index)| {
                         let current = current == Some(index);
                         let catalog = &catalog;
-                        [Column::Number, Column::Format, Column::Time]
+                        [Column::Number, Column::Time]
                             .into_iter()
                             .filter(move |&column| {
                                 let available = (widths[column as usize]
@@ -1103,7 +1109,7 @@ fn prewarmed_song_cells_match_normal_wrapping_density_current_weight_and_album_n
     }
     assert!(overflowing > 0, "the narrow table overflows numeric cells");
     let window =
-        crate::song_text::Window::new(&catalog, Route::Songs, [100.0; 8], 1.0, None, 0, usize::MAX)
+        crate::song_text::Window::new(&catalog, Route::Songs, [100.0; 7], 1.0, None, 0, usize::MAX)
             .unwrap();
     assert!(window.rows().len() <= crate::song_text::MAX_ROWS);
     assert!(window.matches(&catalog.clone(), Route::Songs));
@@ -1662,7 +1668,7 @@ fn list_management_dialogs_menu_confirmation_reorder_and_scrolling_panel() {
     activate(&mut ui, Role::Button, "Cancel");
     assert_eq!(run(&mut ui, &state, &[]), Some(Intent::CloseDeleteList));
     run(&mut ui, &state, &[]);
-    activate(&mut ui, Role::Button, "Delete List");
+    activate(&mut ui, Role::Button, "Delete list");
     assert_eq!(run(&mut ui, &state, &[]), Some(Intent::DeleteList(7)));
     state.apply(Intent::CloseDeleteList);
 
@@ -2136,7 +2142,6 @@ fn onboarding_and_route_empty_states_show_their_text_without_warm_allocations() 
         "Pick some files",
         "Explore the library",
         "0 songs so far",
-        "v2",
         "Google Drive not in the list?",
         "Point it at a folder.",
         "Choose a folder in Files",
@@ -2585,7 +2590,7 @@ fn metadata_editor_opens_prefilled_saves_edited_fields_and_delete_confirms_witho
     activate(&mut ui, Role::Button, "Cancel");
     assert_eq!(run(&mut ui, &state), Some(Intent::CloseDeleteSong));
     run(&mut ui, &state);
-    activate(&mut ui, Role::Button, "Delete Song");
+    activate(&mut ui, Role::Button, "Delete song");
     assert_eq!(run(&mut ui, &state), Some(Intent::DeleteSong(1)));
     state.apply(Intent::CloseDeleteSong);
 
@@ -2862,7 +2867,7 @@ fn onboarding_keeps_its_keys_at_the_bottom_in_portrait_and_scrolls_clear_of_land
     let choose = rect(&ui, "Choose a folder");
     assert_eq!(
         (choose.x, choose.y, choose.w, choose.h),
-        (16.0, 686.50006, 370.0, 52.0),
+        (16.0, 626.50006, 370.0, 52.0),
         "the portrait page is unchanged"
     );
     // Landscape with the sensor housing on the left: clear of it and of the home indicator, and scrollable.

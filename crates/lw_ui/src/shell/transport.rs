@@ -392,7 +392,7 @@ pub(super) fn desktop(
             crate::motion::enter(
                 ui,
                 &page,
-                state.entry_revision,
+                state.player_revision,
                 (if width < 900.0 { 32.0 } else { 0.0 }, 0.0),
                 crate::motion::BASE,
                 0.0,

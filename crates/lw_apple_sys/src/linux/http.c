@@ -69,9 +69,9 @@ static int request(Transfer *t, const char *url, char **error) {
         curl_easy_setopt(easy, CURLOPT_PROTOCOLS_STR, "https") ||
         curl_easy_setopt(easy, CURLOPT_FOLLOWLOCATION, 0L) ||
         curl_easy_setopt(easy, CURLOPT_NOSIGNAL, 1L) ||
-        curl_easy_setopt(easy, CURLOPT_CONNECTTIMEOUT, 60L) ||
+        curl_easy_setopt(easy, CURLOPT_CONNECTTIMEOUT, 20L) ||
         curl_easy_setopt(easy, CURLOPT_LOW_SPEED_LIMIT, 1L) ||
-        curl_easy_setopt(easy, CURLOPT_LOW_SPEED_TIME, 60L) ||
+        curl_easy_setopt(easy, CURLOPT_LOW_SPEED_TIME, 20L) ||
         curl_easy_setopt(easy, CURLOPT_WRITEFUNCTION, receive) ||
         curl_easy_setopt(easy, CURLOPT_WRITEDATA, t) || curl_multi_add_handle(multi, easy)) {
         fail(error, "Could not start HTTPS request"); goto done;
@@ -90,7 +90,14 @@ static int request(Transfer *t, const char *url, char **error) {
     else if (t->failure) fail(error, t->failure);
     else if (status && status != 200) *error = g_strdup_printf("HTTP status %ld", status);
     else if (!message || message->msg != CURLMSG_DONE) fail(error, "HTTPS request failed");
-    else if (message->data.result != CURLE_OK) fail(error, curl_easy_strerror(message->data.result));
+    else if (message->data.result != CURLE_OK) {
+        fail(error, curl_easy_strerror(message->data.result));
+        switch (message->data.result) { // no answer from the server: a later attempt can succeed
+            case CURLE_COULDNT_RESOLVE_HOST: case CURLE_COULDNT_CONNECT: case CURLE_OPERATION_TIMEDOUT:
+            case CURLE_SEND_ERROR: case CURLE_RECV_ERROR: case CURLE_GOT_NOTHING: case CURLE_PARTIAL_FILE: ok = -3;
+            default: break;
+        }
+    }
     else if (status != 200) fail(error, "Expected an HTTP response");
     else ok = 1;
     curl_multi_remove_handle(multi, easy);
@@ -113,9 +120,9 @@ int lw_http_get(const char *url, size_t limit, const char *destination, char *te
     if (destination && (t.fd = mkostemp(temp, O_CLOEXEC)) < 0) return fail(error, g_strerror(errno));
     int ok = request(&t, url, error);
     if (destination) {
-        if (ok && !cancelled(user) && (!t.reported || t.reported != result->size) && !report(&t))
+        if (ok == 1 && !cancelled(user) && (!t.reported || t.reported != result->size) && !report(&t))
             ok = fail(error, t.failure);
-        if (close(t.fd) && ok) ok = fail(error, g_strerror(errno));
+        if (close(t.fd) && ok == 1) ok = fail(error, g_strerror(errno));
     }
     if (cancelled(user)) {
         if (destination) unlink(temp);
@@ -123,8 +130,8 @@ int lw_http_get(const char *url, size_t limit, const char *destination, char *te
         fail(error, "HTTPS request cancelled"); return -1;
     }
     if (destination) {
-        if (ok && rename(temp, destination)) ok = fail(error, g_strerror(errno));
-        if (!ok) unlink(temp);
+        if (ok == 1 && rename(temp, destination)) ok = fail(error, g_strerror(errno));
+        if (ok != 1) unlink(temp);
     }
     return ok;
 }

@@ -11,18 +11,16 @@ pub enum Column {
     Title,
     Artist,
     Album,
-    Format,
     State,
     Time,
     Actions,
 }
 impl Column {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 7] = [
         Self::Number,
         Self::Title,
         Self::Artist,
         Self::Album,
-        Self::Format,
         Self::State,
         Self::Time,
         Self::Actions,
@@ -33,7 +31,6 @@ impl Column {
             "Title",
             "Artist",
             "Album",
-            "Format",
             "On device",
             "Time",
             "Actions",
@@ -45,7 +42,6 @@ impl Column {
             Self::Title => Some(Sort::Title),
             Self::Artist => Some(Sort::Artist),
             Self::Album => Some(Sort::Album),
-            Self::Format => Some(Sort::Format),
             Self::Time => Some(Sort::Duration),
             _ => None,
         }
@@ -55,14 +51,13 @@ impl Column {
 pub(super) struct RowWidths {
     regular: [f32; 3],
     medium: [f32; 3],
-    format: f32,
     time: f32,
     track: Option<f32>,
     track_body: Option<f32>,
 }
 pub(super) struct Metrics {
     rows: Vec<RowWidths>,
-    headings: [[f32; 3]; 8],
+    headings: [[f32; 3]; 7],
     digit: f32,
     body_digit: f32,
     numbers: Arc<NumberLabels>,
@@ -100,7 +95,6 @@ impl Metrics {
             Column::Number => if numbered { row.track_body } else { None }.unwrap_or_else(|| {
                 number.max(1).ilog10() as f32 * self.body_digit + self.body_digit
             }),
-            Column::Format => row.format - 16.0,
             Column::Time => row.time - 16.0,
             _ => 0.0,
         }
@@ -117,7 +111,7 @@ impl Metrics {
         styles: &super::TableStyles,
         width: &mut MeasureWidth<'_>,
     ) -> Result<Self, String> {
-        let mut headings = [[0.0; 3]; 8];
+        let mut headings = [[0.0; 3]; 7];
         for column in Column::ALL {
             let inset = if column == Column::Number { 40.0 } else { 16.0 };
             headings[column as usize] = [
@@ -138,7 +132,6 @@ impl Metrics {
             rows.push(RowWidths {
                 regular,
                 medium,
-                format: width(if row.has_format { row.format } else { "—" }, &styles.mono)? + 16.0,
                 time: width(row.duration, &styles.mono)? + 16.0,
                 track_body: row
                     .track_number
@@ -191,11 +184,10 @@ impl Widest {
 
 pub struct SongTable {
     widest: [Widest; 3],
-    preferred: [f32; 8],
+    preferred: [f32; 7],
     numbered: f32,
     members: Vec<usize>,
     numbers: Arc<NumberLabels>,
-    mixed_formats: bool,
     mixed_states: bool,
 }
 
@@ -229,7 +221,7 @@ impl SongTable {
             preferred[0] =
                 preferred[0].max(((rows.len().ilog10() + 1) as f32) * metrics.digit + 40.0);
         }
-        preferred[7] = 52.0;
+        preferred[6] = 52.0;
         // A playlist can have more occurrences than the library has distinct songs.
         let numbers = if rows.len() < metrics.numbers.offsets.len() {
             Arc::clone(&metrics.numbers)
@@ -242,7 +234,6 @@ impl SongTable {
             preferred,
             members: rows.to_vec(),
             numbers,
-            mixed_formats: false,
             mixed_states: false,
         };
         out.members.sort_unstable();
@@ -254,15 +245,13 @@ impl SongTable {
             for column in 0..3 {
                 out.widest[column].add(key, widths.regular[column]);
             }
-            out.preferred[4] = out.preferred[4].max(widths.format);
-            out.preferred[6] = out.preferred[6].max(widths.time);
+            out.preferred[5] = out.preferred[5].max(widths.time);
             out.numbered = out.numbered.max(
                 widths
                     .track
                     .unwrap_or_else(|| ((index + 1).ilog10() + 1) as f32 * metrics.digit)
                     + 40.0,
             );
-            out.mixed_formats |= first.is_some_and(|first| first.format_key != row.format_key);
             out.mixed_states |= first.is_some_and(|first| state(first) != state(row));
         }
         out
@@ -279,7 +268,7 @@ impl SongTable {
         current: Option<usize>,
         sort: Sort,
         route: Route,
-    ) -> [f32; 8] {
+    ) -> [f32; 7] {
         let numbered = matches!(route, Route::Album(_));
         let hide_artist = matches!(route, Route::Album(_) | Route::Artist(_));
         let hide_album = numbered;
@@ -304,28 +293,24 @@ impl SongTable {
                         [usize::from(Column::ALL[column + 1].sort() == Some(sort))],
                 );
         }
-        for column in [Column::Format, Column::Time] {
-            if column.sort() == Some(sort) {
-                preferred[column as usize] =
-                    preferred[column as usize].max(metrics.headings[column as usize][1]);
-            }
+        if sort == Sort::Duration {
+            preferred[5] = preferred[5].max(metrics.headings[5][1]);
         }
         for (column, visible) in [
             (Column::Artist, !hide_artist && width >= 400.0),
             (Column::Album, !hide_album && width >= 520.0),
-            (Column::Format, self.mixed_formats && width >= 680.0),
             (Column::State, self.mixed_states),
         ] {
             if !visible {
                 preferred[column as usize] = 0.0;
             }
         }
-        let total = preferred[1..7].iter().sum::<f32>().max(1.0);
+        let total = preferred[1..6].iter().sum::<f32>().max(1.0);
         let available = (width - preferred[0] - 52.0).max(0.0);
-        // Swift's Mac table: short of room, Format, On device and Time keep their measured width (their text never wraps)
+        // Swift's Mac table: short of room, On device and Time keep their measured width (their text never wraps)
         // and the truncating Title, Artist and Album give it up; with room to spare every column grows in proportion
         // (whole points: a label's pixel-rounded width never outgrows its box)
-        let narrow = [Column::Format, Column::State, Column::Time];
+        let narrow = [Column::State, Column::Time];
         let fixed: f32 = narrow.iter().map(|c| preferred[*c as usize].ceil()).sum();
         let text: f32 = preferred[1..4].iter().sum();
         if available < total && fixed < available && text > 0.0 {
@@ -337,7 +322,7 @@ impl SongTable {
                 *value *= scale;
             }
         } else {
-            for value in &mut preferred[1..7] {
+            for value in &mut preferred[1..6] {
                 *value = *value * available / total;
             }
         }
@@ -380,23 +365,23 @@ mod tests {
         let catalog = crate::tests::prepared(fixture());
         let table = catalog.all.as_ref().unwrap().song_table.as_ref().unwrap();
         let widths = table.columns(&catalog, 888.0, None, Sort::Original, Route::Songs);
-        // Actual WaveSongColumns.make, bundled CoreText faces, two fixture songs at 888 points.
-        for (width, native) in widths.into_iter().zip([
-            49.6, 310.6764, 149.12798, 184.86348, 77.84806, 0.0, 63.88407, 52.0,
-        ]) {
+        // WaveSongColumns.make without its Format column, bundled CoreText faces, two fixture songs at 888 points.
+        for (width, native) in widths
+            .into_iter()
+            .zip([49.6, 344.81, 165.5126, 205.1742, 0.0, 70.903, 52.0])
+        {
             assert!(
                 (width - native).abs() < 0.01,
                 "pxui {width}, native {native}"
             );
         }
-        for width in [399.0, 400.0, 519.0, 520.0, 679.0, 680.0, 888.0] {
+        for width in [399.0, 400.0, 519.0, 520.0, 888.0] {
             let columns = table.columns(&catalog, width, None, Sort::Original, Route::Songs);
             assert_eq!(columns[Column::Artist as usize] > 0.0, width >= 400.0);
             assert_eq!(columns[Column::Album as usize] > 0.0, width >= 520.0);
-            assert_eq!(columns[Column::Format as usize] > 0.0, width >= 680.0);
             assert!((columns.iter().sum::<f32>() - width).abs() < 0.001);
         }
-        // short of room (long titles cap at 240): Format and Time keep their measured width, the text columns give it up
+        // short of room (long titles cap at 240): Time keeps its measured width, the text columns give it up
         let long: Vec<Song> = (0..2)
             .map(|i| Song {
                 id: Some(10 + i),
@@ -411,17 +396,15 @@ mod tests {
             .collect();
         let crowded = crate::tests::prepared(long);
         let table = crowded.all.as_ref().unwrap().song_table.as_ref().unwrap();
-        let short = table.columns(&crowded, 900.0, None, Sort::Original, Route::Songs);
-        for column in [Column::Format, Column::Time] {
-            assert_eq!(
-                short[column as usize],
-                table.preferred[column as usize].ceil(),
-                "{column:?} keeps its text's width"
-            );
-        }
+        let short = table.columns(&crowded, 800.0, None, Sort::Original, Route::Songs);
+        assert_eq!(
+            short[Column::Time as usize],
+            table.preferred[Column::Time as usize].ceil(),
+            "Time keeps its text's width"
+        );
         assert!(
             short[Column::Title as usize] < 240.0
-                && (short.iter().sum::<f32>() - 900.0).abs() < 0.01
+                && (short.iter().sum::<f32>() - 800.0).abs() < 0.01
         );
         let table = catalog.all.as_ref().unwrap().song_table.as_ref().unwrap();
         let number = table.columns(&catalog, 888.0, None, Sort::Original, Route::Album(0));
@@ -461,11 +444,11 @@ mod tests {
             "a current song outside the projection cannot change its columns"
         );
         assert_eq!(
-            regular[5], 0.0,
+            regular[4], 0.0,
             "one repeated state does not add a state column"
         );
         let all = catalog.all.as_ref().unwrap().song_table.as_ref().unwrap();
-        assert!(all.columns(&catalog, 888.0, None, Sort::Original, Route::Songs)[5] > 0.0);
+        assert!(all.columns(&catalog, 888.0, None, Sort::Original, Route::Songs)[4] > 0.0);
         let current = table.columns(&catalog, 888.0, Some(0), Sort::Title, Route::Songs);
         assert!(current[0] >= 54.0);
         assert_eq!(catalog.row(0).format, "flac");

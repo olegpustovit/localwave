@@ -62,7 +62,8 @@ impl LibraryWorker {
         Settings {
             download_ahead: values.download_ahead != 0,
             show_non_audio: values.show_non_audio != 0,
-            simulate_no_network: values.no_network != 0,
+            // no screen offers it: one saved by an older build must not keep the app off the network
+            simulate_no_network: false,
             reduce_motion: values.reduce_motion != 0,
             cache_gb: values.cache_gb,
             did_start: values.did_start != 0,

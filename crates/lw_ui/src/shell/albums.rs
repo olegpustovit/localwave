@@ -136,7 +136,9 @@ pub(super) fn gallery(
                                             "group",
                                             node,
                                             &PLAIN.look(&PAPER_LOOKS),
-                                            |ui, _| {
+                                            |ui, press| {
+                                                ui.press_scale(press.pressed, PRESSED, |ui| {
+ ui.column(Node::column().w(Size::Grow).h(Size::Grow), |ui| {
                                                 let art = ui.node("artwork", ARTWORK.h_px(cell));
                                                 paint_artwork(
                                                     ui,
@@ -166,6 +168,8 @@ pub(super) fn gallery(
                                                     _ => group.subtitle.as_str(),
                                                 };
                                                 ui.label(caption, CAPTION.grow());
+ });
+})
                                             },
                                         );
                                         ui.a11y_name(&card.handle, &group.title);

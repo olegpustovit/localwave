@@ -7,7 +7,6 @@ pub mod files;
 pub mod fonts;
 mod icons;
 pub mod motion;
-pub mod now_info;
 pub mod queue;
 mod shell;
 pub mod song_text;
@@ -40,12 +39,23 @@ pub fn clip_owned(mut text: String) -> String {
     text
 }
 
+/// Songs being downloaded for offline use, with each one's steps of `STEPS`. No bytes yet reads 0.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct Downloads(pub [(i64, u8); 8]);
+impl Downloads {
+    pub const STEPS: u8 = 20;
+    /// The song's downloaded steps; `None` while it waits its turn.
+    pub fn step(&self, song: i64) -> Option<u8> {
+        self.0.iter().find(|(id, _)| *id == song).map(|slot| slot.1)
+    }
+}
+
 /// pxui's deterministic fast hash of one value (a revision or identity key; not a DoS-resistant map hash).
 #[inline]
 pub(crate) fn hash<T: std::hash::Hash>(value: T) -> u64 {
     pxui::hash_of(&value)
 }
-pub use shell::{ShellState, apply_palette, next_tick, progress_ticks, shell};
+pub use shell::{ShellState, apply_palette, compact, next_tick, progress_ticks, shell};
 
 pub const FONT: &[u8] = include_bytes!("../../../localwave/Fonts/HostGrotesk.ttf");
 pub const MONO: &[u8] = include_bytes!("../../../localwave/Fonts/GeistMono.ttf");
@@ -78,8 +88,6 @@ pub enum Selection {
 /// Whole-page actions of the compact "…" menu; the controller applies them to the displayed collection.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum PageAction {
-    Play,
-    Shuffle,
     PlayNext,
     AddToQueue,
     KeepOffline,
@@ -137,6 +145,7 @@ pub enum Intent {
     FilesFilter(FilesFilter),
     ShowAddMusic,
     ShowAddServer,
+    EditServer(files::ServerForm),
     EditServerForm(files::ServerForm),
     AddServer(files::ServerForm),
     PlayRow(usize),
@@ -326,12 +335,12 @@ pub enum ListDialog {
 /// Stable player data. Advance revision when these facts change; position is a separate shell input.
 #[derive(Default)]
 pub struct PlayerView<'a> {
+    pub downloads: Downloads,
     pub files: Option<&'a files::Snapshot>,
     pub file_dragging: bool,
     pub settings: lw_core::preferences::Settings,
     pub cache_usage: &'a str,
     pub settings_message: &'a str,
-    pub storage_busy: bool,
     /// A share is being prepared; Swift's `sharing` flag disables Share…
     pub sharing: bool,
     pub artwork: Option<&'a artwork::Images>,
@@ -348,7 +357,6 @@ pub struct PlayerView<'a> {
     pub artist: &'a str,
     pub album: &'a str,
     /// Worker-formatted metadata of the current song, when known.
-    pub info: Option<&'a now_info::NowInfo>,
     pub duration: f64,
     pub volume: f32,
     pub shuffled: bool,

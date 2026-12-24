@@ -475,12 +475,12 @@ impl App {
         }
         themes.apply(ui, &settings, *preferences);
         let mut view = lw_ui::PlayerView {
+            downloads: status.downloads,
             files: Some(files.snapshot()),
             file_dragging: file_drop.hovered(),
             settings,
             cache_usage: &status.cache_usage,
             settings_message: lw_ui::clip(&status.settings_message),
-            storage_busy: status.storage_busy,
             sharing: status.sharing,
             artwork: Some(graphics.images()),
             waveform: status.waveform.as_ref(),
@@ -494,7 +494,6 @@ impl App {
             current_id: status.current.map(|entry| entry.song_id),
             artist: lw_ui::clip(&status.artist),
             album: lw_ui::clip(&status.album),
-            info: status.info.as_deref(),
             volume: status.volume,
             shuffled: status.shuffled,
             repeat: status.repeat,

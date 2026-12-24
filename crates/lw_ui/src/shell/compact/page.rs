@@ -38,11 +38,14 @@ pub(in crate::shell) fn menu(
         && collection
             .is_some_and(|collection| collection.rows.iter().all(|&row| catalog.row(row).pinned));
     if state.page_lists {
+        let at = if folder {
+            super::super::songs::lists_over(ui, catalog, at, None)
+        } else {
+            at
+        };
         return lists(ui, catalog, at, intent);
     }
     let candidates = [
-        Some(MenuItem::new("Play").id(PLAY).disabled(!filled)),
-        Some(MenuItem::new("Shuffle").id(SHUFFLE).disabled(!filled)),
         album.then_some(MenuItem::new("Play next").id(PLAY_NEXT).disabled(!filled)),
         Some(MenuItem::new("Add to queue").id(QUEUE).disabled(!filled)),
         album.then_some(MenuItem::new("Add to list").id(LISTS).disabled(!filled)),
@@ -50,7 +53,8 @@ pub(in crate::shell) fn menu(
         list.map(|_| MenuItem::new("Rename…").id(RENAME)),
         list.map(|_| MenuItem::new("Duplicate").id(DUPLICATE)),
         album.then_some(MenuItem::new("Show in folder").id(FOLDER).disabled(!filled)),
-        Some(
+        // an album's page has its own key
+        (!album).then_some(
             MenuItem::new(if kept {
                 "Stop keeping offline"
             } else {
@@ -61,7 +65,7 @@ pub(in crate::shell) fn menu(
         ),
         list.map(|_| MenuItem::new("Delete list").id(DELETE).danger()),
     ];
-    let mut rows = [MenuItem::new(""); 11];
+    let mut rows = [MenuItem::new(""); 9];
     let mut count = 0;
     for item in candidates.into_iter().flatten() {
         rows[count] = item;
@@ -72,13 +76,11 @@ pub(in crate::shell) fn menu(
         "page-menu",
         pxui::Point::new(at.0 - 200.0, at.1),
         &rows[..count],
-        &MENU.name("Page actions"),
+        &crate::shell::songs::fitted(ui, MENU.name("Page actions")),
     );
     // "Add to list" closes this menu and opens the list panel.
     if let Some(id) = menu.chosen_id {
         *intent = match id {
-            PLAY => Some(Intent::Page(PageAction::Play)),
-            SHUFFLE => Some(Intent::Page(PageAction::Shuffle)),
             PLAY_NEXT => Some(Intent::Page(PageAction::PlayNext)),
             QUEUE => Some(Intent::Page(PageAction::AddToQueue)),
             LISTS => Some(Intent::PageLists),
@@ -99,8 +101,6 @@ pub(in crate::shell) fn menu(
 }
 
 // The page menu's row ids.
-const PLAY: i64 = 0;
-const SHUFFLE: i64 = 1;
 const PLAY_NEXT: i64 = 2;
 const QUEUE: i64 = 3;
 const LISTS: i64 = 4;
@@ -119,7 +119,7 @@ fn lists(ui: &mut Ui, catalog: &Catalog, at: (f32, f32), intent: &mut Option<Int
         "page-lists",
         pxui::Point::new(at.0 - 200.0, at.1),
         &rows[..count],
-        &LISTS_MENU,
+        &crate::shell::songs::fitted(ui, LISTS_MENU),
     );
     match menu.chosen_id {
         Some(NEW_LIST) => *intent = Some(Intent::NewPageList),

@@ -29,7 +29,7 @@ pub(super) const COLORS: [(Rgba, Rgba); 10] = [
     (rgb(0xD21A1A), rgb(0xD21A1A)),
     (rgb(0xDADADA), rgb(0x2E2E2E)),
 ];
-/// Gives a root or scoped theme LocalWave's palette for the selected appearance.
+/// Gives a root or scoped theme LocalWave's palette for the selected appearance; as the root theme its sheets move over a scrim.
 pub fn apply_palette(theme: &mut pxui::ThemeHandle, dark: bool) {
     for (index, (light, night)) in COLORS.into_iter().enumerate() {
         theme.set_color(
@@ -37,6 +37,7 @@ pub fn apply_palette(theme: &mut pxui::ThemeHandle, dark: bool) {
             if dark { night } else { light },
         );
     }
+    theme.modal_motion(super::theme::SCRIM_INK.alpha(82));
 }
 pub(super) fn container(
     ui: &mut Ui,
@@ -412,7 +413,7 @@ pub(super) fn table_text_size(
 pub(super) const MENU_PANEL: u16 = 1;
 /// `Menu::variant` of a settings choice menu: the current row on the selected fill, every row a checkable toggle.
 pub(super) const MENU_CHOICE: u16 = 2;
-/// LocalWave's context menu row (registered as `localwave-menu`): 13-point text 12 points in, ink or the danger red; `MENU_PANEL`
+/// LocalWave's context menu row (registered as `localwave-menu`): 13-point text (15 in a phone's 44-point rows) 12 points in, ink or the danger red; `MENU_PANEL`
 /// and `MENU_CHOICE` rows also take the paper (or selected) fill and their own accessible role and states.
 pub(crate) fn menu_row_body(ui: &mut Ui, c: &pxui::bodies::MenuRowConfig) {
     let state = State::from(c.state);
@@ -446,7 +447,11 @@ pub(crate) fn menu_row_body(ui: &mut Ui, c: &pxui::bodies::MenuRowConfig) {
     let label = ui.node("label", Node::column().w(Size::Grow).h(Size::Grow));
     ui.style(
         &label,
-        &pxui::theme::States::of(MENU_ROW.text(ink)),
+        &pxui::theme::States::of(
+            Look::NONE
+                .font(Font::BODY.size(if c.row_h < 44.0 { 13.0 } else { 15.0 }))
+                .text(ink),
+        ),
         State::default(),
     );
     ui.text(&label, c.text_of(&c.text));
@@ -473,8 +478,6 @@ pub(crate) fn menu_row_body(ui: &mut Ui, c: &pxui::bodies::MenuRowConfig) {
         _ => {}
     }
 }
-/// A context menu row's 13-point text.
-const MENU_ROW: Look = Look::NONE.font(Font::BODY.size(13.0));
 #[cfg(test)]
 pub(super) mod button_tests {
     use super::*;

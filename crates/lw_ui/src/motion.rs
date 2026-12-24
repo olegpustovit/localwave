@@ -66,11 +66,22 @@ pub(crate) fn enter(
     duration: f32,
     delay: f32,
 ) {
-    use pxui::{Keyframes, ui::Keyframe};
     if ui.state(view, i64::MIN) == generation as i64 {
         return;
     }
     ui.set_state(view, generation as i64);
+    arrive(ui, view, offset, (duration, delay), 0.0);
+}
+
+/// Plays a view's way in from `elapsed` seconds into it.
+fn arrive(
+    ui: &mut pxui::Ui,
+    view: &pxui::Handle,
+    offset: (f32, f32),
+    (duration, delay): (f32, f32),
+    elapsed: f32,
+) {
+    use pxui::{Keyframes, ui::Keyframe};
     if ui.tokens().reduced_motion {
         return;
     }
@@ -84,13 +95,79 @@ pub(crate) fn enter(
             Keyframe::opacity(delay + duration, 1.0).curve(curve),
             Keyframe::offset(delay + duration, 0.0, 0.0).curve(curve),
         ],
-        &Keyframes::DEFAULT,
+        &Keyframes::DEFAULT.offset(elapsed),
     );
+}
+
+/// A view of the playing song showing `id` (the song, or its cover): one further down the queue comes in from the right, one
+/// further up from the left.
+pub(crate) fn song(
+    ui: &mut pxui::Ui,
+    view: &pxui::Handle,
+    id: i64,
+    catalog: &crate::catalog::Catalog,
+) {
+    const ID: i64 = (1 << 40) - 1;
+    let place = catalog.queue.as_ref().and_then(|queue| queue.current);
+    let now = (place.unwrap_or(0) as i64) << 40 | id & ID;
+    let was = ui.state(view, -1);
+    if was == now {
+        return;
+    }
+    ui.set_state(view, now);
+    // the first is simply there; one the queue moved has not changed
+    if was != -1 && was & ID != now & ID {
+        let side = if now >> 40 < was >> 40 { -56.0 } else { 56.0 };
+        arrive(ui, view, (side, 0.0), (SLOW, 0.0), 0.0);
+    }
+}
+
+/// A view key no build repeats: the view rebuilds with its parent and only keeps its pose.
+pub(crate) fn always() -> u64 {
+    static BUILDS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    BUILDS.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
+/// The selection mark filling `place`, drawn out from its middle while `on`: along the row, or both ways with `square`.
+pub(crate) fn mark(
+    ui: &mut pxui::Ui,
+    place: &pxui::Handle,
+    ink: pxui::geom::Rgba,
+    on: bool,
+    square: bool,
+) {
+    use pxui::{Fill, Keyframes, ui::Keyframe};
+    let mut view = None;
+    ui.within(place, &mut |ui| {
+        view = Some(ui.view_of("mark", &0, |ui| {
+            let fill = pxui::Node::column().w(pxui::Size::Grow).h(pxui::Size::Grow);
+            let fill = ui.node("ink", fill);
+            ui.canvas(&fill, move |paint, rect| paint.fill(rect, Fill::new(ink)));
+        }));
+    });
+    let view = view.unwrap();
+    let was = ui.state(&view, -1);
+    if was == i64::from(on) {
+        return;
+    }
+    ui.set_state(&view, i64::from(on));
+    let to = if on { 1.0 } else { 0.0 };
+    // a mark that starts off has nothing to retract
+    let still = ui.tokens().reduced_motion || (was == -1 && !on);
+    let from = if still { to } else { 1.0 - to };
+    let height = |x: f32| if square { x } else { 1.0 };
+    let curve = out(BASE);
+    let keys = [
+        Keyframe::scale(0.0, from, height(from)).curve(curve),
+        Keyframe::scale(BASE, to, height(to)).curve(curve),
+    ];
+    ui.animate_keys(&view, &keys, &Keyframes::DEFAULT);
 }
 
 pub(crate) struct Page {
     generation: u64,
-    entering: bool,
+    offset: (f32, f32),
+    elapsed: f32,
 }
 impl Page {
     pub fn new(ui: &mut pxui::Ui, generation: u64) -> Self {
@@ -105,19 +182,25 @@ impl Page {
         let start = f64::from_bits(ui.state(&clock, now.to_bits() as i64) as u64);
         Self {
             generation,
-            entering: now - start < (SLOW + 15.0 * STAGGER) as f64,
+            offset: (0.0, 10.0),
+            elapsed: (now - start) as f32,
         }
     }
+    /// Rows feather in from the side the page came from.
+    pub fn from(mut self, side: f32) -> Self {
+        self.offset = (side * 40.0, 0.0);
+        self
+    }
+    /// A row's turn is its place and the page's clock, so rows sorted anew on the way in still come in order.
     pub fn row(&self, ui: &mut pxui::Ui, view: &pxui::Handle, index: usize) {
-        if self.entering && index < 16 {
-            enter(
-                ui,
-                view,
-                self.generation,
-                (0.0, 10.0),
-                BASE,
-                index as f32 * STAGGER,
-            );
+        let delay = index as f32 * STAGGER;
+        if index >= 16 || self.elapsed >= SLOW + 15.0 * STAGGER {
+            return;
+        }
+        let turn = (self.generation as i64) << 4 | index as i64;
+        if ui.state(view, i64::MIN) != turn {
+            ui.set_state(view, turn);
+            arrive(ui, view, self.offset, (SLOW, delay), self.elapsed);
         }
     }
 }

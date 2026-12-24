@@ -42,14 +42,13 @@ const LIBRARY_HEADER_HEIGHT: f32 =
     LIBRARY_TITLE_HEIGHT + LIBRARY_TOTALS_HEIGHT + LIBRARY_TABS_HEIGHT + 1.0 - TAB_RULE_OVERLAP;
 
 /// Swift's `WaveModeKeys` (compact): a key filling its line, 44 points high, its icon and 14-point label centred, ink on the key
-/// fill, paper on ink while on (`localwave-button` / `KEY`); the queue's count leads its label in Geist Mono 11.
+/// fill, paper on ink while on (`localwave-button` / `KEY`).
 const MODE_KEY: pxui::Button = pxui::Button::DEFAULT
     .variant(variant::KEY)
     .size(Size::Grow, Size::Px(44.0))
     .gap(6.0)
     .centered()
     .label(TEXT_14)
-    .detail_label(MONO_11.color(INK))
     .look(&MODE_KEY_LOOKS);
 
 fn artwork(ui: &mut Ui, catalog: &Catalog, player: &PlayerView<'_>, row: Option<usize>, size: f32) {
@@ -99,18 +98,6 @@ pub(super) fn view(
     );
     ui.a11y_name(&root, "LocalWave");
     ui.within(&root, &mut |ui| {
-        if state.player_expanded {
-            expanded(
-                ui,
-                player,
-                position,
-                catalog,
-                (width, height - top.max(top_inset) - bottom),
-                (state.entry_revision, state.queue_visible),
-                intent,
-            );
-            return;
-        }
         let revision = library_revision(player, catalog, state);
         ui.view_of("compact-library", &revision, |ui| {
             if !state.settings_visible
@@ -182,7 +169,7 @@ pub(super) fn view(
                                 .align(Align::End)
                                 .padding(Edges::ZERO.l(16.0).r(16.0).b(16.0)),
                             |ui| {
-                                // Swift's MatrixText counter at 46 pt, then "songs" and the totals on the right.
+                                // Swift's MatrixText counter at 46 pt, then "songs".
                                 clock::matrix_digits(
                                     ui,
                                     "number",
@@ -191,29 +178,6 @@ pub(super) fn view(
                                     INK,
                                 );
                                 ui.label("songs", LEAD_INK);
-                                container(
-                                    ui,
-                                    "fill",
-                                    Axis::Row,
-                                    Size::Grow,
-                                    Size::Px(1.0),
-                                    &PAPER_FILL,
-                                );
-                                ui.id("library-size", |ui| {
-                                    ui.column(
-                                        Node::column().w(Size::Fit).h(Size::Fit).align(Align::End),
-                                        |ui| {
-                                            ui.label(
-                                                &catalog.totals_label,
-                                                TEXT_13.h_px(19.5).color(SECONDARY),
-                                            );
-                                            ui.label(
-                                                &catalog.sources_label,
-                                                TEXT_13.h_px(19.5).color(SECONDARY),
-                                            );
-                                        },
-                                    );
-                                });
                             },
                         );
                     });
@@ -318,11 +282,15 @@ pub(super) fn view(
                 ui,
                 &content,
                 state.entry_revision,
-                (24.0, 0.0),
-                crate::motion::BASE,
+                (state.entry_side * 56.0, 0.0),
+                crate::motion::SLOW,
                 0.0,
             );
         });
+        // the page has the room above the keyboard to itself
+        if bottom > ui.environment().safe_area[2] + 1.0 {
+            return;
+        }
         mini(ui, player, position, width, catalog, intent);
         rule(ui, "nav-divider", false);
         let nav = container(
@@ -346,10 +314,24 @@ pub(super) fn view(
             if r.response.clicked
                 && let Some(i) = r.chosen
             {
-                *intent = Some(Intent::Navigate(MAIN_ROUTES[i]));
+                *intent = Some(Intent::Navigate(if i == 0 {
+                    state.library
+                } else {
+                    MAIN_ROUTES[i]
+                }));
             }
         });
     });
+    if state.player_expanded {
+        expanded(
+            ui,
+            player,
+            position,
+            catalog,
+            (width, height - top.max(top_inset) - bottom),
+            intent,
+        );
+    }
     root
 }
 
@@ -361,6 +343,10 @@ fn mini(
     catalog: &Catalog,
     intent: &mut Option<Intent>,
 ) {
+    // nothing to control yet: the page keeps the room
+    if player.current_id.is_none() {
+        return;
+    }
     // Swift's compact `WaveTransport`: 63 points on paper, the open area (40-point artwork, 15-point title over the 13-point
     // artist) and the 64-point ink play key, under the 2-point ink progress line 1 point over its top edge
     ui.row(
@@ -407,15 +393,11 @@ fn mini(
                     &PAPER_FILL,
                 );
                 ui.within(&labels, &mut |ui| {
-                    ui.label(
-                        if player.title.is_empty() {
-                            "Nothing playing"
-                        } else {
-                            player.title
-                        },
-                        ROW_TITLE,
-                    );
-                    ui.label(player.artist, ROW_NOTE);
+                    let names = ui.view_of("song-names", &crate::motion::always(), |ui| {
+                        ui.label(player.title, ROW_TITLE);
+                        ui.label(player.artist, ROW_NOTE);
+                    });
+                    crate::motion::song(ui, &names, player.current_id.unwrap_or(0), catalog);
                 });
             });
             ui.a11y_name(&open.handle, "Open Now Playing");
@@ -456,7 +438,7 @@ fn play(
 }
 
 /// Swift's Lists page (`listsBody`, the phone's and the desktop's): the "Automatic" lists, then "Yours" (the playlists), each a
-/// 64-point row (44-point artwork, the medium title over "updates itself" or the list's minutes, the count at its end) under a
+/// 64-point row (44-point artwork, the medium title over a playlist's minutes, the count at its end) under a
 /// hairline 16 points in (not over a section's first), then the dashed "New list" key. `title`: the desktop page's own "Lists"
 /// heading (the phone's page header has it).
 pub(super) fn collections(
@@ -513,6 +495,10 @@ pub(super) fn collections(
                             {
                                 continue;
                             }
+                            // an empty automatic list says nothing; Favorites stays, to be found
+                            if automatic && index > 0 && group.rows.is_empty() {
+                                continue;
+                            }
                             let divider = !std::mem::take(&mut first);
                             ui.id(Key::Id(group.key as i64), |ui| {
                                 if group_row(
@@ -527,14 +513,9 @@ pub(super) fn collections(
                                             Node::column().w(Size::Grow).h(Size::Fit),
                                             |ui| {
                                                 ui.label(&group.title, LIST_TITLE);
-                                                ui.label(
-                                                    if automatic {
-                                                        "updates itself"
-                                                    } else {
-                                                        &group.subtitle
-                                                    },
-                                                    LIST_NOTE,
-                                                );
+                                                if !automatic {
+                                                    ui.label(&group.subtitle, LIST_NOTE);
+                                                }
                                             },
                                         );
                                         ui.label(&group.count, LIST_NOTE);
@@ -621,11 +602,21 @@ fn group_row(
     let node = Node::row()
         .w(Size::Grow)
         .h_px(h)
-        .gap(gap)
         .padding(Edges::ZERO.l(16.0).r(right))
         .align(Align::Center)
         .role(Role::Button);
-    let card = ui.pressable("group", node, &PLAIN, |ui, _| content(ui));
+    let card = ui.pressable("group", node, &PLAIN, |ui, state| {
+        ui.press_scale(state.pressed, PRESSED, |ui| {
+            ui.row(
+                Node::row()
+                    .w(Size::Grow)
+                    .h(Size::Grow)
+                    .gap(gap)
+                    .align(Align::Center),
+                |ui| content(ui),
+            );
+        })
+    });
     if divider {
         ui.canvas_over(&card.handle, |paint, rect| {
             paint.fill(
@@ -638,6 +629,13 @@ fn group_row(
     card.clicked
 }
 
+/// A page with nothing in it, in the page's inset.
+fn empty(ui: &mut Ui, note: &str) {
+    ui.column(Node::column().w(Size::Grow).h(Size::Fit).pad(16.0), |ui| {
+        ui.label(note, EMPTY_NOTE);
+    });
+}
+
 fn groups(
     ui: &mut Ui,
     catalog: &Catalog,
@@ -648,10 +646,11 @@ fn groups(
 ) {
     let groups = &catalog.artists;
     if groups.is_empty() {
-        ui.label("Nothing here yet.", EMPTY_NOTE);
+        empty(ui, "Nothing here yet.");
         return;
     }
     const ROW: f32 = 64.0;
+    let entry = crate::motion::Page::new(ui, state.entry_revision).from(state.entry_side);
     ui.stack(Node::stack().w(Size::Grow).h(Size::Grow), |ui| {
         let list = ui.grid_list(
             "compact-groups",
@@ -659,36 +658,40 @@ fn groups(
             &pxui::GridList::DEFAULT.w_px(width).h_px(ROW),
             &mut |ui, index| {
                 let group = &groups[index];
-                // Swift's phone `artistRows`: 44-point artwork, the medium name over "N albums · M songs", the 18-point chevron
-                if group_row(
-                    ui,
-                    ROW,
-                    14.0,
-                    list::RAIL_GUTTER,
-                    &group.title,
-                    &mut |ui| {
-                        artwork(ui, catalog, player, group.artwork_row, 44.0);
-                        let labels = container(
-                            ui,
-                            "labels",
-                            Axis::Column,
-                            Size::Grow,
-                            Size::Fit,
-                            &PAPER_FILL,
-                        );
-                        ui.within(&labels, &mut |ui| {
-                            ui.label(&group.title, LIST_TITLE);
-                            ui.label(&group.summary, ROW_NOTE);
-                        });
-                        let chevron = ui.node("chevron", Node::row().w_px(18.0).h_px(18.0));
-                        ui.canvas(&chevron, |paint, rect| {
-                            crate::icons::chevron(paint, rect, Rgba::token(INK))
-                        });
-                    },
-                    index > 0,
-                ) {
-                    *intent = Some(Intent::Navigate(Route::Artist(index)));
-                }
+                let revision = crate::motion::always();
+                let row = ui.view_of("row", &revision, |ui| {
+                    // Swift's phone `artistRows`: 44-point artwork, the medium name over "N albums · M songs", the 18-point chevron
+                    if group_row(
+                        ui,
+                        ROW,
+                        14.0,
+                        list::RAIL_GUTTER,
+                        &group.title,
+                        &mut |ui| {
+                            artwork(ui, catalog, player, group.artwork_row, 44.0);
+                            let labels = container(
+                                ui,
+                                "labels",
+                                Axis::Column,
+                                Size::Grow,
+                                Size::Fit,
+                                &PAPER_FILL,
+                            );
+                            ui.within(&labels, &mut |ui| {
+                                ui.label(&group.title, LIST_TITLE);
+                                ui.label(&group.summary, ROW_NOTE);
+                            });
+                            let chevron = ui.node("chevron", Node::row().w_px(18.0).h_px(18.0));
+                            ui.canvas(&chevron, |paint, rect| {
+                                crate::icons::chevron(paint, rect, Rgba::token(INK))
+                            });
+                        },
+                        index > 0,
+                    ) {
+                        *intent = Some(Intent::Navigate(Route::Artist(index)));
+                    }
+                });
+                entry.row(ui, &row, index);
             },
         );
         state.page_scroll.mount(ui, list);
@@ -710,7 +713,6 @@ fn expanded(
     position: f64,
     catalog: &Catalog,
     size: (f32, f32),
-    (generation, dimmed): (u64, bool),
     intent: &mut Option<Intent>,
 ) {
     use lw_core::queue::RepeatMode;
@@ -724,131 +726,128 @@ fn expanded(
     });
     // Swift `artworkRegionHeight`: what the fixed rows leave, never below 124.
     let region = (size.1
-        - (48.0 + 86.0 + 10.0 + 16.0 + 50.6 + 14.0 + 72.0 + 14.0 + 77.4 + 14.0 + 48.0))
+        - (48.0 + 86.0 + 10.0 + 16.0 + 50.6 + 14.0 + 72.0 + 14.0 + 56.0 + 14.0 + 48.0))
         .max(124.0);
     let art_size = (size.0 - 32.0).min(region - 4.0).clamp(1.0, 358.0);
     // the sheet fills the content area; a window inset above it (the desktop title bar) stays clear, as the shell's padding keeps it
     let inset = (ui.content_rect().h - size.1).max(0.0);
-    let open = ui
-        .modal("expanded-player", &PLAYER_SHEET, |ui| {
-            let root = ui.node(
-                "player",
+    let open = ui.modal("expanded-player", &PLAYER_SHEET, |ui| {
+        let root = ui.node(
+            "player",
+            Node::column()
+                .w(Size::Grow)
+                .h_px(size.1)
+                .margin(Edges::ZERO.t(inset)),
+        );
+        // the queue sheet over it: Swift's 0.32 scrim (the page's own scrim lies under this modal)
+        ui.within(&root, &mut |ui| {
+            ui.row(
+                Node::row()
+                    .w(Size::Grow)
+                    .h_px(48.0)
+                    .pad_x(6.0)
+                    .align(Align::Center),
+                |ui| {
+                    let left = container(
+                        ui,
+                        "close-holder",
+                        Axis::Row,
+                        Size::Px(88.0),
+                        Size::Px(44.0),
+                        &PAPER_FILL,
+                    );
+                    ui.within(&left, &mut |ui| {
+                        if ui
+                            .icon_button(
+                                "close-player",
+                                icon_drawing(Icon::Down),
+                                "Close now playing",
+                                &ICON_44.look(&ICON_LOOKS),
+                            )
+                            .clicked
+                        {
+                            *intent = Some(Intent::TogglePlayer);
+                        }
+                    });
+                    ui.row(
+                        Node::row()
+                            .w(Size::Grow)
+                            .h_px(44.0)
+                            .gap(4.0)
+                            .center()
+                            .role(Role::Label),
+                        |ui| {
+                            ui.label("Playing from", CAPTION);
+                            ui.label(player.context, TEXT_13.weight(500).color(INK));
+                        },
+                    );
+                    // Swift's audio route (an iOS picker; LocalWave has no native one yet) and the track actions, 44 points each
+                    super::transport::route_key(ui, player, intent);
+                    if let Some(id) = player.current_id {
+                        let more = ui.icon_button(
+                            "track-actions",
+                            icon_sized(Icon::More, 22.0),
+                            "Track actions",
+                            &ICON_44.look(&ICON_LOOKS),
+                        );
+                        if more.clicked {
+                            let at = ui.rect(&more.handle);
+                            *intent = Some(Intent::SongMenu(
+                                0,
+                                id,
+                                super::songs::NOW_MENU,
+                                (at.x + at.w - 44.0, at.y + at.h),
+                            ));
+                        }
+                    } else {
+                        ui.node("actions-slot", Node::column().w_px(44.0).h_px(44.0));
+                    }
+                },
+            );
+            ui.row(
+                Node::row()
+                    .w(Size::Grow)
+                    .h_px(region)
+                    .justify(Justify::Center)
+                    .padding(Edges::ZERO.t(4.0)),
+                |ui| {
+                    let cover = Node::column().w_px(art_size).h_px(art_size);
+                    let row = player.current_id.and_then(|id| catalog.row_index(id));
+                    ui.column(cover, |ui| {
+                        let art = ui.view_of("song-art", &crate::motion::always(), |ui| {
+                            artwork(ui, catalog, player, row, art_size);
+                        });
+                        // songs sharing a cover keep it in place
+                        let id = row.map_or(0, |row| catalog.row(row).cover_art_id as i64);
+                        crate::motion::song(ui, &art, id, catalog);
+                    });
+                },
+            );
+            ui.column(
                 Node::column()
                     .w(Size::Grow)
-                    .h_px(size.1)
-                    .margin(Edges::ZERO.t(inset)),
-            );
-            crate::motion::enter(ui, &root, generation, (0.0, 24.0), crate::motion::BASE, 0.0);
-            // the queue sheet over it: Swift's 0.32 scrim (the page's own scrim lies under this modal)
-            if dimmed {
-                ui.canvas_over(&root, |paint, rect| {
-                    paint.fill(rect, Fill::new(SCRIM_INK.alpha(82)))
-                });
-            }
-            ui.within(&root, &mut |ui| {
-                ui.row(
-                    Node::row()
-                        .w(Size::Grow)
-                        .h_px(48.0)
-                        .pad_x(6.0)
-                        .align(Align::Center),
-                    |ui| {
-                        let left = container(
+                    .h(Size::Grow)
+                    .padding(Edges::new(16.0, 16.0, 16.0, 10.0)),
+                |ui| {
+                    let info = ui.node(
+                        "title-row",
+                        Node::row()
+                            .w(Size::Grow)
+                            .h_px(50.6)
+                            .gap(12.0)
+                            .align(Align::Start),
+                    );
+                    ui.within(&info, &mut |ui| {
+                        let names = container(
                             ui,
-                            "close-holder",
-                            Axis::Row,
-                            Size::Px(88.0),
-                            Size::Px(44.0),
+                            "names",
+                            Axis::Column,
+                            Size::Grow,
+                            Size::Fit,
                             &PAPER_FILL,
                         );
-                        ui.within(&left, &mut |ui| {
-                            if ui
-                                .icon_button(
-                                    "close-player",
-                                    icon_drawing(Icon::Down),
-                                    "Close now playing",
-                                    &ICON_44.look(&ICON_LOOKS),
-                                )
-                                .clicked
-                            {
-                                *intent = Some(Intent::TogglePlayer);
-                            }
-                        });
-                        ui.row(
-                            Node::row()
-                                .w(Size::Grow)
-                                .h_px(44.0)
-                                .gap(4.0)
-                                .center()
-                                .role(Role::Label),
-                            |ui| {
-                                ui.label("Playing from", CAPTION);
-                                ui.label(player.context, TEXT_13.weight(500).color(INK));
-                            },
-                        );
-                        // Swift's audio route (an iOS picker; LocalWave has no native one yet) and the track actions, 44 points each
-                        super::transport::route_key(ui, player, intent);
-                        if let Some(id) = player.current_id {
-                            let more = ui.icon_button(
-                                "track-actions",
-                                icon_sized(Icon::More, 22.0),
-                                "Track actions",
-                                &ICON_44.look(&ICON_LOOKS),
-                            );
-                            if more.clicked {
-                                let at = ui.rect(&more.handle);
-                                *intent = Some(Intent::SongMenu(
-                                    0,
-                                    id,
-                                    super::songs::NOW_MENU,
-                                    (at.x + at.w - 44.0, at.y + at.h),
-                                ));
-                            }
-                        } else {
-                            ui.node("actions-slot", Node::column().w_px(44.0).h_px(44.0));
-                        }
-                    },
-                );
-                ui.row(
-                    Node::row()
-                        .w(Size::Grow)
-                        .h_px(region)
-                        .justify(Justify::Center)
-                        .padding(Edges::ZERO.t(4.0)),
-                    |ui| {
-                        artwork(
-                            ui,
-                            catalog,
-                            player,
-                            player.current_id.and_then(|id| catalog.row_index(id)),
-                            art_size,
-                        );
-                    },
-                );
-                ui.column(
-                    Node::column()
-                        .w(Size::Grow)
-                        .h(Size::Grow)
-                        .padding(Edges::new(16.0, 16.0, 16.0, 10.0)),
-                    |ui| {
-                        let info = ui.node(
-                            "title-row",
-                            Node::row()
-                                .w(Size::Grow)
-                                .h_px(50.6)
-                                .gap(12.0)
-                                .align(Align::Start),
-                        );
-                        ui.within(&info, &mut |ui| {
-                            let names = container(
-                                ui,
-                                "names",
-                                Axis::Column,
-                                Size::Grow,
-                                Size::Fit,
-                                &PAPER_FILL,
-                            );
-                            ui.within(&names, &mut |ui| {
+                        ui.within(&names, &mut |ui| {
+                            let names = ui.view_of("song-names", &crate::motion::always(), |ui| {
                                 let title = ui.node(
                                     "title",
                                     Node::column()
@@ -884,157 +883,137 @@ fn expanded(
                                     );
                                 }
                             });
-                            if now::favorite_button(ui, favorite)
-                                && let Some((song, on)) = favorite
-                            {
-                                *intent = Some(Intent::SetFavorite { song, on: !on });
-                            }
-                        });
-                        spacer(ui, "clock-gap", 14.0);
-                        ui.row(
-                            Node::row().w(Size::Grow).h_px(72.0).align(Align::End),
-                            |ui| {
-                                matrix_clock(ui, position.max(0.0) as u64, 72.0, INK);
-                                ui.node("flex", Node::DEFAULT.w(Size::Grow));
-                                ui.column(
-                                    Node::column()
-                                        .w_px(80.0)
-                                        .h(Size::Fit)
-                                        .gap(2.0)
-                                        .align(Align::End)
-                                        .padding(Edges::ZERO.b(2.0)),
-                                    |ui| {
-                                        if let Some(info) = player.info {
-                                            ui.label(&info.summary, MONO_DIM);
-                                        }
-                                        small_clock(
-                                            ui,
-                                            "remaining",
-                                            (player.duration - position).max(0.0) as u64,
-                                            true,
-                                            50.0,
-                                            SECONDARY,
-                                        );
-                                    },
-                                );
-                            },
-                        );
-                        spacer(ui, "seek-gap", 14.0);
-                        seek(ui, player, position, intent);
-                        spacer(ui, "seek-times-gap", 6.0);
-                        ui.row(Node::row().w(Size::Grow).h_px(15.4), |ui| {
-                            let style = MONO_11.color(SECONDARY);
-                            let start = ui.label("0:00", style);
-                            ui.a11y_name(&start, "Start time");
-                            ui.a11y_number(&start, 0.0, 0.0, f64::MAX, 1.0)
-                                .expect("valid start time");
-                            ui.node("flex", Node::DEFAULT.w(Size::Grow));
-                            let seconds = player.duration.max(0.0) as u64;
-                            let total = ui.label_fmt(
-                                format_args!("{}:{:02}", seconds / 60, seconds % 60),
-                                style,
+                            crate::motion::song(
+                                ui,
+                                &names,
+                                player.current_id.unwrap_or(0),
+                                catalog,
                             );
-                            ui.a11y_name(&total, "Duration");
-                            ui.a11y_number(&total, seconds as f64, 0.0, f64::MAX, 1.0)
-                                .expect("valid duration");
                         });
-                        spacer(ui, "modes-gap", 14.0);
-                        ui.row(
-                            Node::row()
-                                .w(Size::Grow)
-                                .h_px(48.0)
-                                .gap(2.0)
-                                .pad(2.0)
-                                .look(SELECTED_FILL),
-                            |ui| {
-                                if ui
-                                    .button(
-                                        "shuffle",
-                                        "Shuffle",
-                                        &MODE_KEY
-                                            .icon(icon_sized(Icon::Shuffle, 16.0))
-                                            .selected(player.shuffled),
-                                    )
-                                    .clicked
-                                {
-                                    *intent = Some(Intent::Shuffle);
-                                }
-                                let (label, icon) = if player.repeat == RepeatMode::One {
-                                    ("One", Icon::RepeatOne)
-                                } else {
-                                    ("Repeat", Icon::Repeat)
-                                };
-                                let repeat = MODE_KEY
-                                    .icon(icon_sized(icon, 16.0))
-                                    .selected(player.repeat != RepeatMode::None)
-                                    .name(transport::REPEAT_NAMES[player.repeat as usize]);
-                                if ui.button("repeat", label, &repeat).clicked {
-                                    *intent = Some(Intent::Repeat);
-                                }
-                                let count = catalog
-                                    .queue
-                                    .as_ref()
-                                    .map_or("0", |queue| queue.count.as_str());
-                                if ui
-                                    .button(
-                                        "queue",
-                                        "up next",
-                                        &MODE_KEY
-                                            .icon(icon_sized(Icon::Queue, 16.0))
-                                            .gap(4.0)
-                                            .detail(count)
-                                            .name("Show full queue"),
-                                    )
-                                    .clicked
-                                {
-                                    *intent = Some(Intent::ShowQueue);
-                                }
-                            },
-                        );
-                        if !player.message.is_empty() {
-                            ui.label(player.message, SMALL_NOTE);
-                        }
-                    },
-                );
-                // Swift `WavePlaybackKeys`: prev / play / next fill an 86 pt bar.
-                ui.row(
-                    Node::row()
-                        .w(Size::Grow)
-                        .h_px(86.0)
-                        .gap(2.0)
-                        .padding(Edges::new(2.0, 2.0, 2.0, 0.0))
-                        .look(SELECTED_FILL),
-                    |ui| {
-                        let key = ((size.0 - 8.0) / 3.0).max(1.0);
-                        if ui
-                            .icon_button(
-                                "previous",
-                                icon_sized(Icon::Previous, 28.0),
-                                "Previous",
-                                &icon_key(key, 84.0).look(&PLAY_KEY_LOOKS),
-                            )
-                            .clicked
+                        if now::favorite_button(ui, favorite)
+                            && let Some((song, on)) = favorite
                         {
-                            *intent = Some(Intent::Previous);
+                            *intent = Some(Intent::SetFavorite { song, on: !on });
                         }
-                        play(ui, player, (key, 84.0), 28.0, intent);
-                        if ui
-                            .icon_button(
-                                "next",
-                                icon_sized(Icon::Next, 28.0),
-                                "Next",
-                                &icon_key(key, 84.0).look(&PLAY_KEY_LOOKS),
-                            )
-                            .clicked
-                        {
-                            *intent = Some(Intent::Next);
-                        }
-                    },
-                );
-            });
-        })
-        .open;
-    if !open && intent.is_none() {
+                    });
+                    spacer(ui, "clock-gap", 14.0);
+                    ui.row(
+                        Node::row().w(Size::Grow).h_px(72.0).align(Align::End),
+                        |ui| {
+                            matrix_clock(ui, position.max(0.0) as u64, 72.0, INK);
+                            ui.node("flex", Node::DEFAULT.w(Size::Grow));
+                            ui.column(
+                                Node::column()
+                                    .w_px(80.0)
+                                    .h(Size::Fit)
+                                    .gap(2.0)
+                                    .align(Align::End)
+                                    .padding(Edges::ZERO.b(2.0)),
+                                |ui| {
+                                    small_clock(
+                                        ui,
+                                        "remaining",
+                                        (player.duration - position).max(0.0) as u64,
+                                        true,
+                                        50.0,
+                                        SECONDARY,
+                                    );
+                                },
+                            );
+                        },
+                    );
+                    spacer(ui, "seek-gap", 14.0);
+                    seek(ui, player, position, intent);
+                    spacer(ui, "modes-gap", 14.0);
+                    ui.row(
+                        Node::row()
+                            .w(Size::Grow)
+                            .h_px(48.0)
+                            .gap(2.0)
+                            .pad(2.0)
+                            .look(SELECTED_FILL),
+                        |ui| {
+                            if ui
+                                .button(
+                                    "shuffle",
+                                    "Shuffle",
+                                    &MODE_KEY
+                                        .icon(icon_sized(Icon::Shuffle, 16.0))
+                                        .selected(player.shuffled),
+                                )
+                                .clicked
+                            {
+                                *intent = Some(Intent::Shuffle);
+                            }
+                            let (label, icon) = if player.repeat == RepeatMode::One {
+                                ("One", Icon::RepeatOne)
+                            } else {
+                                ("Repeat", Icon::Repeat)
+                            };
+                            let repeat = MODE_KEY
+                                .icon(icon_sized(icon, 16.0))
+                                .selected(player.repeat != RepeatMode::None)
+                                .name(transport::REPEAT_NAMES[player.repeat as usize]);
+                            if ui.button("repeat", label, &repeat).clicked {
+                                *intent = Some(Intent::Repeat);
+                            }
+                            if ui
+                                .button(
+                                    "queue",
+                                    "Up next",
+                                    &MODE_KEY
+                                        .icon(icon_sized(Icon::Queue, 16.0))
+                                        .name("Show full queue"),
+                                )
+                                .clicked
+                            {
+                                *intent = Some(Intent::ShowQueue);
+                            }
+                        },
+                    );
+                    if !player.message.is_empty() {
+                        ui.label(player.message, SMALL_NOTE);
+                    }
+                },
+            );
+            // Swift `WavePlaybackKeys`: prev / play / next fill an 86 pt bar.
+            ui.row(
+                Node::row()
+                    .w(Size::Grow)
+                    .h_px(86.0)
+                    .gap(2.0)
+                    .padding(Edges::new(2.0, 2.0, 2.0, 0.0))
+                    .look(SELECTED_FILL),
+                |ui| {
+                    let key = ((size.0 - 8.0) / 3.0).max(1.0);
+                    if ui
+                        .icon_button(
+                            "previous",
+                            icon_sized(Icon::Previous, 28.0),
+                            "Previous",
+                            &icon_key(key, 84.0).look(&PLAY_KEY_LOOKS),
+                        )
+                        .clicked
+                    {
+                        *intent = Some(Intent::Previous);
+                    }
+                    play(ui, player, (key, 84.0), 28.0, intent);
+                    if ui
+                        .icon_button(
+                            "next",
+                            icon_sized(Icon::Next, 28.0),
+                            "Next",
+                            &icon_key(key, 84.0).look(&PLAY_KEY_LOOKS),
+                        )
+                        .clicked
+                    {
+                        *intent = Some(Intent::Next);
+                    }
+                },
+            );
+        });
+    });
+    if !open.open && intent.is_none() {
         *intent = Some(Intent::TogglePlayer);
     }
 }
@@ -1293,6 +1272,11 @@ mod tests {
             frame(&mut ui, &catalog, &state, &player, 0.0, 390.0, 11.5),
             Some(Intent::Navigate(Route::Albums))
         );
+        // From another tab it returns to the library page last open.
+        assert_eq!(state.library, Route::Albums);
+        state.apply(Intent::Navigate(Route::Artist(0)));
+        state.apply(Intent::Navigate(Route::Files));
+        assert_eq!(state.library, Route::Artists);
         click(&mut ui, "Lists");
         assert_eq!(
             frame(&mut ui, &catalog, &state, &player, 0.0, 390.0, 12.0),
@@ -1689,7 +1673,6 @@ mod tests {
             );
         }
         for (label, action) in [
-            ("Shuffle", crate::PageAction::Shuffle),
             ("Play next", crate::PageAction::PlayNext),
             ("Add to queue", crate::PageAction::AddToQueue),
         ] {
@@ -2211,10 +2194,6 @@ mod tests {
         let mut ui = crate::test_ui(Platform::Apple, Some(18), &[crate::FONT, crate::MONO]);
         ui.set_a11y(true);
         let mut state = songs_state();
-        let info = crate::now_info::NowInfo {
-            summary: "flac 96/24".into(),
-            ..Default::default()
-        };
         let player = PlayerView {
             current_id: Some(0),
             title: "Track 00000",
@@ -2222,7 +2201,6 @@ mod tests {
             context: "Weather Systems",
             initialized: true,
             duration: 240.0,
-            info: Some(&info),
             ..Default::default()
         };
         frame(&mut ui, &catalog, &state, &player, 61.0, 390.0, 1.0);
@@ -2247,8 +2225,6 @@ mod tests {
             "Elapsed time",
             "Remaining time",
             "Playback position",
-            "Start time",
-            "Duration",
             "Shuffle",
             "Repeat off",
             "Show full queue",
@@ -2468,6 +2444,7 @@ mod tests {
         {
             state.apply(Intent::Navigate(route));
             if route == Route::Songs {
+                state.apply(Intent::SortBy(Some((Sort::Title, true))));
                 state.apply(Intent::TogglePlayer);
             }
             for tick in 0..182 {
@@ -2575,11 +2552,13 @@ mod tests {
                     .find(|node| node.is_role(Role::TextField))
                     .expect("phone input");
                 let rect = field.rect;
+                // the page is still sliding in on the first frame
                 assert!(
-                    rect.x >= 0.0
-                        && rect.x + rect.w <= width
-                        && rect.y >= 59.0
-                        && rect.y + rect.h <= bottom,
+                    tick == 0
+                        || rect.x >= 0.0
+                            && rect.x + rect.w <= width
+                            && rect.y >= 59.0
+                            && rect.y + rect.h <= bottom,
                     "mode {mode}, width {width}, keyboard {bottom}: {rect:?}"
                 );
                 if tick >= 82 {
@@ -2639,8 +2618,10 @@ mod tests {
                 ui.ime().expect("results keep native IME active").rect,
                 editor
             );
-            let tab = rect_of(&ui, Role::Tab, "Find");
-            assert_eq!(tab.y + tab.h, 508.0);
+            assert!(
+                !ui.a11y_nodes().iter().any(|node| node.is_role(Role::Tab)),
+                "the keyboard takes the tab bar's place"
+            );
         }
     }
 
@@ -2651,7 +2632,10 @@ mod tests {
         state.apply(Intent::Navigate(Route::Find));
         state.apply(Intent::Search(Query::new("Track").unwrap()));
         catalog.project(state.request(&catalog).unwrap(), (0..20).collect());
-        let player = PlayerView::default();
+        let player = PlayerView {
+            current_id: Some(0),
+            ..Default::default()
+        };
         let mut ui = crate::test_ui(Platform::Apple, Some(18), &[crate::FONT, crate::MONO]);
         ui.set_a11y(true);
         let mut time = 0.0;
@@ -2680,8 +2664,6 @@ mod tests {
             (810.0, valid),
         ] {
             draw(&mut ui, &state, bottom, flags);
-            let nav = rect_of(&ui, Role::Tab, "Find");
-            let mini = rect_of(&ui, Role::Button, "Open Now Playing");
             let list = ui
                 .a11y_nodes()
                 .iter()
@@ -2689,9 +2671,15 @@ mod tests {
                 .unwrap()
                 .rect;
             let menu = rect_of(&ui, Role::Menu, "Song actions");
-            assert_eq!(nav.y + nav.h, bottom);
-            assert_eq!(mini.y + mini.h + 3.0, nav.y);
-            assert_eq!(list.y + list.h, mini.y);
+            if bottom < 810.0 {
+                assert_eq!(list.y + list.h, bottom);
+            } else {
+                let nav = rect_of(&ui, Role::Tab, "Find");
+                let mini = rect_of(&ui, Role::Button, "Open Now Playing");
+                assert_eq!(nav.y + nav.h, bottom);
+                assert_eq!(mini.y + mini.h + 3.0, nav.y);
+                assert_eq!(list.y + list.h, mini.y);
+            }
             assert!(
                 menu.y >= 59.0 && menu.y + menu.h <= bottom,
                 "{menu:?} at {bottom}"
@@ -2731,7 +2719,7 @@ mod tests {
                 .rect
         };
         let caption = rect_of(Role::Label, "Find");
-        let chip = rect_of(Role::CheckBox, "flac");
+        let chip = rect_of(Role::CheckBox, "offline");
         let clear = rect_of(Role::Button, "Clear");
         assert_eq!((chip.h, clear.w, clear.h), (32.0, 44.0, 44.0));
         // 20 pt top pad, 21 pt caption, 56 pt field (its 1.5 pt rule over its foot, as Swift's overlay), 12 pt gap.
@@ -3347,13 +3335,17 @@ mod tests {
             if !link.is_empty() {
                 assert!(has(&ui, Role::Button, link), "album artist link");
             }
-            // an empty list's keys are disabled (they play nothing), so a press on them is ignored
+            // an empty list says how songs get here where its keys would be
             let empty = route == Route::Collection(lists - 1);
+            assert_eq!(has(&ui, Role::Button, "Play"), !empty);
             for (name, want) in [
                 ("Back", Some(Intent::Back)),
-                ("Play", (!empty).then_some(Intent::PlayRow(0))),
-                ("Shuffle", (!empty).then_some(Intent::ShuffleCollection)),
-            ] {
+                ("Play", Some(Intent::PlayRow(0))),
+                ("Shuffle", Some(Intent::ShuffleCollection)),
+            ]
+            .into_iter()
+            .take(if empty { 1 } else { 3 })
+            {
                 click(&mut ui, name);
                 assert_eq!(idle(&mut ui, &c, &state, t), want, "{name} on {route:?}");
                 t += 1.0;
@@ -3622,7 +3614,7 @@ mod tests {
             assert_eq!(
                 (behind.x, behind.y),
                 (r.x, r.y),
-                "the blurred backdrop leaves the page in place"
+                "the menu leaves the page in place"
             );
             state.apply(Intent::CloseSongMenu);
             idle(&mut ui, &c, &state, t + 1.0);

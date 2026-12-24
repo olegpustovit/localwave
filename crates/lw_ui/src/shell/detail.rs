@@ -4,7 +4,7 @@
 //! (+ Keep offline on albums) keys; the artist page adds its album grid (180-point cards, 20/28-point
 //! gaps, prepared per artist) before the scoped song table. Albums add Swift's mono format line after the
 //! summary and, once the library worker resolved it, an underlined "Folder:" link that opens that Files folder.
-use super::compact::list::{PLAY_KEY, PLAY_PRIMARY, offline_key};
+use super::compact::list::{Offline, PLAY_KEY, PLAY_PRIMARY, offline_key};
 use super::*;
 use lw_core::context::PlaybackContext;
 
@@ -132,15 +132,14 @@ pub(super) fn header(
         Route::Artist(index) => catalog.artist_albums.get(index).map_or(&[], Vec::as_slice),
         _ => &[],
     };
-    // Albums are small; the artist page has no kept state.
     let folder = group.folder.is_some();
-    let kept =
-        album && !group.rows.is_empty() && group.rows.iter().all(|&row| catalog.row(row).pinned);
+    // Albums are small; the artist page has no kept state.
+    let offline = album.then(|| Offline::of(catalog, group, &player.downloads));
     let revision = crate::hash((
         state.revision,
         std::sync::Arc::as_ptr(&catalog.library) as usize,
         width.to_bits(),
-        kept,
+        player.downloads,
         folder,
         player.artwork.map_or(0, crate::artwork::Images::revision),
     ));
@@ -180,7 +179,7 @@ pub(super) fn header(
                             }),
                     );
                     ui.within(&root, &mut |ui| {
-                        header_body(ui, catalog, player, group, album, kept, width, intent);
+                        header_body(ui, catalog, player, group, offline, width, intent);
                     });
                     if !cards.is_empty() {
                         album_grid(ui, catalog, player, cards, width, intent);
@@ -197,11 +196,11 @@ fn header_body(
     catalog: &Catalog,
     player: &PlayerView<'_>,
     group: &crate::catalog::Collection,
-    album: bool,
-    kept: bool,
+    offline: Option<Offline>,
     width: f32,
     intent: &mut Option<Intent>,
 ) {
+    let album = offline.is_some();
     if album {
         let size = art_size(width);
         let art = container(
@@ -254,21 +253,7 @@ fn header_body(
                 }
             }
             spacer(ui, "summary-gap", if album { 12.0 } else { 6.0 });
-            if album && !group.format.is_empty() {
-                // Swift: "2019 · 8 songs · 37 min · " in the text face, then the format in mono.
-                let row = container(
-                    ui,
-                    "summary",
-                    Axis::Row,
-                    Size::Grow,
-                    Size::Px(18.2),
-                    &PAPER_FILL,
-                );
-                ui.within(&row, &mut |ui| {
-                    ui.label(&group.lead, CAPTION);
-                    ui.label(&group.format, MONO_DIM.grow());
-                });
-            } else {
+            {
                 ui.label(&group.summary, if album { SUMMARY } else { ARTIST_SUMMARY });
             }
             if let Some(target) = &group.folder {
@@ -289,8 +274,7 @@ fn header_body(
                 keys(
                     ui,
                     group,
-                    true,
-                    kept,
+                    offline,
                     ALBUM_KEYS.min((width - 64.0).max(1.0)),
                     intent,
                 );
@@ -301,8 +285,7 @@ fn header_body(
         keys(
             ui,
             group,
-            false,
-            false,
+            None,
             if stacked(width) {
                 (width - 64.0).max(1.0)
             } else {
@@ -317,8 +300,7 @@ fn header_body(
 fn keys(
     ui: &mut Ui,
     group: &crate::catalog::Collection,
-    album: bool,
-    kept: bool,
+    offline: Option<Offline>,
     width: f32,
     intent: &mut Option<Intent>,
 ) {
@@ -348,14 +330,8 @@ fn keys(
         {
             *intent = Some(Intent::ShuffleCollection);
         }
-        if album
-            && ui
-                .button(
-                    "keep-offline",
-                    if kept { "Kept offline" } else { "Keep offline" },
-                    &offline_key(kept).disabled(!enabled),
-                )
-                .clicked
+        if let Some(offline) = offline
+            && offline_key(ui, offline, enabled)
         {
             *intent = Some(Intent::Page(crate::PageAction::KeepOffline));
         }
@@ -463,7 +439,7 @@ mod tests {
         ]);
         let library = &catalog.library;
         assert_eq!(library.albums[0].summary, "2019 · 2 songs · 48 min");
-        assert_eq!(library.albums[1].summary, "2019 · 1 songs · 0 min");
+        assert_eq!(library.albums[1].summary, "2019 · 1 song · 0 min");
         assert_eq!(library.artists[0].summary, "2 albums · 3 songs");
         assert_eq!(library.all.as_ref().unwrap().summary, "");
     }

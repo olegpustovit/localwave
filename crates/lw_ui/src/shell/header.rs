@@ -277,6 +277,15 @@ pub(super) fn compact_find(
                             .and(catalog.view.as_ref())
                             .and_then(|view| view.find.as_ref())
                         {
+                            let label = if catalog
+                                .view
+                                .as_ref()
+                                .is_some_and(|view| view.collection.rows.is_empty())
+                            {
+                                "Nothing found"
+                            } else {
+                                &summary.label
+                            };
                             // Swift's `sectionLabel`: 20 above (find_tokens' 12-point tail and 8), the 18.2-point line, 8 under. Swift has no
                             // visible Select (an accessibility action only); its 44-point key centres on the line without moving it
                             spacer(ui, "songs-gap", 8.0);
@@ -284,7 +293,7 @@ pub(super) fn compact_find(
                                 Node::row().align(Align::Center).w(Size::Grow).h_px(18.2),
                                 |ui| {
                                     ui.column(Node::column().w(Size::Grow).h(Size::Fit), |ui| {
-                                        ui.label(&summary.label, SECTION_CAPTION);
+                                        ui.label(label, SECTION_CAPTION);
                                     });
                                     if super::compact::list::select_for_assistive(ui) {
                                         *intent = Some(Intent::SelectMode(true));
@@ -302,7 +311,7 @@ pub(super) fn compact_find(
 
 /// "Search spans every source..." with Swift's bold filter examples, wrapped to the page width.
 fn hint(ui: &mut Ui, width: f32) {
-    const TEXT: &str = "Search spans every source, including folders that are not in an album. Add a word like flac or cloud to filter.";
+    const TEXT: &str = "Search spans every source, including folders that are not in an album. Add offline or unplayed to filter.";
     let bold = |word: &str| {
         let start = TEXT.find(word).unwrap_or(0) as u32;
         pxui::TextSpan {
@@ -312,7 +321,7 @@ fn hint(ui: &mut Ui, width: f32) {
             ..Default::default()
         }
     };
-    let spans = [bold("flac"), bold("cloud")];
+    let spans = [bold("offline"), bold("unplayed")];
     const HINT: Label = Label::BODY.line_height(19.6).wrap();
     let height = ui
         .text_service()
@@ -380,7 +389,7 @@ pub(super) fn find_tokens(
     width: f32,
     intent: &mut Option<Intent>,
 ) {
-    const TOKENS: [&str; 5] = ["flac", "cloud", "offline", "year:2019", "unplayed"];
+    const TOKENS: [&str; 2] = ["offline", "unplayed"];
     let revision = crate::hash((state.query_revision, width.to_bits()));
     ui.id("find-tokens", |ui| {
         ui.column(Node::column().w_px(width), |ui| {

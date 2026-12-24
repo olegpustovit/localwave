@@ -118,19 +118,20 @@ mod tests {
                         Signal::Mono if dark => [0xed; 3],
                         Signal::Mono => [0x11; 3],
                     };
-                    // the theme files' part looks reach the app: the popup and table heading hairlines
+                    // the theme files' part looks reach the app: the popup's ink edge and the table heading hairlines
                     let line = if dark {
                         pxui::geom::Rgba::rgb(0x26, 0x26, 0x26)
                     } else {
                         pxui::geom::Rgba::rgb(0xda, 0xda, 0xda)
                     };
+                    let ink = if dark { 0xed } else { 0x11 };
                     assert_eq!(
                         (
                             ui.theme().popup.idle.border,
                             ui.theme().table_head.idle.border,
                             ui.theme().table_head.hover.border
                         ),
-                        (line, line, line)
+                        (pxui::geom::Rgba::rgb(ink, ink, ink), line, line)
                     );
                     let accent = ui.tokens().accent;
                     assert_eq!([accent.r, accent.g, accent.b], expected);

@@ -72,7 +72,6 @@ pub struct Row<'a> {
     pub album: &'a str,
     pub album_artist: &'a str,
     pub format: &'a str,
-    pub format_key: &'a str,
     pub track_number: Option<i64>,
     pub track_label: &'a str,
     pub source_id: Option<i64>,
@@ -82,8 +81,6 @@ pub struct Row<'a> {
     /// Swift's compact second line, "Artist · Album".
     pub subtitle: &'a str,
     /// Swift's album-row detail, "12.3 MB" (or "Size unknown"), and its in-cloud variant.
-    pub file_note: &'a str,
-    pub cloud_note: &'a str,
     pub duration: &'a str,
     pub seconds: Option<f64>,
     pub release_year: Option<i64>,
@@ -95,11 +92,17 @@ pub struct Row<'a> {
     /// Its source needs reconnecting (Swift's "blocked" state: a reachable copy is not on this device).
     pub blocked: bool,
 }
+impl Row<'_> {
+    /// Whether the song's file is worth a mark on a phone, where no heading explains one: on its way, failed or out of reach.
+    pub(crate) fn marked(&self) -> bool {
+        self.blocked || matches!(self.state, FileState::CopyPending | FileState::Failed)
+    }
+}
 
 #[derive(Clone)]
 struct StoredRow {
     id: i64,
-    labels: [Range<usize>; 12],
+    labels: [Range<usize>; 9],
     favorite: bool,
     track_number: Option<i64>,
     source_id: Option<i64>,
@@ -110,8 +113,6 @@ struct StoredRow {
     seconds: Option<f64>,
     release_year: Option<i64>,
     has_format: bool,
-    sample_rate: Option<f64>,
-    bit_depth: Option<i64>,
     cover_art: usize,
     file_size: u64,
 }
@@ -142,9 +143,6 @@ pub struct Collection {
     pub count: String,
     /// Swift's album/artist detail line, prepared with the collection; empty elsewhere.
     pub summary: String,
-    /// Albums: `summary` + " · " and Swift's "flac · 44.1 kHz · 16 bit" (first track); empty when unknown.
-    pub lead: String,
-    pub format: String,
     /// Albums: the source folder of the first track, prepared on the library worker.
     pub folder: Option<AlbumFolder>,
     pub rows: Vec<usize>,
@@ -225,8 +223,6 @@ pub struct Library {
     pub album_count: String,
     pub artist_count: String,
     /// Swift's compact Library header lines, "11 albums · 2.3 GB" and "from 4 sources".
-    pub totals_label: String,
-    pub sources_label: String,
     /// Library album indices per artist (same order as `artists`), for the compact artist page.
     pub artist_albums: Vec<Vec<usize>>,
     pub artist_table: Option<Arc<ArtistTable>>,
@@ -278,6 +274,10 @@ impl Library {
         let mut covers = HashMap::new();
         for mut song in songs {
             let Some(id) = song.id else { continue };
+            // a finished copy is on this device wherever its source keeps the original
+            if song.file_state == FileState::Copied {
+                song.source_availability = Some(FileAvailability::OnDevice);
+            }
             let index = out.rows.len();
             added.push(if song.created_at.is_finite() {
                 song.created_at
@@ -301,8 +301,7 @@ impl Library {
                 .filter(|value| *value < i64::MAX as f64)
                 .map(|value| value as u64);
             let has_format = song.file_extension.is_some();
-            let format_key = song.file_extension.unwrap_or_default();
-            let format = format_key.to_lowercase();
+            let format = song.file_extension.unwrap_or_default().to_lowercase();
             let track = song
                 .track_number
                 .map_or_else(String::new, |number| number.to_string());
@@ -319,11 +318,6 @@ impl Library {
                 Some((_, name)) => format!("{name} needs reconnecting"),
                 None => format!("{} · {}", song.artist, song.album),
             };
-            let file_note = song.file_size.map_or_else(
-                || "Size unknown".to_owned(),
-                |bytes| format!("{:.1} MB", bytes as f64 / 1_048_576.0),
-            );
-            let cloud_note = format!("{file_note} · in cloud");
             let labels = [
                 &song.title,
                 &song.artist,
@@ -331,12 +325,9 @@ impl Library {
                 &format,
                 &duration,
                 &song.album_artist,
-                &format_key,
                 &track,
                 &actions_label,
                 &subtitle,
-                &file_note,
-                &cloud_note,
             ]
             .map(|text| {
                 let start = out.labels.len();
@@ -374,8 +365,6 @@ impl Library {
                 seconds: seconds_value,
                 release_year: song.release_year,
                 has_format,
-                sample_rate: song.sample_rate,
-                bit_depth: song.bit_depth,
                 cover_art,
                 file_size: song.file_size.unwrap_or(0).max(0) as u64,
             });
@@ -487,7 +476,6 @@ impl Library {
             })
             .collect();
         out.song_count = out.rows.len().to_string();
-        out.totals_label = format!("{} albums · {}", out.albums.len(), out.size_label);
         out.set_source_count(0);
         out.sources = None;
         out.album_count = out.albums.len().to_string();
@@ -532,7 +520,6 @@ impl Library {
     /// Worker-prepared labels include empty sources as in the Swift library model.
     pub fn set_source_count(&mut self, count: usize) {
         self.sources = Some(count);
-        self.sources_label = format!("from {count} sources");
         self.library_subtitle = format!(
             "{} songs across {count} sources · {}",
             self.song_count, self.size_label
@@ -571,12 +558,9 @@ impl Library {
             format,
             duration,
             album_artist,
-            format_key,
             track_label,
             actions_label,
             subtitle,
-            file_note,
-            cloud_note,
         ] = row
             .labels
             .each_ref()
@@ -588,13 +572,10 @@ impl Library {
             album,
             album_artist,
             format,
-            format_key,
             track_number: row.track_number,
             track_label,
             actions_label,
             subtitle,
-            file_note,
-            cloud_note,
             source_id: row.source_id,
             availability: row.availability,
             pinned: row.pinned,
@@ -650,11 +631,11 @@ impl Library {
         };
         let summary = match &context {
             PlaybackContext::Album { .. } => format!(
-                "{}{} songs · {} min",
+                "{}{} · {} min",
                 rows.first()
                     .and_then(|index| self.rows[*index].release_year)
                     .map_or_else(String::new, |year| format!("{year} · ")),
-                rows.len(),
+                songs(rows.len()),
                 (seconds() / 60.0).round()
             ),
             PlaybackContext::Artist(_) => {
@@ -671,53 +652,29 @@ impl Library {
                     })
                     .collect();
                 format!(
-                    "{} album{} · {} songs",
+                    "{} album{} · {}",
                     albums.len(),
                     if albums.len() == 1 { "" } else { "s" },
-                    rows.len()
+                    songs(rows.len())
                 )
             }
-            PlaybackContext::Automatic(_) => format!("{} songs · updates itself", rows.len()),
+            PlaybackContext::Automatic(_) => songs(rows.len()),
             PlaybackContext::Playlist { .. } => {
-                format!("{} songs · {} min", rows.len(), (seconds() / 60.0).round())
+                format!("{} · {} min", songs(rows.len()), (seconds() / 60.0).round())
             }
             _ => String::new(),
         };
-        let format = match (&context, rows.first().map(|index| &self.rows[*index])) {
-            (PlaybackContext::Album { .. }, Some(first)) => {
-                let mut parts = Vec::with_capacity(3);
-                if first.has_format {
-                    parts.push(self.row(rows[0]).format.to_lowercase());
-                }
-                if let Some(rate) = first.sample_rate {
-                    parts.push(format!("{} kHz", crate::now_info::general(rate / 1000.0)));
-                }
-                if let Some(bits) = first.bit_depth {
-                    parts.push(format!("{bits} bit"));
-                }
-                parts.join(" · ")
-            }
-            _ => String::new(),
-        };
-        let lead = if format.is_empty() {
-            String::new()
-        } else {
-            format!("{summary} · ")
-        };
-        // Swift's desktop list heading line (`waveMinutesLabel`): its minutes, "· updates itself" on an automatic list
+        // Swift's desktop list heading line (`waveMinutesLabel`): its minutes
         let subtitle = match &context {
-            PlaybackContext::Automatic(_) => {
-                format!("{} min · updates itself", (seconds() / 60.0).round())
+            PlaybackContext::Automatic(_) | PlaybackContext::Playlist { .. } => {
+                format!("{} min", (seconds() / 60.0).round())
             }
-            PlaybackContext::Playlist { .. } => format!("{} min", (seconds() / 60.0).round()),
             _ => subtitle.to_owned(),
         };
         let (letters, starts) = section_index(rows.iter().map(|&index| self.row(index).title));
         Collection {
             key,
             summary,
-            lead,
-            format,
             folder: None,
             letters,
             starts,
@@ -778,7 +735,7 @@ impl FindSummary {
         eligible: Arc<[i64]>,
         pinned: bool,
     ) -> Self {
-        let mut summary = format!("{count} songs");
+        let mut summary = songs(count);
         if albums > 0 {
             summary.push_str(&format!(" · {albums} albums"));
         }
@@ -806,6 +763,11 @@ impl Deref for Catalog {
         &self.library
     }
 }
+/// "1 song", "2 songs".
+pub fn songs(count: usize) -> String {
+    format!("{count} song{}", if count == 1 { "" } else { "s" })
+}
+
 impl Catalog {
     pub fn new(songs: Vec<Song>) -> Self {
         Self::with_blocked(songs, &[])
@@ -1225,34 +1187,11 @@ mod tests {
         assert_eq!(ids, [1, 2, 3]);
     }
     #[test]
-    fn album_collection_prepares_swift_format_line_from_the_first_track() {
-        let library = super::Library::new(vec![
-            Song {
-                id: Some(1),
-                artist: "A".into(),
-                album: "B".into(),
-                file_extension: Some("FLAC".into()),
-                sample_rate: Some(44100.0),
-                bit_depth: Some(16),
-                ..Default::default()
-            },
-            Song {
-                id: Some(2),
-                artist: "A".into(),
-                album: "C".into(),
-                ..Default::default()
-            },
-        ]);
-        let by_title = |title: &str| {
-            library
-                .albums
-                .iter()
-                .find(|album| album.title == title)
-                .unwrap()
-        };
-        assert_eq!(by_title("B").format, "flac · 44.1 kHz · 16 bit");
-        assert_eq!(by_title("B").lead, "1 songs · 0 min · ");
-        assert!(by_title("C").format.is_empty() && by_title("C").lead.is_empty());
+    fn counts_agree_with_their_noun() {
+        assert_eq!(
+            [0, 1, 2].map(super::songs),
+            ["0 songs", "1 song", "2 songs"]
+        );
     }
     #[test]
     fn table_font_widths_match_coretext_reference_faces_and_weights() {
@@ -1468,11 +1407,6 @@ mod tests {
         assert_eq!(catalog.albums.len(), 100);
         assert_eq!(catalog.artists.len(), 10);
         assert_eq!(catalog.row(0).duration, "1:30");
-        // Swift's album-row detail: no size on the song, so it says so.
-        assert_eq!(
-            (catalog.row(0).file_note, catalog.row(0).cloud_note),
-            ("Size unknown", "Size unknown · in cloud")
-        );
         assert_eq!(catalog.collections[0].ids.len(), 5000);
         assert_eq!(catalog.collections[1].ids.len(), 24);
         for group in catalog
