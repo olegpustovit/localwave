@@ -7,6 +7,7 @@ What changed:
 - Text fields have the iOS menu: long-press for Cut, Copy, Paste and Select.
 - The server password is hidden while you type it.
 - Less on screen: no file types or kHz, shorter menus with bigger rows, a shorter Settings page. On the Mac, the Format column is gone from Songs.
+- Text is drawn slightly heavier, closer to how macOS draws it.
 
 Please try: keep an album offline on your home network, edit your server, paste a password, and tell us anything that feels slow, jumpy or still.
 
