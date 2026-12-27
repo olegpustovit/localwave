@@ -94,6 +94,7 @@ pub struct ShellState {
     song_deal: std::cell::RefCell<songs::Deal>,
     /// The songs list's heading: its sort (written from the applied sort before each build) and laid-out widths.
     song_table: std::cell::RefCell<pxui::TableState>,
+    song_sort_keys: std::cell::Cell<[i64; 8]>,
     /// The desktop folder table's widths and rows (their flags written per files snapshot, cleared by a files request).
     folder_table: std::cell::RefCell<pxui::TableState>,
     /// The folder table's column widths (Swift's `updateColumnMetrics`) and the files revision they were measured for.
@@ -235,6 +236,7 @@ impl Default for ShellState {
             song_rows: std::cell::RefCell::new(pxui::ListState::new()),
             song_live: std::cell::RefCell::new((Vec::new(), Vec::new())),
             song_table: std::cell::RefCell::new(pxui::TableState::new()),
+            song_sort_keys: std::cell::Cell::new([0; 8]),
             song_deal: std::cell::RefCell::default(),
             folder_table: std::cell::RefCell::new(pxui::TableState::new()),
             folder_counts: std::cell::Cell::new((0, 0)),

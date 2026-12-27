@@ -190,10 +190,17 @@ impl ColumnSlide {
     }
 }
 
-thread_local! {
-    static HEADING_SLIDE: std::cell::Cell<Option<ColumnSlide>> = const { std::cell::Cell::new(None) };
+#[derive(Clone, Copy)]
+struct HeadingContext {
+    slide: Option<ColumnSlide>,
+    sort_keys: [i64; 8],
 }
 
+thread_local! {
+    static HEADING_CONTEXT: std::cell::Cell<HeadingContext> = const {
+        std::cell::Cell::new(HeadingContext { slide: None, sort_keys: [0; 8] })
+    };
+}
 /// LocalWave's table heading (registered as `localwave-heading`): a song column's (`SONG_HEADING`) as below, a folder table's
 /// (`FOLDER_HEADING`, `files::heading_body`), any other the kit's built-in heading (U2b.4.36). The song heading is Swift's
 /// 12-point medium secondary heading wrapping at words, 32 points in on "#" and 8 on the others, 8 from the column's end, centred down
@@ -211,6 +218,11 @@ pub(super) fn heading_body(ui: &mut Ui, c: &pxui::bodies::TableHeadConfig) {
     let Some(&column) = Column::ALL.get(c.index) else {
         return;
     };
+    let mut context = HEADING_CONTEXT.get();
+    if column.sort().is_some() {
+        context.sort_keys[c.index] = c.node.box_key;
+        HEADING_CONTEXT.set(context);
+    }
     let left = if column == Column::Number { 32.0 } else { 8.0 };
     // 7 at the end: the heading row's 1-point separator follows the heading, a point narrower than its column (`heading_columns`)
     let layout = ui
@@ -271,7 +283,7 @@ pub(super) fn heading_body(ui: &mut Ui, c: &pxui::bodies::TableHeadConfig) {
     ui.set_node_layout(&copy, &Node::column().w_px(fit).h_px(height));
     // The column header already carries the sort label for accessibility.
     ui.paint_only_view(&copy);
-    if let Some(slide) = HEADING_SLIDE.get() {
+    if let Some(slide) = context.slide {
         slide.apply(ui, &copy, column);
     }
 }
@@ -520,7 +532,10 @@ pub(super) fn table(
                         // The heading reports a pending sort during the input frame. The applied sort still comes from the worker.
                         let heading = |ui: &mut Ui| {
                             ui.retain_palette_paint();
-                            let previous = HEADING_SLIDE.replace(column_slide);
+                            let previous = HEADING_CONTEXT.replace(HeadingContext {
+                                slide: column_slide,
+                                sort_keys: [0; 8],
+                            });
                             let h = ui.table_head(
                                 "song-columns",
                                 &columns,
@@ -543,7 +558,9 @@ pub(super) fn table(
                                     );
                                 });
                             }
-                            HEADING_SLIDE.set(previous);
+                            state
+                                .song_sort_keys
+                                .set(HEADING_CONTEXT.replace(previous).sort_keys);
                             if h.sorted {
                                 let by = table.sort.and_then(|(id, dir)| {
                                     Some((
@@ -554,8 +571,25 @@ pub(super) fn table(
                                 *intent = Some(Intent::SortBy(by));
                             }
                         };
-                        let heading_revision =
-                            (revision, applied, width.to_bits(), heading_height.to_bits());
+                        // PXUI paints a pending sort on activation, before the worker applies it.
+                        let activation = state
+                            .song_sort_keys
+                            .get()
+                            .into_iter()
+                            .any(|key| {
+                                key != 0
+                                    && ui
+                                        .box_of_key(Key::Resolved(key))
+                                        .is_some_and(|node| ui.signal(&node).clicked)
+                            })
+                            .then(|| ui.frame_index());
+                        let heading_revision = (
+                            revision,
+                            applied,
+                            activation,
+                            width.to_bits(),
+                            heading_height.to_bits(),
+                        );
                         let view = ui.view_of("song-heading", &heading_revision, heading);
                         ui.set_node_layout(&view, &Node::column().w_px(width).h_px(heading_height));
                         if detail {
@@ -676,5 +710,7 @@ pub(super) fn song_drop(ui: &mut Ui, target: &Handle) -> Option<(bool, i64)> {
 mod menu;
 pub(in crate::shell) use menu::NOW_MENU;
 pub(super) use menu::{LIST_ROWS, LISTS_MENU, MENU, NEW_LIST, list_rows, lists_over, popup};
+#[cfg(test)]
+mod sort_test;
 #[cfg(test)]
 mod tests;
