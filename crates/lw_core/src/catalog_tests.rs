@@ -361,7 +361,7 @@ fn imported_song_and_digest_roll_back_together_on_stale_paths_and_write_failures
     };
     repo.db.execute_batch("CREATE TRIGGER fail_import BEFORE UPDATE ON source_paths BEGIN SELECT RAISE(FAIL,'injected digest error'); END").unwrap();
     assert!(
-        repo.upsert_imported_song(&path, &song, &[1; 32], 100.0)
+        repo.upsert_imported_song(&path, &song, &[1; 32], 100.0, &Default::default(), None)
             .is_err()
     );
     assert_eq!(repo.song_count("").unwrap(), 0);
@@ -375,7 +375,7 @@ fn imported_song_and_digest_roll_back_together_on_stale_paths_and_write_failures
     );
     repo.db.execute_batch("DROP TRIGGER fail_import").unwrap();
     let saved = repo
-        .upsert_imported_song(&path, &song, &[1; 32], 100.0)
+        .upsert_imported_song(&path, &song, &[1; 32], 100.0, &Default::default(), None)
         .unwrap();
     repo.set_favorite(saved.id.unwrap(), true).unwrap();
     let list = repo.create_playlist("Preserve", 100.0).unwrap();
@@ -384,7 +384,7 @@ fn imported_song_and_digest_roll_back_together_on_stale_paths_and_write_failures
     song.title = "Updated".into();
     song.song_key = 2;
     let updated = repo
-        .upsert_imported_song(&path, &song, &[2; 32], 101.0)
+        .upsert_imported_song(&path, &song, &[2; 32], 101.0, &Default::default(), None)
         .unwrap();
     assert_eq!(updated.id, saved.id);
     assert_eq!(updated.is_favorite, 1);
@@ -399,7 +399,7 @@ fn imported_song_and_digest_roll_back_together_on_stale_paths_and_write_failures
     repo.clear_source_paths(source_id).unwrap();
     song.title = "Stale write".into();
     assert!(
-        repo.upsert_imported_song(&path, &song, &[3; 32], 102.0)
+        repo.upsert_imported_song(&path, &song, &[3; 32], 102.0, &Default::default(), None)
             .is_err()
     );
     assert_eq!(
@@ -469,6 +469,68 @@ fn creating_a_playlist_with_songs_is_atomic_and_keeps_first_occurrence_order() {
             .is_err()
     );
     assert_eq!(repo.playlists().unwrap(), [list]);
+}
+
+#[test]
+fn playlist_undo_restores_order_and_leaves_later_membership_changes_alone() {
+    let mut repo = LibraryRepository::open(":memory:").unwrap();
+    let songs: Vec<_> = (1..=4)
+        .map(|key| song(&mut repo, key, None).id.unwrap())
+        .collect();
+    let list = repo.create_playlist("List", 100.0).unwrap().id;
+    repo.add_playlist_songs(list, &songs[..3]).unwrap();
+    let (name, before, after) = repo
+        .edit_playlist_membership(list, &[songs[1]], false)
+        .unwrap();
+    assert_eq!(name, "List");
+    assert_eq!(before, songs[..3]);
+    assert_eq!(after, [songs[0], songs[2]]);
+    repo.undo_playlist_membership(list, &after, &before)
+        .unwrap();
+    let (_, restored, edited) = repo
+        .edit_playlist_membership(list, &songs[3..], true)
+        .unwrap();
+    assert_eq!(restored, before);
+    assert_eq!(edited, songs);
+    assert!(
+        repo.undo_playlist_membership(list, &after, &before)
+            .is_err()
+    );
+    assert_eq!(repo.playlist_songs(list).unwrap().len(), 4);
+}
+
+#[test]
+fn deleted_playlist_undo_preserves_identity_dates_and_order() {
+    let mut repo = LibraryRepository::open(":memory:").unwrap();
+    let one = song(&mut repo, 1, None).id.unwrap();
+    let two = song(&mut repo, 2, None).id.unwrap();
+    let id = repo.create_playlist("Original", 100.125).unwrap().id;
+    repo.add_playlist_songs(id, &[two, one]).unwrap();
+    let before = repo.rename_playlist(id, "Settled", 110.375).unwrap();
+    let deleted = repo.delete_playlist_with_undo(id).unwrap();
+    assert_eq!(repo.playlist(id).unwrap(), None);
+    assert_eq!(deleted.name, "Settled");
+    assert_eq!(repo.restore_deleted_playlist(deleted).unwrap(), 0);
+    assert_eq!(repo.playlist(id).unwrap(), Some(before));
+    assert_eq!(
+        repo.playlist_songs(id)
+            .unwrap()
+            .iter()
+            .filter_map(|s| s.id)
+            .collect::<Vec<_>>(),
+        [two, one]
+    );
+
+    let deleted = repo.delete_playlist_with_undo(id).unwrap();
+    repo.delete_song(one).unwrap();
+    assert_eq!(repo.restore_deleted_playlist(deleted).unwrap(), 1);
+    assert_eq!(repo.playlist_songs(id).unwrap()[0].id, Some(two));
+
+    let deleted = repo.delete_playlist_with_undo(id).unwrap();
+    repo.delete_song(two).unwrap();
+    assert_eq!(repo.restore_deleted_playlist(deleted).unwrap(), 1);
+    assert!(repo.playlist(id).unwrap().is_some());
+    assert!(repo.playlist_songs(id).unwrap().is_empty());
 }
 
 #[test]
@@ -900,4 +962,87 @@ fn legacy_source_and_path_columns_upgrade_without_losing_bookmarks_or_sizes() {
     let mut indexed = false;
     repo.db.query("EXPLAIN QUERY PLAN SELECT id FROM songs WHERE sourceId=1 AND relativePath='track.flac'", &[], &mut |row| { indexed |= row.text(3)?.is_some_and(|detail| detail.contains("INDEX lw_songs_source_path")); Ok(()) }).unwrap();
     assert!(indexed);
+}
+
+#[test]
+fn delete_undo_restores_surviving_membership_after_a_scan() {
+    fn remote_song(id: &str) -> RemoteSong {
+        RemoteSong {
+            credits: Default::default(),
+            id: id.into(),
+            title: id.into(),
+            artist: "Example band".into(),
+            album: "Example album".into(),
+            album_artist: "Example band".into(),
+            track: None,
+            disc_number: None,
+            year: None,
+            duration: Some(120.0),
+            size: None,
+            suffix: "flac".into(),
+            sampling_rate: None,
+            bit_depth: None,
+            bitrate_kbps: None,
+            cover_art: None,
+            path: None,
+        }
+    }
+    use crate::{discovery::ResumePosition, remote::RemoteSong};
+    use std::sync::atomic::AtomicBool;
+
+    let mut repo = LibraryRepository::open(":memory:").unwrap();
+    let source = repo
+        .create_source(&Source {
+            dir_path: "https://fixture@example.test/".into(),
+            source_type: Some("subsonic".into()),
+            created_at: 1.0,
+            ..Default::default()
+        })
+        .unwrap();
+    let cancelled = AtomicBool::new(false);
+    let names = ["past", "other", "third"];
+    let page = names.map(remote_song);
+    assert_eq!(
+        repo.publish_remote_scan(&source, &[Vec::from(page)], 3, Some(2.0), 3.0, &cancelled)
+            .unwrap(),
+        Some(0)
+    );
+    let source = repo.source(source.id.unwrap()).unwrap().unwrap();
+    let ids = names.map(|name| {
+        repo.song_at_source_path(source.id.unwrap(), name)
+            .unwrap()
+            .unwrap()
+            .id
+            .unwrap()
+    });
+    let [past, other, third] = ids;
+    let list = repo
+        .create_playlist_with_songs("Example list", &[third, past, other], 3.0)
+        .unwrap();
+    repo.save_resume(
+        ResumePosition {
+            song: past,
+            position: 30.0,
+            duration: 120.0,
+            ..Default::default()
+        },
+        4.0,
+    )
+    .unwrap();
+    let deleted = repo.delete_playlist_with_undo(list.id).unwrap();
+    let scan = vec![remote_song("other"), remote_song("third")];
+    assert_eq!(
+        repo.publish_remote_scan(&source, &[scan], 2, Some(4.0), 5.0, &cancelled)
+            .unwrap(),
+        Some(1)
+    );
+    assert_eq!(repo.restore_deleted_playlist(deleted).unwrap(), 1);
+    assert_eq!(repo.playlist(list.id).unwrap(), Some(list.clone()));
+    let restored: Vec<_> = repo
+        .playlist_songs(list.id)
+        .unwrap()
+        .into_iter()
+        .filter_map(|s| s.id)
+        .collect();
+    assert_eq!(restored, [third, other]);
 }

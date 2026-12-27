@@ -33,6 +33,7 @@ void lw_preferences_settings(void *raw, LWSettings *settings) {
         settings->signal = [signal isEqual:@"red"] ? 1 : [signal isEqual:@"green"] ? 2 : [signal isEqual:@"mono"] ? 3 : 0;
         int64_t gb = [defaults integerForKey:@"lwCacheGB"];
         settings->did_start = [defaults boolForKey:@"lwDidStart"];
+        settings->sidebar_hidden = [defaults boolForKey:@"lwSidebarHidden"];
         settings->cache_gb = [@[@2, @4, @8, @16, @32] containsObject:@(gb)] ? gb : 8;
     }
 }
@@ -46,7 +47,24 @@ void lw_preferences_save_settings(void *raw, const LWSettings *settings) {
         [defaults setObject:@[@"system", @"light", @"dark"][settings->appearance] forKey:@"lwAppearance"];
         [defaults setObject:@[@"blue", @"red", @"green", @"mono"][settings->signal] forKey:@"lwSignal"];
         [defaults setBool:settings->did_start forKey:@"lwDidStart"];
+        [defaults setBool:settings->sidebar_hidden forKey:@"lwSidebarHidden"];
         lw_preferences_set_cache_limit(raw, settings->cache_gb);
+    }
+}
+
+size_t lw_preferences_load_searches(void *raw, unsigned char *out, size_t capacity) {
+    @autoreleasepool {
+        NSData *data = [(__bridge NSUserDefaults *)raw dataForKey:@"lwRecentSearches"];
+        if (data.length == 0 || data.length > capacity) return 0;
+        memcpy(out, data.bytes, data.length);
+        return data.length;
+    }
+}
+void lw_preferences_save_searches(void *raw, const unsigned char *data, size_t len) {
+    @autoreleasepool {
+        NSUserDefaults *defaults = (__bridge NSUserDefaults *)raw;
+        if (len) [defaults setObject:[NSData dataWithBytes:data length:len] forKey:@"lwRecentSearches"];
+        else [defaults removeObjectForKey:@"lwRecentSearches"];
     }
 }
 

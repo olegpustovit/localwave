@@ -22,8 +22,7 @@ pub fn open_link(link: Link) -> io::Result<()> {
     }
 }
 
-/// Whether this platform has the audio route key: AVKit's route picker on iOS and macOS (Swift's shipping Mac app is its iOS
-/// build, which shows the key).
+/// The native AVKit audio route picker is available on iOS and macOS.
 pub const ROUTE_PICKER: bool = cfg!(any(target_os = "ios", target_os = "macos"));
 
 /// Present the system audio route picker from the key at `anchor` (window points, top-left origin). Main thread; an error when no

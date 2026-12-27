@@ -33,6 +33,20 @@ impl App {
         now: f64,
         seek_duration: f64,
     ) -> Result<Option<Schedule>, String> {
+        let schedule = self.dispatch_intent(intent, window, now, seek_duration);
+        if let Some(searches) = self.shell_state.take_recent_searches_change() {
+            self.player.save_recent_searches(searches, matches!(intent, lw_ui::Intent::ForgetSearches));
+        }
+        schedule
+    }
+
+    fn dispatch_intent(
+        &mut self,
+        intent: lw_ui::Intent,
+        window: &mut Window,
+        now: f64,
+        seek_duration: f64,
+    ) -> Result<Option<Schedule>, String> {
         // Every caller: an intent changes state, so the next frame builds instead of stepping poses.
         self.intent_pending_build = true;
         let Self {
@@ -46,8 +60,10 @@ impl App {
             repaint,
             folder_picker,
             audio_picker,
+            lyrics_picker,
             pending_source_picker,
             graphics_slot,
+            reference_canvas,
             ..
         } = self;
         let graphics = graphics_slot
@@ -68,9 +84,13 @@ impl App {
         };
         if let lw_ui::Intent::Files(request) = intent {
             let result = files.request(request);
+            #[cfg(target_os = "ios")]
+            if result.is_err() {
+                shell_state.cancel_compact_folder_back();
+            }
             if result.is_ok() {
                 let show_folders = match request {
-                    lw_ui::files::Request::Browse(_) => true,
+                    lw_ui::files::Request::Browse(_) | lw_ui::files::Request::Locate { .. } => true,
                     lw_ui::files::Request::Rescan(location) => {
                         let snapshot = files.snapshot();
                         snapshot.account == Some(location.user)
@@ -88,9 +108,13 @@ impl App {
                 if matches!(request, lw_ui::files::Request::Remove(_)) {
                     shell_state.apply(lw_ui::Intent::CloseRemoveSource);
                 }
-                if matches!(request, lw_ui::files::Request::Browse(_)) {
+                if matches!(
+                    request,
+                    lw_ui::files::Request::Browse(_) | lw_ui::files::Request::Locate { .. }
+                ) {
                     // Another folder resets the tab and leaves Select mode.
                     shell_state.apply(intent);
+                    shell_state.apply(lw_ui::Intent::CloseSongMenu);
                 }
             }
             (*command_error) = result
@@ -152,6 +176,38 @@ impl App {
             *repaint = Some(now);
             return Ok(Some(Schedule::NextFrame));
         }
+        if let lw_ui::Intent::RetryLyrics(song) = intent {
+            shell_state.apply(lw_ui::Intent::Lyrics(lw_ui::LyricsAction::Done));
+            *command_error = player
+                .request_lyrics(song, true)
+                .err()
+                .map(|_| "Could not search for lyrics. Try again.");
+            *error_revision += 1;
+            *repaint = Some(now);
+            return Ok(Some(Schedule::NextFrame));
+        }
+        if let lw_ui::Intent::ChooseLyrics(song) = intent {
+            shell_state.apply(lw_ui::Intent::Lyrics(lw_ui::LyricsAction::Done));
+            *command_error =
+                if lyrics_picker.is_some() || audio_picker.is_some() || folder_picker.is_some() {
+                    Some("A file picker is already open.")
+                } else {
+                    let filters = [lw_bin::host::DialogFilter {
+                        name: "Lyrics files".into(),
+                        pattern: "lrc;txt".into(),
+                    }];
+                    match window.show_dialog(&filters, None, lw_bin::host::DialogKind::OpenFile) {
+                        Ok(id) => {
+                            *lyrics_picker = Some((id, song));
+                            None
+                        }
+                        Err(_) => Some("Could not open the lyrics file picker."),
+                    }
+                };
+            *error_revision += 1;
+            *repaint = Some(now);
+            return Ok(Some(Schedule::NextFrame));
+        }
         if let lw_ui::Intent::AudioRoute(at) = intent {
             (*command_error) = lw_apple_sys::window::route_picker(at)
                 .err()
@@ -192,7 +248,7 @@ impl App {
                 (*repaint) = Some(now);
                 return Ok(Some(Schedule::NextFrame));
             }
-            if (*folder_picker).is_some() || (*audio_picker).is_some() {
+            if folder_picker.is_some() || audio_picker.is_some() || lyrics_picker.is_some() {
                 (*command_error) = Some("A music picker is already open. Close it and try again.");
                 (*error_revision) += 1;
                 (*repaint) = Some(now);
@@ -272,6 +328,9 @@ impl App {
             intent,
             lw_ui::Intent::PrivacyPolicy | lw_ui::Intent::Support
         ) {
+            if reference_canvas.is_some() {
+                return Ok(Some(Schedule::NextFrame));
+            }
             let link = if matches!(intent, lw_ui::Intent::PrivacyPolicy) {
                 lw_apple_sys::window::Link::PrivacyPolicy
             } else {
@@ -289,11 +348,16 @@ impl App {
                 intent,
                 lw_ui::Intent::Navigate(_)
                     | lw_ui::Intent::Back
+                    | lw_ui::Intent::FocusFind
                     | lw_ui::Intent::Search(_)
                     | lw_ui::Intent::SearchResults(_)
+                    | lw_ui::Intent::OpenFindGroup(..)
+                    | lw_ui::Intent::SearchNavigate(_)
                     | lw_ui::Intent::ShowCommands
                     | lw_ui::Intent::CloseCommands
                     | lw_ui::Intent::CommandQuery(_)
+                    | lw_ui::Intent::EditFind { .. }
+                    | lw_ui::Intent::DropFindFilter { .. }
                     | lw_ui::Intent::SortBy(_)
             ) {
                 browse = shell_state.request(player.catalog());
@@ -344,6 +408,66 @@ impl App {
                     shell_state.apply(lw_ui::Intent::Select(lw_ui::Selection::Clear));
                     command
                 }
+                lw_ui::Intent::ContinueListening { song, seconds } => {
+                    let catalog = player.catalog();
+                    let Some(row) = catalog.row_index(song) else {
+                        return Ok(Some(Schedule::NextFrame));
+                    };
+                    let Some(collection) = catalog
+                        .discovery
+                        .track_to_release
+                        .get(row)
+                        .and_then(|index| catalog.albums.get(*index))
+                        .or(catalog.all.as_ref())
+                    else {
+                        return Ok(Some(Schedule::NextFrame));
+                    };
+                    let Some(start) = collection.ids.iter().position(|id| *id == song) else {
+                        return Ok(Some(Schedule::NextFrame));
+                    };
+                    shell_state.apply(lw_ui::Intent::CloseCommands);
+                    shell_state.apply(lw_ui::Intent::CloseVersions);
+                    Command::ConfigureAt {
+                        songs: collection.ids.clone(),
+                        start,
+                        context: collection.context.clone(),
+                        seconds,
+                    }
+                }
+                lw_ui::Intent::PlayFound { hit, group, mode } => {
+                    use lw_ui::browse::SearchPlayMode;
+                    let Some(play) =
+                        shell_state.search_playback(player.catalog(), hit, group, mode)
+                    else {
+                        return Ok(Some(Schedule::NextFrame));
+                    };
+                    if mode == SearchPlayMode::Next {
+                        Command::InsertNext(play.songs)
+                    } else {
+                        shell_state.apply(lw_ui::Intent::CloseCommands);
+                        if mode == SearchPlayMode::Shuffle {
+                            Command::ShuffleAll {
+                                songs: play.songs,
+                                seed: now.to_bits(),
+                                context: Some(play.context),
+                            }
+                        } else if let Some(seconds) = play.seconds {
+                            Command::ConfigureAt {
+                                songs: play.songs,
+                                start: play.start,
+                                context: play.context,
+                                seconds,
+                            }
+                        } else {
+                            Command::Configure {
+                                songs: play.songs,
+                                start: play.start,
+                                autoplay: true,
+                                context: Some(play.context),
+                            }
+                        }
+                    }
+                }
                 lw_ui::Intent::PlayCommand(key) => {
                     let Some(results) = shell_state.command_results(player.catalog()) else {
                         return Ok(Some(Schedule::NextFrame));
@@ -365,6 +489,7 @@ impl App {
                         autoplay: true,
                         context: Some(results.context.clone()),
                     };
+                    shell_state.remember_search(results.query);
                     shell_state.apply(lw_ui::Intent::CloseCommands);
                     command
                 }
@@ -373,10 +498,8 @@ impl App {
                         return Ok(Some(Schedule::NextFrame));
                     };
                     let ids = if shell_state.route == lw_ui::catalog::Route::Find {
-                        let Some(summary) = player
-                            .catalog()
-                            .view
-                            .as_ref()
+                        let Some(summary) = shell_state
+                            .find_view(player.catalog())
                             .and_then(|view| view.find.as_ref())
                         else {
                             return Ok(Some(Schedule::NextFrame));
@@ -437,6 +560,7 @@ impl App {
                     else {
                         return Ok(Some(Schedule::NextFrame));
                     };
+                    shell_state.apply(lw_ui::Intent::CloseCommands);
                     Command::ShuffleAll {
                         songs: collection.ids.clone(),
                         seed: now.to_bits(),
@@ -446,6 +570,7 @@ impl App {
                 lw_ui::Intent::PlayFolder
                 | lw_ui::Intent::ShuffleFolder
                 | lw_ui::Intent::KeepFolder => {
+                    shell_state.apply(lw_ui::Intent::CloseFolderMenu);
                     // The FilesWorker prepared the page's songs and context in natural path order.
                     let Some(directory) = files
                         .snapshot()
@@ -470,11 +595,17 @@ impl App {
                         _ => Command::TogglePins(directory.songs.clone()),
                     }
                 }
-                lw_ui::Intent::Page(action) => {
+                lw_ui::Intent::Page(action) | lw_ui::Intent::ListAction(_, action) => {
                     // Whole-page actions of the compact "…" menu apply to the displayed collection; on a
                     // folder page the deck's actions apply to the marked saved songs.
-                    let folder = shell_state.route == lw_ui::catalog::Route::Files;
-                    let collection = shell_state.collection(player.catalog());
+                    let (folder, collection) = if let lw_ui::Intent::ListAction(list, _) = intent {
+                        (false, player.catalog().playlist(list))
+                    } else {
+                        (
+                            shell_state.route == lw_ui::catalog::Route::Files,
+                            shell_state.collection(player.catalog()),
+                        )
+                    };
                     let songs = if folder {
                         let Some(directory) = files.snapshot().directory.as_ref() else {
                             return Ok(Some(Schedule::NextFrame));
@@ -497,6 +628,17 @@ impl App {
                         return Ok(Some(Schedule::NextFrame));
                     } else {
                         match action {
+                            lw_ui::PageAction::Play => Command::Configure {
+                                songs,
+                                start: 0,
+                                autoplay: true,
+                                context: collection.map(|collection| collection.context.clone()),
+                            },
+                            lw_ui::PageAction::Shuffle => Command::ShuffleAll {
+                                songs,
+                                seed: now.to_bits(),
+                                context: collection.map(|collection| collection.context.clone()),
+                            },
                             lw_ui::PageAction::PlayNext => Command::InsertNext(songs),
                             lw_ui::PageAction::AddToQueue => Command::Append(songs),
                             lw_ui::PageAction::KeepOffline => Command::TogglePins(songs),
@@ -524,6 +666,20 @@ impl App {
                             lw_ui::PageAction::Duplicate => unreachable!("handled above"),
                         }
                     }
+                }
+                lw_ui::Intent::CreateAlbumList(song, name) => {
+                    let catalog = player.catalog();
+                    let Some([_, lw_ui::catalog::Route::Album(album)]) =
+                        catalog.byline_routes(song)
+                    else {
+                        return Ok(Some(Schedule::NextFrame));
+                    };
+                    let Some((songs, _)) =
+                        shell_state.artist_songs(catalog, lw_ui::Target::Album(album))
+                    else {
+                        return Ok(Some(Schedule::NextFrame));
+                    };
+                    Command::CreateList(name, songs)
                 }
                 lw_ui::Intent::CreatePageList(name) => {
                     // The page's songs (or the folder's marked songs) seed the new list.
@@ -561,7 +717,8 @@ impl App {
                     let context = Some(std::sync::Arc::new(
                         lw_core::context::PlaybackContext::Folder {
                             source_id: directory.location.source,
-                            path_id: Some(folder.id),
+                            // Indexed server directories use negative IDs local to Folders.
+                            path_id: (folder.id > 0).then_some(folder.id),
                             name: folder.name.clone(),
                         },
                     ));
@@ -580,6 +737,43 @@ impl App {
                         }
                     }
                 }
+                lw_ui::Intent::FolderAction(entry, _)
+                | lw_ui::Intent::CreateFolderList(entry, _) => {
+                    let Some(directory) = files.snapshot().directory.as_ref() else {
+                        return Ok(Some(Schedule::NextFrame));
+                    };
+                    let songs = if let Some(entry) = entry {
+                        let Some(folder) = directory
+                            .entries
+                            .iter()
+                            .find(|folder| folder.id == entry && folder.directory)
+                        else {
+                            return Ok(Some(Schedule::NextFrame));
+                        };
+                        &folder.songs
+                    } else {
+                        &directory.songs
+                    };
+                    if songs.is_empty() {
+                        return Ok(Some(Schedule::NextFrame));
+                    }
+                    shell_state.apply(lw_ui::Intent::CloseFolderMenu);
+                    match intent {
+                        lw_ui::Intent::FolderAction(_, lw_ui::PageAction::AddToQueue) => {
+                            Command::Append(songs.clone())
+                        }
+                        lw_ui::Intent::FolderAction(_, lw_ui::PageAction::KeepOffline) => {
+                            Command::TogglePins(songs.clone())
+                        }
+                        lw_ui::Intent::FolderAction(_, lw_ui::PageAction::AddToList(list)) => {
+                            Command::AddToList(list, songs.clone())
+                        }
+                        lw_ui::Intent::CreateFolderList(_, name) => {
+                            Command::CreateList(name, songs.clone())
+                        }
+                        _ => return Ok(Some(Schedule::NextFrame)),
+                    }
+                }
                 lw_ui::Intent::PlayFile(song) => {
                     // The FilesWorker prepared the folder's saved songs in natural path order.
                     let Some((directory, start)) =
@@ -596,6 +790,57 @@ impl App {
                         start,
                         autoplay: true,
                         context: Some(directory.context.clone()),
+                    }
+                }
+                lw_ui::Intent::ShuffleDiscovery => {
+                    let songs = &player.catalog().discovery.find_home.shuffle_ids;
+                    if songs.is_empty() {
+                        return Ok(Some(Schedule::NextFrame));
+                    }
+                    shell_state.apply(lw_ui::Intent::CloseCommands);
+                    Command::ShuffleAll {
+                        songs: songs.clone(),
+                        seed: now.to_bits(),
+                        context: Some(std::sync::Arc::new(
+                            lw_core::context::PlaybackContext::Selection("Not played yet".into()),
+                        )),
+                    }
+                }
+                // The page's own actions were applied above; these play what it shows.
+                lw_ui::Intent::Artist(lw_ui::ArtistAction::Play(from, song)) => {
+                    let playable = shell_state.artist_play(player.catalog(), from, song);
+                    shell_state.apply(lw_ui::Intent::CloseSongMenu);
+                    let Some((songs, start, context)) = playable else {
+                        return Ok(Some(Schedule::NextFrame));
+                    };
+                    Command::Configure {
+                        songs,
+                        start,
+                        autoplay: true,
+                        context: Some(context),
+                    }
+                }
+                lw_ui::Intent::Artist(lw_ui::ArtistAction::Do(target, act)) => {
+                    let Some((songs, context)) = shell_state.artist_songs(player.catalog(), target)
+                    else {
+                        return Ok(Some(Schedule::NextFrame));
+                    };
+                    match act {
+                        lw_ui::Act::Play => Command::Configure {
+                            songs,
+                            start: 0,
+                            autoplay: true,
+                            context: Some(context),
+                        },
+                        lw_ui::Act::Shuffle => Command::ShuffleAll {
+                            songs,
+                            seed: now.to_bits(),
+                            context: Some(context),
+                        },
+                        lw_ui::Act::PlayNext => Command::InsertNext(songs),
+                        lw_ui::Act::Queue => Command::Append(songs),
+                        lw_ui::Act::KeepOffline => Command::TogglePins(songs),
+                        lw_ui::Act::AddToList(list) => Command::AddToList(list, songs),
                     }
                 }
                 lw_ui::Intent::ShuffleCollection => {
@@ -623,6 +868,7 @@ impl App {
                 lw_ui::Intent::Volume(value) => Command::Volume(value),
                 lw_ui::Intent::RefreshLibrary => Command::RefreshCatalog,
                 lw_ui::Intent::Setting(change) => Command::Setting(change),
+                lw_ui::Intent::UndoListEdit(revision) => Command::UndoListEdit(revision),
                 lw_ui::Intent::PlayQueue(occurrence) => Command::Select {
                     occurrence,
                     autoplay: true,
@@ -665,10 +911,29 @@ impl App {
                     Command::ReorderList(list, order.into())
                 }
                 lw_ui::Intent::SeekFraction(fraction) => Command::Seek(fraction * seek_duration),
+                lw_ui::Intent::PlayLyric { song, seconds } => {
+                    let Some(entry) = player
+                        .status()
+                        .current
+                        .filter(|entry| entry.song_id == song)
+                    else {
+                        return Ok(Some(Schedule::NextFrame));
+                    };
+                    Command::PlayLyric {
+                        occurrence: entry.id,
+                        seconds,
+                    }
+                }
+                lw_ui::Intent::Lyrics(_) => unreachable!("handled by ShellState"),
                 lw_ui::Intent::Navigate(_)
                 | lw_ui::Intent::Back
-                | lw_ui::Intent::SongMenu(_, _, _, _)
+                | lw_ui::Intent::SongMenu(..)
+                | lw_ui::Intent::ArtistSongMenu(..)
                 | lw_ui::Intent::CloseSongMenu
+                | lw_ui::Intent::ShowTrackInfo(_)
+                | lw_ui::Intent::ShowVersions(..)
+                | lw_ui::Intent::ExpandSearchVersions(_)
+                | lw_ui::Intent::CloseVersions
                 | lw_ui::Intent::SongMenuLists
                 | lw_ui::Intent::Selected(_)
                 | lw_ui::Intent::Select(_)
@@ -678,16 +943,31 @@ impl App {
                 | lw_ui::Intent::ShowCommands
                 | lw_ui::Intent::CloseCommands
                 | lw_ui::Intent::CommandQuery(_)
+                | lw_ui::Intent::EditFind { .. }
+                | lw_ui::Intent::DropFindFilter { .. }
                 | lw_ui::Intent::CommandTooLong
                 | lw_ui::Intent::ShowShortcuts
                 | lw_ui::Intent::CloseShortcuts
                 | lw_ui::Intent::SortBy(_)
                 | lw_ui::Intent::SortAlbums(_)
+                | lw_ui::Intent::ArtistEveryone(_)
+                | lw_ui::Intent::ArtistSort(..)
+                | lw_ui::Intent::ArtistSortSheet(_)
+                | lw_ui::Intent::ArtistQuery(_)
+                | lw_ui::Intent::ArtistFilter(_)
+                | lw_ui::Intent::Artist(_)
                 | lw_ui::Intent::TogglePanel
                 | lw_ui::Intent::TogglePlayer
                 | lw_ui::Intent::ShowQueue
+                | lw_ui::Intent::FocusFind
+                | lw_ui::Intent::ForgetSearches
+                | lw_ui::Intent::RememberSearch(_)
+                | lw_ui::Intent::FindGroup(_)
+                | lw_ui::Intent::OpenFindGroup(..)
+                | lw_ui::Intent::SearchNavigate(_)
                 | lw_ui::Intent::FindShowAll
                 | lw_ui::Intent::CloseQueue
+                | lw_ui::Intent::QueueMenu(_)
                 | lw_ui::Intent::NamePlaylist
                 | lw_ui::Intent::NewList(_)
                 | lw_ui::Intent::RenameListDialog(..)
@@ -702,6 +982,7 @@ impl App {
                 }
                 lw_ui::Intent::ShowSettings
                 | lw_ui::Intent::CloseSettings
+                | lw_ui::Intent::ShowFirstStart
                 | lw_ui::Intent::ShowPrivacy
                 | lw_ui::Intent::ClosePrivacy
                 | lw_ui::Intent::SettingsMenu(_, _)
@@ -717,6 +998,8 @@ impl App {
                 | lw_ui::Intent::ChooseAudio
                 | lw_ui::Intent::AddServer(_)
                 | lw_ui::Intent::BackupSource(_)
+                | lw_ui::Intent::RetryLyrics(_)
+                | lw_ui::Intent::ChooseLyrics(_)
                 | lw_ui::Intent::AudioRoute(_)
                 | lw_ui::Intent::ReconnectSource(_) => {
                     unreachable!("handled above")
@@ -736,10 +1019,14 @@ impl App {
                 | lw_ui::Intent::PageMenu(_)
                 | lw_ui::Intent::PageLists
                 | lw_ui::Intent::PageListChoices(_)
+                | lw_ui::Intent::NewAlbumList(_)
                 | lw_ui::Intent::NewPageList
                 | lw_ui::Intent::FolderMenu(..)
+                | lw_ui::Intent::FolderLists
+                | lw_ui::Intent::NewFolderList(_)
                 | lw_ui::Intent::CloseFolderMenu
                 | lw_ui::Intent::ClosePageMenu
+                | lw_ui::Intent::SidebarOverlay(_)
                 | lw_ui::Intent::FilesFilter(_)
                 | lw_ui::Intent::ShowAddMusic
                 | lw_ui::Intent::ShowAddServer
@@ -754,8 +1041,28 @@ impl App {
         } else {
             command.map_or(Ok(0), |command| player.command(command))
         };
-        (*command_error) = match result {
-            Ok(_) => {
+        let next_error = match result {
+            Ok(command) => {
+                if matches!(
+                    intent,
+                    lw_ui::Intent::Setting(lw_core::preferences::Change::ToggleSidebar)
+                ) {
+                    shell_state.preview_sidebar(
+                        command,
+                        now,
+                        player.status().settings.sidebar_hidden,
+                    );
+                }
+                if matches!(intent, lw_ui::Intent::Next | lw_ui::Intent::Previous) {
+                    let status = player.status();
+                    shell_state.preview_skip(
+                        player.catalog(),
+                        status.current,
+                        status.repeat,
+                        intent == lw_ui::Intent::Previous,
+                        (command, now),
+                    );
+                }
                 // Swift leaves phone selection mode once a bar action ran (the targets are already taken).
                 if matches!(
                     intent,
@@ -772,6 +1079,8 @@ impl App {
                     lw_ui::Intent::SaveQueue(_)
                     | lw_ui::Intent::CreateList { .. }
                     | lw_ui::Intent::CreatePageList(_)
+                    | lw_ui::Intent::CreateAlbumList(..)
+                    | lw_ui::Intent::CreateFolderList(_, _)
                     | lw_ui::Intent::RenameList { .. } => {
                         shell_state.apply(lw_ui::Intent::CancelPlaylistName);
                     }
@@ -803,7 +1112,10 @@ impl App {
                 _ => return Err(error.to_string()),
             }),
         };
-        (*error_revision) += 1;
+        if *command_error != next_error {
+            *command_error = next_error;
+            *error_revision += 1;
+        }
         (*repaint) = Some(now);
         Ok(None)
     }
@@ -891,13 +1203,13 @@ mod tests {
     }
 }
 
-/// "<name> copy" for a playlist collection, from the playlist's full stored name (the collection's
-/// `title` is a display string clipped to `lw_ui::DISPLAY_LIMIT`). Names beyond the fixed-capacity
-/// `Query` (1024 bytes, the same bound as New list and Rename) are refused, never stored clipped.
+/// Make room for " copy" in the name limit, using the full stored name as the base.
 fn duplicate_name(collection: &lw_ui::catalog::Collection) -> Option<lw_ui::browse::Query> {
     match &*collection.context {
         lw_core::context::PlaybackContext::Playlist { name, .. } => {
-            lw_ui::browse::Query::new(&format!("{name} copy"))
+            const SUFFIX: &str = " copy";
+            let end = name.floor_char_boundary(lw_ui::browse::MAX_QUERY_BYTES - SUFFIX.len());
+            lw_ui::browse::Query::new(&format!("{}{SUFFIX}", &name[..end]))
         }
         _ => None,
     }
@@ -922,7 +1234,7 @@ mod duplicate_name_tests {
     }
 
     #[test]
-    fn copy_name_uses_the_full_stored_name_and_never_a_clipped_one() {
+    fn copy_name_reserves_space_for_the_suffix_and_keeps_complete_characters() {
         assert_eq!(duplicate_name(&list("Mix")).unwrap().as_str(), "Mix copy");
         // Longer than the display limit but within the name bound: stored in full.
         let long = "é".repeat(500);
@@ -937,8 +1249,16 @@ mod duplicate_name_tests {
             duplicate_name(&list(&long)).unwrap().as_str(),
             format!("{long} copy")
         );
-        // A 100 KiB name exceeds the 1024-byte list-name bound: refused, not stored clipped.
-        assert!(duplicate_name(&list(&"y".repeat(100 * 1024))).is_none());
+        let base = "x".repeat(1019);
+        assert_eq!(
+            duplicate_name(&list(&format!("{base}x"))).unwrap().as_str(),
+            format!("{base} copy")
+        );
+        let prefix = "y".repeat(1018);
+        assert_eq!(
+            duplicate_name(&list(&format!("{prefix}é"))).unwrap().as_str(),
+            format!("{prefix} copy")
+        );
         let mut catalog = lw_ui::catalog::Catalog::new(Vec::new());
         catalog.add_collection(
             "Auto",

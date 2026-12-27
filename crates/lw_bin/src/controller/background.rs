@@ -155,6 +155,9 @@ impl Worker {
                 {
                     self.waveform_key = None;
                 }
+                if kept {
+                    self.queue_pinned_lyrics(&[song]);
+                }
                 self.transfers.finished.push(song);
                 if Arc::ptr_eq(&self.message, &self.transfers.unreachable) {
                     self.message = self.empty.clone();

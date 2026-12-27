@@ -26,7 +26,7 @@ pub(super) const COLORS: [(Rgba, Rgba); 10] = [
     (rgb(0xA0A0A0), rgb(0x5A5A5A)),
     (rgb(0xDADADA), rgb(0x262626)),
     (rgb(0xFBFBFB), rgb(0x1F1F1F)),
-    (rgb(0xD21A1A), rgb(0xD21A1A)),
+    (rgb(0xD21A1A), rgb(0xF0605F)),
     (rgb(0xDADADA), rgb(0x2E2E2E)),
 ];
 /// Gives a root or scoped theme LocalWave's palette for the selected appearance; as the root theme its sheets move over a scrim.
@@ -37,7 +37,7 @@ pub fn apply_palette(theme: &mut pxui::ThemeHandle, dark: bool) {
             if dark { night } else { light },
         );
     }
-    theme.modal_motion(super::theme::SCRIM_INK.alpha(82));
+    theme.modal_motion(if dark { SCRIM_DARK } else { SCRIM_LIGHT });
 }
 pub(super) fn container(
     ui: &mut Ui,
@@ -124,6 +124,7 @@ pub(super) enum Icon {
     Folder,
     /// Swift's LW-route vector, scaled to the box it is given (the audio route key).
     Route,
+    Up,
 }
 pub(super) fn paint_icon(paint: &mut pxui::Paint<'_>, icon: Icon, x: f32, y: f32, color: Rgba) {
     match icon {
@@ -265,18 +266,27 @@ pub(super) fn paint_icon(paint: &mut pxui::Paint<'_>, icon: Icon, x: f32, y: f32
                 );
             }
         }
-        Icon::Down => {
-            paint.line((x + 3.0, y + 7.0), (x + 10.0, y + 14.0), Stroke::new(color));
+        Icon::Down | Icon::Up => {
+            let (ends, center) = if matches!(icon, Icon::Down) {
+                (7.0, 14.0)
+            } else {
+                (14.0, 7.0)
+            };
             paint.line(
-                (x + 10.0, y + 14.0),
-                (x + 17.0, y + 7.0),
+                (x + 3.0, y + ends),
+                (x + 10.0, y + center),
+                Stroke::new(color),
+            );
+            paint.line(
+                (x + 10.0, y + center),
+                (x + 17.0, y + ends),
                 Stroke::new(color),
             );
         }
     }
 }
 /// Every kit icon, indexed by its discriminant (the word an icon button's drawing carries).
-const ICONS: [Icon; 26] = [
+const ICONS: [Icon; 27] = [
     Icon::Play,
     Icon::Pause,
     Icon::Previous,
@@ -303,6 +313,7 @@ const ICONS: [Icon; 26] = [
     Icon::Plus,
     Icon::Folder,
     Icon::Route,
+    Icon::Up,
 ];
 /// The repeat-one mark: Geist Mono 9 in a 12-point line.
 const REPEAT_ONE: Label = MONO_9.w_px(8.0).h_px(12.0);
@@ -337,6 +348,7 @@ fn draw_icon(paint: &mut pxui::Paint<'_>, at: pxui::geom::Rect, ink: Rgba, word:
         }
         Some(Icon::Shuffle) => crate::icons::shuffle(paint, at, ink),
         Some(Icon::Repeat) => crate::icons::repeat(paint, at, ink),
+        Some(Icon::Queue) => crate::icons::queue(paint, at, ink),
         Some(Icon::Offline) => crate::icons::offline(paint, at, false, ink),
         Some(Icon::Kept) => crate::icons::offline(paint, at, true, ink),
         Some(Icon::Search) => crate::icons::search(paint, at, ink),
@@ -490,7 +502,7 @@ pub(super) mod button_tests {
         for (index, seconds) in [753, 754, 755].into_iter().enumerate() {
             let input = FrameIn::new(400.0 + index as f32, 80.0).time(index as f64);
             crate::testing::frame(&mut ui, &input, &mut |ui| {
-                matrix_clock(ui, seconds, 43.0, INK)
+                matrix_clock(ui, seconds, 43.0, INK, 1.0)
             })
             .unwrap();
         }
@@ -518,7 +530,7 @@ pub(super) mod button_tests {
                     crate::testing::frame(
                         &mut ui,
                         &FrameIn::new(400.0, 80.0).time(time + offset),
-                        &mut |ui| matrix_clock(ui, seconds, 43.0, INK),
+                        &mut |ui| matrix_clock(ui, seconds, 43.0, INK, 1.0),
                     )
                     .unwrap();
                     let clock = ui
@@ -572,6 +584,7 @@ pub(super) mod button_tests {
         let mut peaks = [0.0; 512];
         peaks[256..].fill(1.0);
         let player = PlayerView {
+            current_id: Some(1),
             waveform: Some(&peaks),
             duration: 240.0,
             initialized: true,
@@ -592,7 +605,7 @@ pub(super) mod button_tests {
                     frame
                 },
                 &mut |ui| {
-                    transport(ui, player, 60.0, true, intent);
+                    transport(ui, player, 60.0, true, &ShellState::default(), intent);
                 },
             )
             .unwrap();
@@ -606,14 +619,16 @@ pub(super) mod button_tests {
             .find(|node| ui.a11y_name_of(node) == "Playback position")
             .unwrap()
             .rect;
-        let width = rect.w / 800.0;
+        // The desktop paint run uses a fixed local width and is scaled over the scrubber.
+        let plot_width = super::super::transport::DESKTOP_PLOT_WIDTH;
+        let width = plot_width / 800.0;
         let bars: Vec<_> = ui
             .layers()
             .flat_map(|layer| layer.instances.iter())
             .filter(|instance| {
                 (instance.rect[2] - instance.rect[0] - width).abs() < 0.001
                     && instance.rect[0] >= rect.x
-                    && instance.rect[0] < rect.x + rect.w
+                    && instance.rect[0] < rect.x + plot_width
             })
             .map(|instance| instance.rect)
             .collect();

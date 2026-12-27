@@ -1,11 +1,8 @@
 use super::*;
 use crate::FilesFilter;
-use crate::commands::label;
 use crate::files::{Folder, Location, Request, ServerForm, Target};
 use pxui::bodies::BodyConfig;
 
-/// The Add music sheet (`localwave-sheet` / `CHOICES`).
-const ADD_MUSIC: Dialog = Dialog::DEFAULT.variant(variant::CHOICES);
 /// A sheet's paper card: 20-point padding, 12 between its parts.
 pub(super) const SHEET: Node = Node::column()
     .w(Size::Grow)
@@ -13,23 +10,22 @@ pub(super) const SHEET: Node = Node::column()
     .gap(12.0)
     .pad(20.0)
     .look(PAPER_FILL);
-/// A folder page's Back and summary bar, 16 points under the header; it wraps on a phone.
-const BACK_BAR: Node = Node::row()
-    .w(Size::Grow)
-    .h(Size::Fit)
-    .align(Align::Center)
-    .padding(Edges::ZERO.t(16.0));
-/// A folder page's tool keys, 15 points above the rows; they wrap on a phone.
+/// A folder page's Back row.
+const BACK_BAR: Node = Node::row().w(Size::Grow).h(Size::Fit).align(Align::Center);
+/// A folder page's tool keys, with room for a second line in a narrow workspace.
 const FOLDER_TOOLS: Node = Node::row()
     .w(Size::Grow)
     .h(Size::Fit)
     .gap(8.0)
     .align(Align::Center)
-    .padding(Edges::ZERO.b(15.0));
+    .padding(Edges::ZERO.b(14.0))
+    .wrap();
+const FILTERS: [FilesFilter; 3] = [FilesFilter::All, FilesFilter::Offline, FilesFilter::Cloud];
 
 pub(super) fn popup(
     ui: &mut Ui,
     player: &PlayerView<'_>,
+    state: &ShellState,
     target: Target,
     at: (f32, f32),
     intent: &mut Option<Intent>,
@@ -70,19 +66,30 @@ pub(super) fn popup(
             .disabled(!(present && !busy)),
         remove,
     ];
-    let server_rows = [
+    let mut server_rows = [
+        MenuItem::new("Open folder").id(OPEN).disabled(!present),
         rescan,
-        MenuItem::new("Edit server").id(EDIT).disabled(busy),
         MenuItem::new("Back up to server").id(BACKUP).disabled(busy),
+        MenuItem::new(""),
         remove,
+        MenuItem::new(""),
+        MenuItem::new("Edit server").id(EDIT).disabled(busy),
     ];
-    let (rows, style) = if server {
-        (&server_rows[..], OPTIONS.name("Server options"))
+    if compact(ui) {
+        // Keep the destructive row at the bottom of the sheet, where its confirmation starts.
+        server_rows.swap(4, 6);
+    }
+    let rows = if server {
+        &server_rows[..]
     } else {
-        (&folder_rows[..], OPTIONS)
+        &folder_rows[..]
     };
-    let style = super::songs::fitted(ui, style);
-    let menu = ui.menu("source-menu", pxui::Point::new(at.0, at.1), rows, &style);
+    let style = source.map_or(OPTIONS, |source| OPTIONS.name(&source.name));
+    let (menu, pressed) =
+        action_menu::show_from_press(ui, "source-menu", at, rows, &style, state.popup_origin);
+    if menu.chosen_id.is_some() {
+        state.popup_pressed.set(pressed);
+    }
     let location = Location {
         user: target.user,
         source: target.source,
@@ -107,7 +114,6 @@ pub(super) fn popup(
 
 /// The folder options menu: rows on the paper fill (`MENU_PANEL`), focused by a press.
 const OPTIONS: Menu<'static> = super::songs::MENU
-    .w_px(220.0)
     .name("Folder options")
     .variant(MENU_PANEL)
     .focus_on_click(true);
@@ -121,6 +127,9 @@ const SHUFFLE: i64 = 5;
 const IMPORT: i64 = 6;
 const BACKUP: i64 = 7;
 const EDIT: i64 = 8;
+const QUEUE: i64 = 9;
+const LISTS: i64 = 10;
+const KEEP: i64 = 11;
 
 pub(super) fn confirm_remove(
     ui: &mut Ui,
@@ -152,15 +161,18 @@ pub(super) fn confirm_remove(
             "Remove folder?"
         },
         &buttons,
-        &SHEET_DIALOG.w_px(width),
+        &Dialog::DEFAULT.variant(variant::LIST_DIALOG).w_px(width),
         &mut |ui| {
             let name = folder.map_or(
                 "This folder changed. Reload folders and try again.",
                 |folder| folder.name.as_str(),
             );
-            settings::paragraph(ui, "folder-name", name, width - 40.0, DIALOG_NAME);
-            let consequences = "Its songs leave the library. Files are not deleted.";
-            settings::paragraph(ui, "consequences", consequences, width - 40.0, DIALOG_NOTE);
+            action_menu::confirmation_copy(
+                ui,
+                name,
+                "Its songs leave the library. Files are not deleted.",
+                width,
+            );
         },
     );
     // Swift's default action: Return confirms.
@@ -207,6 +219,10 @@ fn plate_h(ui: &Ui) -> f32 {
 /// puts the rows 4 apart instead of 12. `variant::CHOICES` (Swift's Add music sheet): 16 in and 8 apart, the 20-point title, the
 /// content, then the buttons as choices.
 pub(crate) fn sheet_body(ui: &mut Ui, c: &pxui::bodies::DialogConfig) {
+    if c.variant == variant::LIST_DIALOG {
+        lists::dialog_body(ui, c);
+        return;
+    }
     let choices = c.variant == variant::CHOICES;
     ui.column(
         if choices {
@@ -301,6 +317,7 @@ const FILES_BACK: pxui::Button = pxui::Button::DEFAULT
     .variant(variant::ROW)
     .size(Size::Fit, Size::Px(40.0))
     .align(Justify::Start)
+    .pad(Edges::ZERO.t(40.0 - 19.6))
     .icon(icon_drawing(Icon::Back))
     .icon_size(16.0)
     .gap(4.0)
@@ -324,14 +341,19 @@ const SHOW: pxui::Button = super::compact::list::WORD
     .name("Show non-audio files");
 
 /// Swift's folder/file marks in the # column, drawn as outlines.
-fn mark(ui: &mut Ui, directory: bool, color: Rgba) {
-    let node = ui.node("mark", Node::column().w_px(16.0).h_px(16.0));
+fn mark(ui: &mut Ui, directory: bool, size: f32, color: Rgba) {
+    let node = ui.node("mark", Node::column().w_px(size).h_px(size));
     ui.canvas(&node, move |paint, rect| {
-        let (x, y, w, h) = if directory {
-            (rect.x + 1.0, rect.y + 3.0, 14.0, 10.0)
-        } else {
-            (rect.x + 3.0, rect.y + 1.0, 10.0, 14.0)
-        };
+        if directory {
+            crate::icons::folder(paint, rect, color);
+            return;
+        }
+        let (x, y, w, h) = (
+            rect.x + size * 0.1875,
+            rect.y + size * 0.0625,
+            size * 0.625,
+            size * 0.875,
+        );
         paint.fill(Rect::new(x, y, w, 1.5), Fill::new(color).fractional());
         paint.fill(
             Rect::new(x, y + h - 1.5, w, 1.5),
@@ -351,70 +373,18 @@ const ADD_STEPS: [&str; 3] = [
     "Play your music from the library",
 ];
 
-/// The desktop folder table's columns: "#" and Time point-wide, the others sharing the rest by weight.
-/// The folder table's headings.
-const FOLDER_TITLES: [&str; 6] = ["#", "Name", "Kind", "Size", "On device", "Time"];
-
-/// Swift's `updateColumnMetrics` and `desktopColumnWidths`: "#" fits its content (44 points, 54 for a plain file, 56 for a folder,
-/// else the widest number and 40), the others their widest heading or content with Swift's paddings; the table shares the room
-/// after "#" by those widths. Measured once a snapshot.
-/// shortcut: measures the few longest strings of a column (by characters) rather than all of them, so a 10,000-entry folder stays
-/// cheap; a proportional face can make a shorter string wider, upgrade if a column visibly clips.
-fn folder_widths(ui: &mut Ui, entries: &[crate::files::Entry]) -> [f32; 6] {
-    const LONGEST: usize = 4;
-    let mut widths = [44.0f32, 0.0, 0.0, 0.0, 10.0 + 16.0, 0.0];
-    for entry in entries {
-        widths[0] = widths[0].max(if entry.directory {
-            56.0
-        } else if !entry.audio {
-            54.0
-        } else {
-            0.0
-        });
-    }
-    let mut text = ui.text_service();
-    let width = |text: &mut pxui::UiText<'_>, value: &str, style: Label| {
-        text.measure(value, style, None).map_or(0.0, |m| m.width)
-    };
-    for (index, (heading, padding)) in FOLDER_TITLES
-        .iter()
-        .zip([40.0, 16.0, 16.0, 16.0, 16.0, 28.0])
-        .enumerate()
-    {
-        widths[index] = widths[index].max(width(&mut text, heading, TABLE_HEADING) + padding);
-    }
-    let columns: [(fn(&crate::files::Entry) -> &str, Label, f32, usize); 5] = [
-        (|e| &e.number, TEXT_13, 40.0, 0),
-        (|e| &e.name, TEXT_14, 16.0, 1),
-        (|e| &e.kind, TEXT_14, 16.0, 2),
-        (|e| &e.size, MONO_12, 16.0, 3),
-        (|e| &e.time, MONO_12, 28.0, 5),
-    ];
-    for (value, style, padding, index) in columns {
-        let mut longest: [Option<&str>; LONGEST] = [None; LONGEST];
-        for entry in entries {
-            let candidate = value(entry);
-            if candidate.is_empty() {
-                continue;
-            }
-            let count = candidate.chars().count();
-            if let Some(slot) =
-                (0..LONGEST).find(|&i| longest[i].is_none_or(|kept| kept.chars().count() < count))
-            {
-                longest.copy_within(slot..LONGEST - 1, slot + 1);
-                longest[slot] = Some(candidate);
-            }
-        }
-        for candidate in longest.into_iter().flatten() {
-            widths[index] = widths[index].max(width(&mut text, candidate, style) + padding);
-        }
-    }
-    widths
-}
-/// The Time column's index: its heading and cells end 20 points before the table's end.
+/// Fixed tracks from the folder grid, with the remaining space given to Name.
+const FOLDER_TITLES: [&str; 7] = ["#", "Name", "Kind", "Size", "On device", "Time", ""];
+const FOLDER_WIDE: [f32; 7] = [72.0, 0.0, 160.0, 92.0, 104.0, 84.0, 52.0];
+const FOLDER_NARROW: [f32; 7] = [64.0, 0.0, 136.0, 80.0, 40.0, 64.0, 44.0];
+const FOLDER_TIGHT: [f32; 7] = [50.0, 0.0, 120.0, 76.0, 32.0, 62.0, 36.0];
+const AVAILABILITY: usize = 4;
 const TIME: usize = 5;
-// The table already reserves a one-point separator beyond the last column.
-const TIME_END: f32 = 19.0;
+const CELL_END: Node = Node::row()
+    .w(Size::Grow)
+    .h(Size::Grow)
+    .align(Align::Center)
+    .justify(Justify::End);
 /// The desktop folder table: no frame, nothing selected, a press or Return opens a row (the arrows only move the keyboard's row);
 /// 38-point rows (`localwave-row` / `FOLDER_ROW`) under the heading's 16.8-point line, 20 points of padding and separator.
 const FOLDER_TABLE: pxui::Table = pxui::Table::DEFAULT
@@ -428,6 +398,9 @@ const FOLDER_TABLE: pxui::Table = pxui::Table::DEFAULT
             .variant(variant::FOLDER_HEADING),
     )
     .variant(variant::FOLDER_ROW);
+thread_local! {
+    static TABLE_ENTRANCE: std::cell::Cell<Option<(files_motion::Entrance, f32)>> = const { std::cell::Cell::new(None) };
+}
 /// A folder table heading (`localwave-heading` / `FOLDER_HEADING`): Swift's 12-point medium secondary title.
 pub(super) fn heading_body(ui: &mut Ui, c: &pxui::bodies::TableHeadConfig) {
     let mut layout = ui.node_layout(&c.node);
@@ -436,28 +409,47 @@ pub(super) fn heading_body(ui: &mut Ui, c: &pxui::bodies::TableHeadConfig) {
         // Swift's table spans the page: its "#" sits at the page's 32-point inset
         layout.padding.l = 32.0;
     }
-    if c.index == TIME {
+    if c.index == TIME || c.index == 3 {
         layout.justify = Justify::End;
-        layout.padding.r = TIME_END;
+    } else if c.index == AVAILABILITY {
+        layout.padding.l = 22.0;
     }
     ui.set_node_layout(&c.node, &layout);
-    ui.label(c.text_of(&c.title), TABLE_HEADING.role(Role::Unknown));
+    let text = ui.label(c.text_of(&c.title), TABLE_HEADING.role(Role::Unknown));
+    if let Some((enter, _)) = TABLE_ENTRANCE.get() {
+        enter.part(ui, &text, 4, (32.0, 0.0));
+    }
+}
+
+pub(super) fn row_body(ui: &mut Ui, c: &pxui::bodies::TableRowConfig) {
+    ui.slot(c.content);
+    if let Some((enter, width)) = TABLE_ENTRANCE.get() {
+        ui.within(&c.row, &mut |ui| {
+            let line = ui.view_of("folder-row-line", &width.to_bits(), |ui| {
+                ui.node("line", Node::row().w_px(width).h_px(1.0).look(LINE_FILL));
+            });
+            ui.set_node_layout(&line, &Node::column().w_px(width).h_px(1.0).at(0.0, 37.0));
+            enter.part(ui, &line, 5 + c.index as usize, (32.0, 0.0));
+        });
+    }
 }
 
 pub(super) fn view(
     ui: &mut Ui,
     player: &PlayerView<'_>,
     state: &ShellState,
+    width: f32,
     intent: &mut Option<Intent>,
 ) {
     let compact = ui.view_size().width < compact::BREAKPOINT;
-    let directory = player.files.and_then(|files| files.directory.as_ref());
-    // Swift's source list pads 16 points; its folder page 32.
-    let inset = if compact || directory.is_none() {
-        16.0
-    } else {
-        32.0
-    };
+    let directory = player.files.and_then(|files| {
+        if state.back_folder_origin {
+            files.parent_directory()
+        } else {
+            files.directory.as_ref()
+        }
+    });
+    let inset = if compact { 16.0 } else { 32.0 };
     // the source list scrolls: its top and bottom room is content (Swift's ScrollView padding), so cards run to the edges as it scrolls
     let list = directory.is_none();
     let page = ui.column(
@@ -477,16 +469,12 @@ pub(super) fn view(
             )),
         |ui| {
             if list {
-                spacer(ui, "top-room", if compact { 10.2 } else { 10.0 });
+                spacer(ui, "top-room", if compact { 10.0 } else { 28.0 });
             }
             let Some(files) = player.files else {
-                ui.label(
-                    "Loading folders…",
-                    TEXT_18.grow().h_px(40.0).color(SECONDARY),
-                );
                 return;
             };
-            match &files.directory {
+            match directory {
                 // the two pages share this column: each keeps its own identity
                 Some(directory) if files.account.is_some() => ui.id("folder-page", |ui| {
                     folder_page(
@@ -494,11 +482,21 @@ pub(super) fn view(
                         files,
                         directory,
                         (state, player.settings.show_non_audio),
+                        width,
                         compact,
                         intent,
                     )
                 }),
-                _ => ui.id("source-page", |ui| source_page(ui, files, compact, intent)),
+                _ => ui.id("source-page", |ui| {
+                    source_page(
+                        ui,
+                        files,
+                        state,
+                        compact,
+                        player.settings.download_ahead,
+                        intent,
+                    )
+                }),
             }
             if list {
                 spacer(ui, "bottom-room", 12.0);
@@ -553,34 +551,65 @@ fn progress_status(ui: &mut Ui, message: &str, compact: bool, intent: &mut Optio
 fn source_page(
     ui: &mut Ui,
     files: &crate::files::Snapshot,
+    state: &ShellState,
     compact: bool,
+    download_ahead: bool,
     intent: &mut Option<Intent>,
 ) {
     let enabled = files.account.is_some() && !files.busy;
-    ui.row(
-        Node::row()
-            .w(Size::Grow)
-            .h(Size::Fit)
-            .margin(Edges::ZERO.b(16.0).r(if compact { -10.0 } else { 0.0 })),
-        |ui| {
-            ui.column(Node::column().w(Size::Grow).h(Size::Fit).gap(4.0), |ui| {
-                ui.label("Folders", PAGE_TITLE);
-                ui.label(&files.source_count, CAPTION.grow());
-            });
-            // Swift's "+" opens an Add music sheet.
-            if ui
-                .icon_button(
+    let returned = state.pages.folder_overview_return();
+    let tab = (compact
+        && (returned.is_some()
+            || !state.skip_compact_entry && state.pages.print_folder_tab(state.entry_revision)))
+    .then(|| {
+        let revision = crate::hash((state.entry_revision, returned));
+        files_motion::Entrance::folder(ui, revision)
+    });
+    let side = returned.map_or(state.entry_side, |_| 1.0);
+    let heading = files_motion::group(ui, "source-heading", |ui| {
+        ui.row(
+            Node::row().w(Size::Grow).h(Size::Fit).margin(
+                Edges::ZERO
+                    .b(if compact { 14.0 } else { 18.0 })
+                    .r(if compact { -10.0 } else { 0.0 }),
+            ),
+            |ui| {
+                ui.column(
+                    Node::column()
+                        .w(Size::Grow)
+                        .h(Size::Fit)
+                        .gap(if compact { 0.0 } else { 6.0 }),
+                    |ui| {
+                        ui.label("Folders", if compact { PAGE_TITLE } else { DESKTOP_TITLE });
+                        let count = if compact {
+                            CAPTION
+                        } else {
+                            TEXT_14.grow().color(SECONDARY)
+                        };
+                        if files.sources.len() == 1 {
+                            ui.label("1 source", count);
+                        } else if !files.source_count.is_empty() {
+                            ui.label(&files.source_count, count);
+                        }
+                    },
+                );
+                // Swift's "+" opens an Add music sheet.
+                let add = ui.icon_button(
                     "add-music",
-                    icon_sized(Icon::Plus, 24.0),
+                    icon_sized(Icon::Plus, 22.0),
                     "Add music",
                     &TITLE_KEY.disabled(!enabled),
-                )
-                .clicked
-            {
-                *intent = Some(Intent::ShowAddMusic);
-            }
-        },
-    );
+                );
+                if add.clicked {
+                    state.popup_pressed.set(Some(ui.rect(&add.handle)));
+                    *intent = Some(Intent::ShowAddMusic);
+                }
+            },
+        );
+    });
+    if let Some(tab) = tab {
+        tab.tab_part(ui, &heading, 0, side);
+    }
     if !files
         .sources
         .iter()
@@ -589,57 +618,99 @@ fn source_page(
         status(ui, files, compact, intent);
     }
     let Some(user) = files.account else {
-        if files.message.is_empty() {
-            ui.label(
-                "Loading folders…",
-                TEXT_14.grow().h_px(40.0).color(SECONDARY),
-            );
-        }
         return;
     };
     if files.sources.is_empty() {
-        ui.label(
-            "Point it at a folder.",
-            TEXT_28.grow().h_px(48.0).color(INK),
-        );
-        ui.label(
-            "Your files stay where they are. Nothing is uploaded.",
-            PARAGRAPH_14.color(SECONDARY),
-        );
-        for (index, step) in ADD_STEPS.iter().enumerate() {
-            let row = ui.node(
-                Key::Id(index as i64),
-                Node::row()
-                    .w(Size::Grow)
-                    .h_px(44.0)
-                    .gap(16.0)
-                    .align(Align::Center),
+        let empty = files_motion::group(ui, "source-empty", |ui| {
+            ui.column(
+                Node::column().w(Size::Grow).max_w(416.0).h(Size::Fit),
+                |ui| {
+                    spacer(ui, "empty-gap", if compact { 16.0 } else { 8.0 });
+                    ui.label(
+                        "Point it at a folder.",
+                        TEXT_24
+                            .grow()
+                            .h_px(28.0)
+                            .line_height(28.0)
+                            .tracking(-0.02)
+                            .weight(500)
+                            .color(INK),
+                    );
+                    spacer(ui, "empty-detail-gap", 8.0);
+                    ui.label(
+                        "Your files stay where they are. Nothing is uploaded.",
+                        PARAGRAPH_14.color(SECONDARY),
+                    );
+                    spacer(ui, "empty-steps-gap", 20.0);
+                    rule(ui, "empty-steps-rule", false);
+                    for (index, mut step) in ADD_STEPS.into_iter().enumerate() {
+                        if index == 0 && !compact {
+                            step = "Choose a folder";
+                        }
+                        let row = ui.node(
+                            Key::Id(index as i64),
+                            Node::row()
+                                .w(Size::Grow)
+                                .h_px(44.0)
+                                .gap(16.0)
+                                .align(Align::Center),
+                        );
+                        ui.within(&row, &mut |ui| {
+                            ui.label(["1", "2", "3"][index], MONO_13.w_px(12.0).color(SECONDARY));
+                            ui.label(step, TEXT_15.grow().h_px(21.0).color(INK));
+                        });
+                        ui.canvas_over(&row, move |paint, rect| {
+                            paint.fill(
+                                Rect::new(rect.x, rect.y + rect.h - 1.0, rect.w, 1.0),
+                                Fill::new(Rgba::token(LINE)).fractional(),
+                            )
+                        });
+                    }
+                    spacer(ui, "empty-add-gap", 20.0);
+                    if ui
+                        .button(
+                            "empty-add",
+                            "Add music",
+                            &PLATE_INK
+                                .size(Size::Grow, Size::Px(52.0))
+                                .icon(icon_sized(Icon::Plus, 18.0))
+                                .icon_size(18.0)
+                                .gap(8.0)
+                                .label(TEXT_15)
+                                .disabled(!enabled),
+                        )
+                        .clicked
+                    {
+                        *intent = Some(Intent::ShowAddMusic);
+                    }
+                },
             );
-            ui.within(&row, &mut |ui| {
-                ui.label(["1", "2", "3"][index], MONO_13.w_px(12.0).color(SECONDARY));
-                ui.label(step, TEXT_15.grow().h_px(24.0).color(INK));
-            });
-            ui.canvas_over(&row, move |paint, rect| {
-                paint.fill(
-                    Rect::new(rect.x, rect.y + rect.h - 1.0, rect.w, 1.0),
-                    Fill::new(Rgba::token(LINE)).fractional(),
-                )
-            });
+        });
+        if let Some(tab) = tab {
+            tab.tab_part(ui, &empty, 1, side);
         }
+        return;
     }
-    for folder in files.sources.iter() {
+    ui.column(Node::column().w(Size::Grow).max_w(720.0).h(Size::Fit), |ui| {
+    for (index, folder) in files.sources.iter().enumerate() {
         let progress =
             (files.syncing_server == Some(folder.id)).then_some((files.progress.as_str(), compact));
-        source_card(ui, user, folder, progress, intent);
+        let card = files_motion::group(ui, Key::Id(folder.id), |ui| {
+            source_card(ui, user, folder, progress, state, intent);
+        });
+        if let Some(tab) = tab {
+                tab.tab_part(ui, &card, index + 1, side);
+        }
     }
-    ui.column(
+    let offline = files_motion::group(ui, "source-cache", |ui| {
+ui.column(
         Node::column()
             .w(Size::Grow)
             .h(Size::Fit)
-            .margin(Edges::ZERO.t(16.0)),
+            .margin(Edges::ZERO.t(20.0)),
         |ui| {
             rule(ui, "offline-rule", false);
-            spacer(ui, "offline-gap", 16.0);
+            spacer(ui, "offline-gap", 20.0);
             let label = container(
                 ui,
                 "offline-label",
@@ -649,8 +720,8 @@ fn source_page(
                 &PAPER_FILL,
             );
             ui.within(&label, &mut |ui| {
-                ui.label("Offline space", BODY_INK.grow());
-                ui.label(&files.offline_usage, MONO_12.color(INK));
+                ui.label("Offline space", TEXT_13.grow().weight(500).color(INK));
+                ui.label(&files.offline_usage, MONO_DIM);
             });
             spacer(ui, "offline-bar-gap", 10.0);
             ui.progress(
@@ -661,18 +732,23 @@ fn source_page(
             );
             spacer(ui, "offline-note-gap", 8.0);
             ui.label(
-                "Songs download as you play them, two ahead. What you keep offline stays.",
+                if download_ahead { "Cloud songs download when played and the next two download ahead. Pinned folders stay." } else { "Cloud songs download when played. Pinned folders stay." },
                 PARAGRAPH_13.color(SECONDARY),
             );
         },
     );
+    });
+    if let Some(tab) = tab {
+            tab.tab_part(ui, &offline, files.sources.len() + 1, side);
+    }
+    });
 }
 
-/// A source folder's card: 17 in, 8 under; the folder card's line border (ink while the folder needs reconnecting).
+/// A source folder's card: a one-point border, 17 points inside it and eight below.
 const SOURCE_CARD: Node = Node::column()
     .w(Size::Grow)
     .h(Size::Fit)
-    .pad(17.0)
+    .pad(18.0)
     .margin(Edges::ZERO.b(8.0));
 const FOLDER_CARD_LOOKS: States = States::of(FOLDER_CARD);
 const FOLDER_CARD_ERROR_LOOKS: States = States::of(FOLDER_CARD_ERROR);
@@ -682,6 +758,7 @@ fn source_card(
     user: i64,
     folder: &Folder,
     progress: Option<(&str, bool)>,
+    state: &ShellState,
     intent: &mut Option<Intent>,
 ) {
     let target = Target {
@@ -697,7 +774,7 @@ fn source_card(
     };
     let card = ui.pressable(
         Key::Id(folder.id),
-        SOURCE_CARD.role(if error || folder.is_server {
+        SOURCE_CARD.role(if error && !folder.is_server {
             Role::Group
         } else {
             Role::Button
@@ -709,15 +786,21 @@ fn source_card(
                 "source-top",
                 Axis::Row,
                 Size::Grow,
-                Size::Px(44.0),
+                Size::Px(42.0),
                 &PAPER_FILL,
             );
             ui.within(&top, &mut |ui| {
-                ui.column(Node::column().w(Size::Grow).h(Size::Grow).gap(2.0), |ui| {
+                ui.column(Node::column().w(Size::Grow).h(Size::Grow), |ui| {
                     ui.label(&folder.name, TEXT_17.grow().weight(500).color(INK));
-                    ui.label(&folder.path, CAPTION.grow());
+                    ui.label(
+                        if folder.is_server {
+                            "OpenSubsonic server"
+                        } else {
+                            &folder.path
+                        },
+                        CAPTION.grow(),
+                    );
                 });
-                ui.label(&folder.count, CAPTION);
             });
             if let Some((message, compact)) = progress {
                 progress_status(ui, message, compact, intent);
@@ -747,7 +830,7 @@ fn source_card(
                             );
                         },
                     );
-                    ui.label(message, PARAGRAPH_13.line_height(18.85).color(INK));
+                    ui.label(message, PARAGRAPH_13.color(DANGER));
                 });
                 spacer(ui, "buttons-gap", 12.0);
                 ui.id("source-buttons", |ui| {
@@ -774,40 +857,62 @@ fn source_card(
                         );
                         if options.clicked {
                             let at = ui.rect(&options.handle);
-                            *intent = Some(Intent::SourceMenu(target, (at.x, at.y + at.h)));
+                            state.popup_pressed.set(Some(at));
+                            *intent = Some(Intent::SourceMenu(
+                                target,
+                                action_menu::key_anchor(ui, at, OPTIONS),
+                            ));
                         }
                     });
                 });
             } else {
-                spacer(ui, "source-gap", 14.0);
-                if !folder.stats.is_empty() {
-                    let footer = container(
-                        ui,
-                        "source-footer",
-                        Axis::Row,
-                        Size::Grow,
-                        Size::Px(18.2),
-                        &PAPER_FILL,
-                    );
-                    ui.within(&footer, &mut |ui| {
-                        ui.label(&folder.stats, CAPTION.grow());
-                    });
-                    if folder.is_server {
-                        spacer(ui, "buttons-gap", 12.0);
-                    }
-                }
+                spacer(ui, "source-gap", 16.0);
+                ui.progress(
+                    "device",
+                    "Songs on this device",
+                    Some(folder.on_device),
+                    &BAR,
+                );
+                spacer(ui, "device-gap", 10.0);
+                let footer = container(
+                    ui,
+                    "source-footer",
+                    Axis::Row,
+                    Size::Grow,
+                    Size::Px(18.2),
+                    &PAPER_FILL,
+                );
+                ui.within(&footer, &mut |ui| {
+                    ui.label(&folder.count, CAPTION.grow());
+                    ui.label(&folder.stats, CAPTION);
+                });
                 if folder.is_server {
-                    let options = ui.button(
-                        "source-options",
-                        "Options",
-                        &PLATE
-                            .size(Size::Px(100.0), Size::Px(44.0))
-                            .label(CARD_KEY.color(INK)),
+                    spacer(ui, "buttons-gap", 12.0);
+                    ui.row(
+                        Node::row()
+                            .w(Size::Grow)
+                            .h_px(44.0)
+                            .align(Align::Center)
+                            .gap(8.0),
+                        |ui| {
+                            ui.label(&folder.scan_status, CAPTION.grow().role(Role::StatusBar));
+                            let options = ui.button(
+                                "source-options",
+                                "Options",
+                                &PLATE
+                                    .size(Size::Px(100.0), Size::Px(44.0))
+                                    .label(CARD_KEY.color(INK)),
+                            );
+                            if options.clicked {
+                                let at = ui.rect(&options.handle);
+                                state.popup_pressed.set(Some(at));
+                                *intent = Some(Intent::SourceMenu(
+                                    target,
+                                    action_menu::key_anchor(ui, at, OPTIONS),
+                                ));
+                            }
+                        },
                     );
-                    if options.clicked {
-                        let at = ui.rect(&options.handle);
-                        *intent = Some(Intent::SourceMenu(target, (at.x, at.y + at.h)));
-                    }
                 }
             }
         },
@@ -815,7 +920,7 @@ fn source_card(
     ui.a11y_name(&card.handle, &folder.name);
     if card.secondary {
         *intent = Some(Intent::SourceMenu(target, ui.signal(&card.handle).pointer));
-    } else if !error && !folder.is_server && intent.is_none() && card.clicked {
+    } else if (!error || folder.is_server) && intent.is_none() && card.clicked {
         *intent = Some(Intent::Files(Request::Browse(Location {
             user,
             source: folder.id,
@@ -829,6 +934,7 @@ fn folder_page(
     files: &crate::files::Snapshot,
     directory: &crate::files::Directory,
     (state, show_non_audio): (&ShellState, bool),
+    width: f32,
     compact: bool,
     intent: &mut Option<Intent>,
 ) {
@@ -843,14 +949,58 @@ fn folder_page(
         source: location.source,
         root: directory.source_root,
     };
-    // Swift's shipping Mac app (its iOS build) pushes the folder page under an empty 88-point navigation bar: the same room here
-    spacer(ui, "navigation-room", 88.0);
-    // Swift's desktop page has no keys here: Import and the folder's options are its right-click menu (`page` below)
-    ui.row(BACK_BAR.margin(Edges::ZERO.l(-6.0)), |ui| {
-        if ui.button("back", "Back", &FILES_BACK).clicked {
-            *intent = Some(up(directory));
-        }
+    let enter = files_motion::Entrance::folder(ui, crate::hash((state.entry_revision, location)));
+    let back = files_motion::group(ui, "back-ink", |ui| {
+        ui.row(BACK_BAR.margin(Edges::ZERO.l(-6.0)), |ui| {
+            if ui.button("back", "Back", &FILES_BACK).clicked {
+                *intent = Some(up(directory));
+            }
+        });
     });
+    enter.part(ui, &back, 0, (0.0, 14.0));
+    let path = files_motion::group(ui, "path-ink", |ui| {
+        ui.row(
+            Node::row()
+                .w(Size::Grow)
+                .h_px(32.2)
+                .padding(Edges::ZERO.t(14.0))
+                .gap(6.0)
+                .flags(Flags::CLIP),
+            |ui| {
+                let link = pxui::Button::DEFAULT
+                    .variant(variant::KEY)
+                    .size(Size::Fit, Size::Px(18.2))
+                    .pad(Edges::ZERO)
+                    .label(CAPTION);
+                if ui.button("folder-roots", "Folders", &link).clicked {
+                    *intent = Some(Intent::Files(Request::Roots));
+                }
+                let path = if directory.breadcrumb.is_empty() {
+                    &directory.title
+                } else {
+                    &directory.breadcrumb
+                };
+                let segments = path.split(" / ");
+                let count = segments.clone().count();
+                for (i, name) in segments.enumerate() {
+                    ui.id(Key::Id(i as i64), |ui| {
+                        ui.label("/", TEXT_13.color(TERTIARY));
+                        if i + 2 == count && directory.up.is_some() {
+                            if ui.button("parent", name, &link).clicked {
+                                *intent = Some(up(directory));
+                            }
+                        } else {
+                            ui.label(
+                                name,
+                                TEXT_13.color(if i + 1 == count { INK } else { SECONDARY }),
+                            );
+                        }
+                    });
+                }
+            },
+        );
+    });
+    enter.part(ui, &path, 1, (32.0, 0.0));
     if let Some(message) = &directory.error {
         let row = ui.node(
             "folder-error",
@@ -889,85 +1039,125 @@ fn folder_page(
             }
         });
     }
-    ui.column(
-        Node::column()
-            .w(Size::Grow)
-            .h(Size::Fit)
-            .padding(Edges::ZERO.t(28.0).b(18.0)),
-        |ui| {
-            if !directory.breadcrumb.is_empty() {
-                ui.label(&directory.breadcrumb, BODY_DIM.grow());
-                spacer(ui, "breadcrumb-gap", 8.0);
-            }
-            ui.label(&directory.title, DESKTOP_TITLE);
-            spacer(ui, "summary-gap", 6.0);
-            ui.label(&directory.summary, BODY_DIM.grow());
-        },
-    );
-    let tools = ui.node(
-        "folder-tools",
-        if compact {
-            FOLDER_TOOLS.wrap()
+    let heading = files_motion::group(ui, "title-ink", |ui| {
+        ui.column(
+            Node::column()
+                .w(Size::Grow)
+                .h(Size::Fit)
+                .padding(Edges::ZERO.t(12.0).b(18.0)),
+            |ui| {
+                ui.label(&directory.title, DESKTOP_TITLE);
+                spacer(ui, "summary-gap", 6.0);
+                ui.label(&directory.summary, BODY_DIM.grow());
+            },
+        );
+    });
+    enter.part(ui, &heading, 2, (32.0, 0.0));
+    let active = state.files_filter;
+    let tight = width < 600.0;
+    let tools = files_motion::group(ui, "tools-ink", |ui| {
+        let tools = ui.node(
+            "folder-tools",
+            if tight {
+                FOLDER_TOOLS.gap(2.0)
+            } else {
+                FOLDER_TOOLS
+            },
+        );
+        let pad = if tight {
+            Edges::ZERO.l(4.0).r(4.0)
         } else {
-            FOLDER_TOOLS
-        },
-    );
-    ui.within(&tools, &mut |ui| {
-        let ready = !directory.songs.is_empty() && !files.busy;
-        if ui
-            .button(
-                "play-folder",
-                "Play folder",
-                &TOOL
-                    .icon(icon_drawing(Icon::Play))
-                    .icon_size(16.0)
-                    .disabled(!ready),
+            Edges::ZERO.l(10.0).r(10.0)
+        };
+        let tool = TOOL.pad(pad);
+        ui.within(&tools, &mut |ui| {
+            let ready = !directory.songs.is_empty() && !files.busy;
+            if ui
+                .button(
+                    "play-folder",
+                    "Play folder",
+                    &tool
+                        .icon(icon_drawing(Icon::Play))
+                        .icon_size(16.0)
+                        .disabled(!ready),
+                )
+                .clicked
+            {
+                *intent = Some(Intent::PlayFolder);
+            }
+            if ui
+                .button(
+                    "shuffle",
+                    "Shuffle",
+                    &tool
+                        .icon(icon_drawing(Icon::Shuffle))
+                        .icon_size(16.0)
+                        .disabled(!ready),
+                )
+                .clicked
+            {
+                *intent = Some(Intent::ShuffleFolder);
+            }
+            if ui
+                .button(
+                    "keep-offline",
+                    if directory.kept {
+                        "Kept offline"
+                    } else {
+                        "Keep offline"
+                    },
+                    &super::find::keep_offline(directory.kept)
+                        .pad(pad)
+                        .disabled(!ready),
+                )
+                .clicked
+            {
+                *intent = Some(Intent::KeepFolder);
+            }
+            ui.node("tools-space", Node::DEFAULT.w(Size::Grow).h(Size::Px(1.0)));
+            for (i, (name, filter)) in ["All", "Offline", "In cloud"]
+                .into_iter()
+                .zip(FILTERS)
+                .enumerate()
+            {
+                ui.id(Key::Id(i as i64), |ui| {
+                    if ui
+                        .button(
+                            "availability",
+                            name,
+                            &tool
+                                .selected(filter == active)
+                                .detail(if width <= 760.0 {
+                                    ""
+                                } else {
+                                    &directory.filter_counts[i]
+                                })
+                                .detail_label(MONO_11),
+                        )
+                        .clicked
+                    {
+                        *intent = Some(Intent::FilesFilter(filter));
+                    }
+                });
+            }
+        });
+        ui.canvas_over(&tools, move |paint, rect| {
+            paint.fill(
+                Rect::new(rect.x - 32.0, rect.y + rect.h - 1.0, rect.w + 64.0, 1.0),
+                Fill::new(Rgba::token(LINE)).fractional(),
             )
-            .clicked
-        {
-            *intent = Some(Intent::PlayFolder);
-        }
-        if ui
-            .button(
-                "shuffle",
-                "Shuffle",
-                &TOOL
-                    .icon(icon_drawing(Icon::Shuffle))
-                    .icon_size(16.0)
-                    .disabled(!ready),
-            )
-            .clicked
-        {
-            *intent = Some(Intent::ShuffleFolder);
-        }
-        if ui
-            .button(
-                "keep-offline",
-                if directory.kept {
-                    "Kept offline"
-                } else {
-                    "Keep offline"
-                },
-                &super::find::keep_offline(directory.kept).disabled(!ready),
-            )
-            .clicked
-        {
-            *intent = Some(Intent::KeepFolder);
-        }
-        ui.node("tools-space", Node::DEFAULT.w(Size::Grow).h(Size::Px(1.0)));
-        if !compact {
-            legend(ui);
-        }
+        });
     });
-    ui.canvas_over(&tools, move |paint, rect| {
-        paint.fill(
-            Rect::new(rect.x - 32.0, rect.y + rect.h - 1.0, rect.w + 64.0, 1.0),
-            Fill::new(Rgba::token(LINE)).fractional(),
-        )
-    });
+    enter.part(ui, &tools, 3, (32.0, 0.0));
     status(ui, files, compact, intent);
-    if directory.entries.is_empty() {
-        ui.label("Nothing here.", TEXT_14.grow().h_px(48.0).color(SECONDARY));
+    let shown = directory.shown(active, true);
+    if shown == 0 {
+        let empty = match active {
+            FilesFilter::All => "Nothing here.",
+            FilesFilter::Offline => "Nothing here is on this device.",
+            FilesFilter::Cloud => "Nothing here is only in the cloud.",
+        };
+        ui.label(empty, TEXT_14.grow().h_px(48.0).color(SECONDARY));
         return;
     }
     // The parent participates in the identity, giving each destination its own scroll state.
@@ -983,148 +1173,203 @@ fn folder_page(
             .h(Size::Grow)
             .margin(Edges::ZERO.l(-32.0).r(-32.0)),
     );
-    let entries = &directory.entries;
+    let entry = |index| directory.entry(active, index);
+    let revision = pxui::hash_of(&(files.revision, active as u8));
     let mut table = state.folder_table.borrow_mut();
     // the rows keep their builds while the snapshot holds; its flags (plain files disabled) are written once a snapshot
-    if table.selection.revision != Some(files.revision) {
-        table.selection.rows.resize(entries.len(), 0);
-        for (flags, entry) in table.selection.rows.iter_mut().zip(entries) {
-            let plain = !entry.directory && !entry.audio;
+    if table.selection.revision != Some(revision) {
+        table.selection.rows.resize(shown, 0);
+        for (index, flags) in table.selection.rows.iter_mut().enumerate() {
+            let plain = entry(index).is_none_or(|entry| !entry.directory && !entry.audio);
             *flags = *flags & pxui::ListState::SELECTED
                 | if plain { pxui::ListState::DISABLED } else { 0 };
         }
-        table.selection.revision = Some(files.revision);
+        table.selection.revision = Some(revision);
     }
     // Desktop lists every file, the plain ones greyed (Swift).
     let mut r = None;
     ui.within(&list, &mut |ui| {
-        let widths = match state.folder_columns.get() {
-            (revision, widths) if revision == files.revision => widths,
-            _ => {
-                let widths = folder_widths(ui, entries);
-                state.folder_columns.set((files.revision, widths));
-                widths
-            }
+        let widths = if tight {
+            FOLDER_TIGHT
+        } else if width <= 760.0 {
+            FOLDER_NARROW
+        } else {
+            FOLDER_WIDE
         };
-        let columns: [pxui::Column; 6] = std::array::from_fn(|i| {
-            let column = pxui::Column::new(FOLDER_TITLES[i]);
-            if i == 0 {
-                column.w_px(widths[0]).grip(false)
+        let columns: [pxui::Column; 7] = std::array::from_fn(|i| {
+            let title = if i == AVAILABILITY && width <= 760.0 {
+                ""
             } else {
-                column.share(widths[i])
+                FOLDER_TITLES[i]
+            };
+            let column = pxui::Column::new(title);
+            if i == 1 {
+                column.share(1.0)
+            } else {
+                column.w_px(widths[i]).grip(false)
             }
         });
+        let previous = TABLE_ENTRANCE.replace(Some((enter, width)));
         r = Some(ui.table(
             "directory-entries",
             &columns,
-            entries.len(),
-            &|i| entries[i].id,
+            shown,
+            &|i| entry(i).map_or(0, |entry| entry.id),
             &mut table,
             &FOLDER_TABLE,
             &mut |ui, index, column, cell| {
-                let entry = &entries[index];
-                let other = !entry.directory && !entry.audio;
-                let tone = if other { TERTIARY } else { SECONDARY };
-                match column {
-                    0 => {
-                        ui.row(NUMBER_CELL, |ui| {
-                            if entry.audio {
-                                ui.label(&entry.number, TEXT_13.color(tone));
-                            } else {
-                                mark(ui, entry.directory, Rgba::token(tone))
-                            }
-                        });
-                    }
-                    1 => {
-                        ui.a11y_name(&cell.handle, &entry.name);
-                        ui.label(
-                            &entry.name,
-                            TEXT_14.grow().color(if other { TERTIARY } else { INK }),
-                        );
-                    }
-                    2 => {
-                        ui.label(&entry.kind, TEXT_14.grow().color(tone));
-                    }
-                    3 => {
-                        ui.label(&entry.size, MONO_12.grow().color(tone));
-                    }
-                    4 => match entry.glyph {
-                        Some(glyph) => super::songs::row::glyph(
-                            ui,
-                            (glyph.state, glyph.availability, glyph.pinned),
-                            None,
-                            true,
-                        ),
-                        None if entry.audio => {
-                            // Not imported yet: Swift imports on play; here the row offers Import.
-                            let import = ui.button(
-                                "import-file",
-                                "Import",
-                                &PLATE
-                                    .size(Size::Px(72.0), Size::Px(36.0))
-                                    .disabled(files.busy),
+                let Some(entry) = entry(index) else { return };
+                if column == 1 {
+                    ui.a11y_name(&cell.handle, &entry.name);
+                }
+                let ink = ui.view_of("folder-cell-ink", &(revision, width.to_bits()), |ui| {
+                    let other = !entry.directory && !entry.audio;
+                    let tone = if other { TERTIARY } else { SECONDARY };
+                    match column {
+                        0 => {
+                            ui.row(NUMBER_CELL, |ui| {
+                                mark(ui, entry.directory, 16.0, Rgba::token(tone));
+                            });
+                        }
+                        1 => {
+                            ui.label(
+                                &entry.name,
+                                TEXT_14.grow().color(if other { TERTIARY } else { INK }),
                             );
-                            if import.clicked {
-                                *intent = Some(Intent::Files(Request::ImportPath {
-                                    user: location.user,
-                                    source: location.source,
-                                    path: entry.id,
-                                }));
+                        }
+                        2 => {
+                            ui.label(&entry.kind, TEXT_14.grow().color(tone));
+                        }
+                        3 => {
+                            ui.row(CELL_END, |ui| {
+                                ui.label(&entry.size, MONO_12.lines(1).color(tone));
+                            });
+                        }
+                        AVAILABILITY => match entry.glyph {
+                            Some(glyph) => {
+                                ui.row(
+                                    Node::row()
+                                        .h(Size::Grow)
+                                        .align(Align::Center)
+                                        .pad_x(if width <= 760.0 { 4.0 } else { 14.0 }),
+                                    |ui| {
+                                        super::songs::row::glyph(
+                                            ui,
+                                            (glyph.state, glyph.availability, glyph.pinned),
+                                            None,
+                                            true,
+                                        );
+                                    },
+                                );
+                            }
+                            None if entry.audio => {
+                                // Not imported yet: Swift imports on play; here the row offers Import.
+                                let import = if width <= 760.0 {
+                                    ui.icon_button(
+                                        "import-file",
+                                        icon_sized(Icon::Add, 16.0),
+                                        "Import",
+                                        &icon_key(24.0, 36.0)
+                                            .look(&ICON_DIM_LOOKS)
+                                            .disabled(files.busy),
+                                    )
+                                } else {
+                                    ui.button(
+                                        "import-file",
+                                        "Import",
+                                        &PLATE
+                                            .size(Size::Px(72.0), Size::Px(36.0))
+                                            .disabled(files.busy),
+                                    )
+                                };
+                                if import.clicked {
+                                    *intent = Some(Intent::Files(Request::ImportPath {
+                                        user: location.user,
+                                        source: location.source,
+                                        path: entry.id,
+                                    }));
+                                }
+                            }
+                            None => {}
+                        },
+                        TIME => {
+                            ui.row(CELL_END, |ui| {
+                                ui.label(&entry.time, MONO_12.lines(1).color(tone));
+                            });
+                        }
+                        _ if !other => {
+                            let key = ui.icon_button(
+                                "actions",
+                                icon_sized(Icon::RowMore, 16.0),
+                                if entry.directory {
+                                    "Folder actions"
+                                } else {
+                                    "File actions"
+                                },
+                                &icon_key(32.0, 32.0).look(&ICON_DIM_LOOKS),
+                            );
+                            if key.clicked {
+                                let rect = ui.rect(&key.handle);
+                                state.popup_pressed.set(Some(rect));
+                                let at = action_menu::key_anchor(ui, rect, OPTIONS);
+                                *intent = Some(if entry.directory {
+                                    Intent::FolderMenu(Some(entry.id), at)
+                                } else if let Some(song) = entry.song {
+                                    Intent::SongMenu(index, song, 0, at)
+                                } else {
+                                    Intent::SourceMenu(target, at)
+                                });
                             }
                         }
-                        None => {}
-                    },
-                    _ => {
-                        ui.row(TIME_CELL, |ui| {
-                            ui.label(&entry.time, MONO_12.color(tone));
-                        });
+                        _ => {}
                     }
-                }
+                });
+                enter.part(ui, &ink, 5 + index, (32.0, 0.0));
             },
         ));
+        TABLE_ENTRANCE.set(previous);
     });
+    if let Some(table) = &r {
+        enter.part(ui, &table.head.response.handle, 4, (32.0, 0.0));
+    }
     drop(table);
     #[cfg(target_os = "ios")]
     if let Some(r) = &r {
         state.page_scroll.mount(ui, r.rows.handle);
     }
-    // Swift's `lwContextMenu { administrationMenu() }`: a secondary click on the rows opens the folder menu (Import folder first)
     if let Some(r) = &r
-        && r.rows.secondary.is_some()
+        && let Some(index) = r.rows.secondary
         && intent.is_none()
     {
-        *intent = Some(Intent::SourceMenu(
-            target,
-            ui.signal(&r.rows.handle).pointer,
-        ));
+        let at = ui.signal(&r.rows.handle).pointer;
+        *intent = Some(match entry(index) {
+            Some(entry) if entry.directory => Intent::FolderMenu(Some(entry.id), at),
+            Some(crate::files::Entry {
+                song: Some(song), ..
+            }) => Intent::SongMenu(index, *song, 0, at),
+            _ => Intent::SourceMenu(target, at),
+        });
     }
     // a folder opens on a press or Return (`activated`), never on an arrow key
     let open = r
         .and_then(|r| r.rows.activated)
-        .filter(|&i| entries.get(i).is_some_and(|entry| entry.directory));
-    if let Some(i) = open
+        .and_then(entry)
+        .filter(|entry| entry.directory);
+    if let Some(folder) = open
         && intent.is_none()
     {
         *intent = Some(Intent::Files(Request::Browse(Location {
-            parent: Some(entries[i].id),
+            parent: Some(folder.id),
             ..location
         })));
     }
 }
-/// A folder table's Time cell leaves the same inset as its heading, including the kit's eight-point cell padding.
 /// A folder table's "#" cell: its number or mark at the page's 32-point inset (the cell is 8 in).
 const NUMBER_CELL: Node = Node::row()
     .w(Size::Grow)
     .h(Size::Grow)
     .align(Align::Center)
     .padding(Edges::ZERO.l(24.0));
-const TIME_CELL: Node = Node::row()
-    .w(Size::Grow)
-    .h(Size::Grow)
-    .align(Align::Center)
-    .justify(Justify::End)
-    .padding(Edges::ZERO.r(TIME_END - 8.0));
-
 /// The phone folder list (`localwave-row` / `PHONE_ROW`): 56-point rows, the overlay scrollbar, no frame.
 const PHONE_FOLDER: pxui::SelectionList = pxui::SelectionList::DEFAULT
     .row_h(56.0)
@@ -1137,7 +1382,7 @@ const ROW_56: Node = Node::row()
     .h_px(56.0)
     .gap(12.0)
     .align(Align::Center)
-    .padding(Edges::ZERO.r(6.0));
+    .padding(Edges::ZERO.l(16.0).r(6.0));
 
 /// Swift's mobileFolder: back and item count, title with options, breadcrumb, Play folder / Shuffle / Keep offline
 /// keys, All / Offline / In cloud tabs and 56 pt file rows (tap plays, "…" opens the song menu). Gap: no Select mode.
@@ -1190,6 +1435,7 @@ fn compact_folder(
     let (selectable, selected) = state.folder_counts.get();
     use super::compact::list::{BACK_KEY, MORE, WORD};
     let location = directory.location;
+    let enter = files_motion::Entrance::folder(ui, crate::hash((state.entry_revision, location)));
     let target = Target {
         user: location.user,
         source: location.source,
@@ -1197,7 +1443,20 @@ fn compact_folder(
     };
     let top = ui.node(
         "folder-top",
-        Node::row().w(Size::Grow).h_px(44.0).align(Align::Center),
+        Node::row()
+            .w(Size::Grow)
+            .h_px(if selecting { 44.0 } else { 54.0 })
+            .align(Align::Center)
+            .padding(if selecting {
+                Edges::ZERO
+            } else {
+                Edges::ZERO.t(10.0)
+            })
+            .margin(if selecting {
+                Edges::ZERO
+            } else {
+                Edges::ZERO.l(-16.0).r(-10.0)
+            }),
     );
     if selecting {
         // Swift's selection header replaces the back row and the title.
@@ -1206,88 +1465,106 @@ fn compact_folder(
         });
     } else {
         ui.within(&top, &mut |ui| {
-            // Swift's phone folder page names its way back "Folders" at any depth (`backTitle`)
             if ui
-                .button("back", "Folders", &BACK_KEY.pad(Edges::ZERO.r(12.0)))
+                .button("back", "Back", &BACK_KEY.pad(Edges::ZERO.l(10.0).r(12.0)))
                 .clicked
             {
                 *intent = Some(up(directory));
             }
             ui.node("top-space", Node::DEFAULT.w(Size::Grow).h(Size::Px(1.0)));
-            ui.label(&directory.detail, MONO_DIM);
-            if directory.songs.is_empty() {
-                return;
-            }
-            if ui
-                .button(
-                    "select",
-                    "Select",
-                    &WORD.pad(Edges::ZERO.l(8.0)).label(TEXT_15.color(INK)),
-                )
-                .clicked
-            {
-                *intent = Some(Intent::SelectMode(true));
-            }
+            let item = if shown == 1 { "item" } else { "items" };
+            let count = artist_page::Text::of(format_args!("{shown} {item}"));
+            ui.row(
+                Node::row().w(Size::Fit).align(Align::Center).gap(6.0),
+                |ui| {
+                    ui.label(count.as_str(), MONO_DIM);
+                    if selectable == 0 {
+                        ui.node("count-inset", Node::row().w_px(4.0));
+                    } else if ui
+                        .button(
+                            "select",
+                            "Select",
+                            &WORD
+                                .pad(Edges::ZERO.l(10.0).r(16.0))
+                                .label(TEXT_15.color(INK)),
+                        )
+                        .clicked
+                    {
+                        *intent = Some(Intent::SelectMode(true));
+                    }
+                },
+            );
         });
     }
     // Swift's `mobileFolder`: under the back row, title, path, keys, filters and rows 16 points apart
-    spacer(ui, "title-gap", 16.0);
     if !selecting {
         ui.id("folder-titles", |ui| {
-            ui.row(
-                Node::row().w(Size::Grow).h_px(44.0).align(Align::Start),
-                |ui| {
-                    ui.id("name", |ui| {
-                        ui.column(Node::column().w(Size::Grow).h(Size::Fit), |ui| {
-                            ui.label(&directory.title, PAGE_TITLE);
-                        });
-                    });
-                    // Swift's key sits 10 points into the page's margin
-                    ui.row(
-                        Node::row()
-                            .w_px(44.0)
-                            .h_px(44.0)
-                            .margin(Edges::ZERO.r(-10.0)),
-                        |ui| {
-                            let more = ui.icon_button(
-                                "source-options",
-                                icon_sized(Icon::More, 22.0),
-                                "Folder options",
-                                &ICON_44.look(&ICON_LOOKS),
+            let title = files_motion::group(ui, "title-ink", |ui| {
+                ui.row(
+                    Node::row().w(Size::Grow).h_px(44.0).align(Align::Start),
+                    |ui| {
+                        ui.id("name", |ui| {
+                            ui.column(
+                                Node::column()
+                                    .w(Size::Grow)
+                                    .h(Size::Fit)
+                                    .padding(Edges::ZERO.t(3.0)),
+                                |ui| {
+                                    ui.label(&directory.title, PAGE_TITLE);
+                                },
                             );
-                            if more.clicked {
-                                let at = ui.rect(&more.handle);
-                                *intent = Some(Intent::SourceMenu(target, (at.x, at.y + at.h)));
-                            }
-                        },
-                    );
-                },
-            );
+                        });
+                        // Swift's key sits 10 points into the page's margin
+                        ui.row(
+                            Node::row()
+                                .w_px(44.0)
+                                .h_px(44.0)
+                                .margin(Edges::ZERO.r(-10.0)),
+                            |ui| {
+                                let more = ui.icon_button(
+                                    "source-options",
+                                    icon_sized(Icon::More, 22.0),
+                                    "Folder options",
+                                    &ICON_44.look(&ICON_LOOKS),
+                                );
+                                if more.clicked {
+                                    let at = ui.rect(&more.handle);
+                                    *intent = Some(Intent::FolderMenu(None, (at.x, at.y + at.h)));
+                                }
+                            },
+                        );
+                    },
+                );
+            });
+            enter.folder_part(ui, &title, 1, false);
         });
     }
     if !directory.breadcrumb.is_empty() {
         spacer(ui, "path-gap", 16.0);
         // Swift's path: its names and slashes 6 points apart in a 13-point line (the worker joins them with " / ")
         ui.id("path", |ui| {
-            ui.row(
-                Node::row()
-                    .w(Size::Grow)
-                    .h_px(17.0)
-                    .gap(6.0)
-                    .padding(Edges::ZERO.t(4.0))
-                    .align(Align::Center)
-                    .flags(Flags::CLIP),
-                |ui| {
-                    for (index, name) in directory.breadcrumb.split(" / ").enumerate() {
-                        ui.id(Key::Id(index as i64), |ui| {
-                            if index > 0 {
-                                ui.label("/", TEXT_13.color(SECONDARY));
-                            }
-                            ui.label(name, TEXT_13.color(SECONDARY));
-                        });
-                    }
-                },
-            );
+            let path = files_motion::group(ui, "path-ink", |ui| {
+                ui.row(
+                    Node::row()
+                        .w(Size::Grow)
+                        .h_px(17.0)
+                        .gap(6.0)
+                        .padding(Edges::ZERO.t(4.0))
+                        .align(Align::Center)
+                        .flags(Flags::CLIP),
+                    |ui| {
+                        for (index, name) in directory.breadcrumb.split(" / ").enumerate() {
+                            ui.id(Key::Id(index as i64), |ui| {
+                                if index > 0 {
+                                    ui.label("/", TEXT_13.color(SECONDARY));
+                                }
+                                ui.label(name, TEXT_13.color(SECONDARY));
+                            });
+                        }
+                    },
+                );
+            });
+            enter.folder_part(ui, &path, 1, false);
         });
     }
     if let Some(message) = &directory.error {
@@ -1330,48 +1607,51 @@ fn compact_folder(
     }
     let ready = !directory.songs.is_empty() && !files.busy;
     spacer(ui, "keys-gap", 16.0);
-    ui.row(Node::row().w(Size::Grow).h_px(52.0).gap(8.0), |ui| {
-        if ui
-            .button(
-                "play-folder",
-                "Play folder",
-                &PLAY_PRIMARY
-                    .icon(icon_drawing(Icon::Play))
-                    .icon_size(18.0)
-                    .disabled(!ready),
-            )
-            .clicked
-        {
-            *intent = Some(Intent::PlayFolder);
-        }
-        if ui
-            .icon_button(
-                "shuffle",
-                icon_drawing(Icon::Shuffle),
-                "Shuffle folder",
-                &KEY_52.disabled(!ready),
-            )
-            .clicked
-        {
-            *intent = Some(Intent::ShuffleFolder);
-        }
-        let (icon, name) = if directory.kept {
-            (Icon::Kept, "Kept offline")
-        } else {
-            (Icon::Offline, "Keep folder offline")
-        };
-        if ui
-            .icon_button(
-                "keep-offline",
-                icon_drawing(icon),
-                name,
-                &KEY_52.selected(directory.kept).disabled(!ready),
-            )
-            .clicked
-        {
-            *intent = Some(Intent::KeepFolder);
-        }
+    let keys = files_motion::group(ui, "tools-ink", |ui| {
+        ui.row(Node::row().w(Size::Grow).h_px(52.0).gap(8.0), |ui| {
+            if ui
+                .button(
+                    "play-folder",
+                    "Play folder",
+                    &PLAY_PRIMARY
+                        .icon(icon_drawing(Icon::Play))
+                        .icon_size(18.0)
+                        .disabled(!ready),
+                )
+                .clicked
+            {
+                *intent = Some(Intent::PlayFolder);
+            }
+            if ui
+                .icon_button(
+                    "shuffle",
+                    icon_drawing(Icon::Shuffle),
+                    "Shuffle folder",
+                    &KEY_52.disabled(!ready),
+                )
+                .clicked
+            {
+                *intent = Some(Intent::ShuffleFolder);
+            }
+            let (icon, name) = if directory.kept {
+                (Icon::Kept, "Kept offline")
+            } else {
+                (Icon::Offline, "Keep folder offline")
+            };
+            if ui
+                .icon_button(
+                    "keep-offline",
+                    icon_drawing(icon),
+                    name,
+                    &KEY_52.selected(directory.kept).disabled(!ready),
+                )
+                .clicked
+            {
+                *intent = Some(Intent::KeepFolder);
+            }
+        });
     });
+    enter.folder_part(ui, &keys, 2, true);
     status(ui, files, true, intent);
     if directory.entries.is_empty() {
         ui.label(
@@ -1381,7 +1661,6 @@ fn compact_folder(
         return;
     }
     // Swift's All / Offline / In cloud tabs; the worker listed what each shows.
-    const FILTERS: [FilesFilter; 3] = [FilesFilter::All, FilesFilter::Offline, FilesFilter::Cloud];
     let filters = [
         pxui::Segment::new("All")
             .id(0)
@@ -1395,24 +1674,26 @@ fn compact_folder(
     ];
     let chosen = FILTERS.iter().position(|f| *f == files_filter);
     spacer(ui, "filters-gap", 16.0);
-    let tabs = ui.tabs("filter-tabs", &filters, chosen, &FILTER);
-    if tabs.response.clicked
-        && let Some(i) = tabs.chosen
-    {
-        *intent = Some(Intent::FilesFilter(FILTERS[i]));
-    }
-    spacer(ui, "rows-gap", 16.0);
+    let tabs = files_motion::group(ui, "tab-ink", |ui| {
+        let tabs = ui.tabs("filter-tabs", &filters, chosen, &FILTER);
+        if tabs.response.clicked
+            && let Some(i) = tabs.chosen
+        {
+            *intent = Some(Intent::FilesFilter(FILTERS[i]));
+        }
+    });
+    enter.folder_part(ui, &tabs, 3, true);
     let key = int_key(
         int_key(pxui::ui::key_of(0, "files-directory"), location.source),
         location.parent.unwrap_or(0),
     );
-    // Swift's rows run past the page's 16-point margin to the screen's edge
+    // The full-width row carries its own text inset.
     let list = ui.node(
         Key::Id(key),
         Node::column()
             .w(Size::Grow)
             .h(Size::Grow)
-            .margin(Edges::ZERO.r(-16.0)),
+            .margin(Edges::ZERO.l(-16.0).r(-16.0)),
     );
     // Swift's "N non-audio files hidden · show" closes the list (its trailer) while the setting is off.
     let footer = !show_non_audio && directory.non_audio > 0;
@@ -1467,75 +1748,95 @@ fn compact_folder(
                 };
                 let other = !entry.directory && !entry.audio;
                 ui.a11y_name(&cell.handle, &entry.name);
-                let row = ui.node("content", ROW_56);
-                ui.within(&row, &mut |ui| {
-                    ui.column(
-                        Node::column().w_px(16.0).h_px(16.0).center(),
-                        |ui| match entry.glyph {
-                            Some(glyph) if entry.audio => super::songs::row::glyph(
+                let ink = files_motion::group(ui, "folder-row-ink", |ui| {
+                    let row = ui.node("content", ROW_56);
+                    ui.within(&row, &mut |ui| {
+                        ui.column(Node::column().w_px(40.0).h_px(40.0).center(), |ui| {
+                            mark(ui, entry.directory, 22.0, Rgba::token(SECONDARY));
+                        });
+                        ui.column(Node::column().w(Size::Grow).h(Size::Fit), |ui| {
+                            ui.label(
+                                &entry.name,
+                                TEXT_15.grow().color(if other { TERTIARY } else { INK }),
+                            );
+                            if entry.directory || other {
+                                let detail = if entry.directory && !entry.kind.is_empty() {
+                                    &entry.kind
+                                } else {
+                                    &entry.detail
+                                };
+                                ui.label(detail, CAPTION.grow());
+                            } else {
+                                ui.label(&entry.detail, MONO_DIM.grow());
+                            }
+                        });
+                        if !selecting && let Some(glyph) = entry.glyph {
+                            super::songs::row::glyph_sized(
                                 ui,
                                 (glyph.state, glyph.availability, glyph.pinned),
                                 None,
                                 true,
-                            ),
-                            _ => mark(ui, entry.directory, Rgba::token(SECONDARY)),
-                        },
-                    );
-                    ui.column(Node::column().w(Size::Grow).h(Size::Fit), |ui| {
-                        ui.label(
-                            &entry.name,
-                            TEXT_15.grow().color(if other { TERTIARY } else { INK }),
-                        );
-                        ui.label(&entry.detail, MONO_DIM.grow());
-                    });
-                    if selecting {
-                        // Swift's trailing 44 pt checkbox, on saved songs only.
-                        if entry.song.is_some() {
-                            ui.id("select-cell", |ui| {
-                                ui.row(Node::row().w_px(44.0).h_px(44.0).center(), |ui| {
-                                    ui.checkbox(
-                                        "mark",
-                                        &entry.name,
-                                        cell.selected,
-                                        &super::compact::list::MARK,
-                                    );
+                                8.0,
+                            );
+                        }
+                        if selecting {
+                            // Swift's trailing 44 pt checkbox, on saved songs only.
+                            if entry.song.is_some() {
+                                ui.id("select-cell", |ui| {
+                                    ui.row(Node::row().w_px(44.0).h_px(44.0).center(), |ui| {
+                                        ui.checkbox(
+                                            "mark",
+                                            &entry.name,
+                                            cell.selected,
+                                            &super::compact::list::MARK,
+                                        );
+                                    });
                                 });
-                            });
+                            }
+                        } else if entry.directory {
+                            // Folder rows: Open folder / Play folder / Shuffle folder.
+                            let more = ui.icon_button(
+                                "actions",
+                                icon_sized(Icon::More, 18.0),
+                                "Actions for folder",
+                                &MORE,
+                            );
+                            if more.clicked {
+                                let at = ui.rect(&more.handle);
+                                *intent = Some(Intent::FolderMenu(
+                                    Some(entry.id),
+                                    (at.x + at.w - 44.0, at.y),
+                                ));
+                            }
+                        // Swift's per-file "…"; only saved songs have actions here.
+                        } else if let Some(song) = entry.song {
+                            let more = ui.icon_button(
+                                "actions",
+                                icon_sized(Icon::More, 18.0),
+                                "Actions for file",
+                                &MORE,
+                            );
+                            if more.clicked {
+                                let at = ui.rect(&more.handle);
+                                *intent = Some(Intent::SongMenu(
+                                    index,
+                                    song,
+                                    0,
+                                    (at.x + at.w - 44.0, at.y),
+                                ));
+                            }
                         }
-                    } else if entry.directory {
-                        // Folder rows: Open folder / Play folder / Shuffle folder.
-                        let more = ui.icon_button(
-                            "actions",
-                            icon_sized(Icon::More, 18.0),
-                            "Actions for folder",
-                            &MORE,
-                        );
-                        if more.clicked {
-                            let at = ui.rect(&more.handle);
-                            *intent =
-                                Some(Intent::FolderMenu(entry.id, (at.x + at.w - 44.0, at.y)));
-                        }
-                    // Swift's per-file "…"; only saved songs have actions here.
-                    } else if let Some(song) = entry.song {
-                        let more = ui.icon_button(
-                            "actions",
-                            icon_sized(Icon::More, 18.0),
-                            "Actions for file",
-                            &MORE,
-                        );
-                        if more.clicked {
-                            let at = ui.rect(&more.handle);
-                            *intent =
-                                Some(Intent::SongMenu(index, song, 0, (at.x + at.w - 44.0, at.y)));
-                        }
+                    });
+                    if index > 0 {
+                        ui.canvas_over(&row, move |paint, rect| {
+                            paint.fill(
+                                Rect::new(rect.x + 16.0, rect.y, rect.w - 16.0, 1.0),
+                                Fill::new(Rgba::token(LINE)).fractional(),
+                            );
+                        });
                     }
                 });
-                ui.canvas_over(&row, move |paint, rect| {
-                    paint.fill(
-                        Rect::new(rect.x + 28.0, rect.y + rect.h - 1.0, rect.w - 28.0, 1.0),
-                        Fill::new(Rgba::token(LINE)).fractional(),
-                    )
-                });
+                enter.folder_part(ui, &ink, index + 4, true);
             },
         ));
     });
@@ -1582,133 +1883,378 @@ fn compact_folder(
     }
     // the window's default key target: Return opens the keyboard's row; Command-A and Escape mark in Select mode only
     ui.focus_default(&r.handle);
-    if selecting {
-        ui.id("selection-deck", |ui| {
-            ui.column(
-                Node::column()
-                    .w(Size::Grow)
-                    .h_px(64.0)
-                    .margin(Edges::ZERO.l(-16.0).r(-16.0).b(-12.0)),
-                |ui| {
-                    if let Some((key, rect)) = super::compact::list::deck(ui, selected > 0, false) {
-                        *intent = Some(match key {
-                            "play-next" => Intent::Page(crate::PageAction::PlayNext),
-                            "add-to-list" => Intent::PageListChoices((rect.x, rect.y)),
-                            "offline" => Intent::Page(crate::PageAction::KeepOffline),
-                            _ => Intent::Page(crate::PageAction::AddToQueue),
-                        });
-                    }
-                },
-            );
-        });
-    }
 }
 
-/// A folder row's menu: Open folder, Play folder, Shuffle folder.
+/// A folder's playback, playlist and offline actions.
 pub(super) fn folder_menu(
     ui: &mut Ui,
+    catalog: &Catalog,
     player: &PlayerView<'_>,
-    entry: i64,
+    entry: Option<i64>,
     at: (f32, f32),
+    lists: bool,
     intent: &mut Option<Intent>,
 ) {
+    use super::songs::{LIST_ROWS, LISTS_MENU, NEW_LIST, list_rows, lists_over};
+    use crate::PageAction;
     let Some(directory) = player.files.and_then(|files| files.directory.as_ref()) else {
         *intent = Some(Intent::CloseFolderMenu);
         return;
     };
-    let Some(found) = directory
-        .entries
-        .iter()
-        .find(|candidate| candidate.id == entry && candidate.directory)
-    else {
-        *intent = Some(Intent::CloseFolderMenu);
-        return;
+    let (name, songs, kept) = if let Some(entry) = entry {
+        let Some(found) = directory
+            .entries
+            .iter()
+            .find(|found| found.id == entry && found.directory)
+        else {
+            *intent = Some(Intent::CloseFolderMenu);
+            return;
+        };
+        (&found.name, &found.songs, found.kept)
+    } else {
+        (&directory.title, &directory.songs, directory.kept)
     };
-    let filled = !found.songs.is_empty();
+    let filled = !songs.is_empty();
+    let x = at.0 - 200.0;
+    if lists && filled {
+        let mut rows = [MenuItem::new(""); LIST_ROWS];
+        let count = list_rows(&mut rows, catalog, None);
+        let y = if ui.view_size().width < compact::BREAKPOINT {
+            lists_over(ui, catalog, at, None).1
+        } else {
+            at.1
+        };
+        let menu = action_menu::show(ui, "folder-menu", (x, y), &rows[..count], &LISTS_MENU);
+        *intent = match menu.chosen_id {
+            Some(NEW_LIST) => Some(Intent::NewFolderList(entry)),
+            Some(list) => Some(Intent::FolderAction(entry, PageAction::AddToList(list))),
+            None if menu.dismissed => Some(Intent::CloseFolderMenu),
+            None => *intent,
+        };
+        return;
+    }
     let rows = [
         MenuItem::new("Open folder").id(OPEN),
         MenuItem::new("Play folder").id(PLAY).disabled(!filled),
         MenuItem::new("Shuffle folder")
             .id(SHUFFLE)
             .disabled(!filled),
+        MenuItem::new("Add to queue").id(QUEUE).disabled(!filled),
+        MenuItem::new("Add to list").id(LISTS).disabled(!filled),
+        MenuItem::new(if kept {
+            "Stop keeping offline"
+        } else {
+            "Keep offline"
+        })
+        .id(KEEP)
+        .disabled(!filled),
     ];
-    // Swift's folder menu ends 160 points short of the view's end, opening leftward from the row's "…" key.
-    let x = at.0.min(ui.view_size().width - 200.0) - 160.0;
-    let menu = ui.menu(
+    let menu = action_menu::show(
+        ui,
         "folder-menu",
-        pxui::Point::new(x, at.1),
-        &rows,
-        &super::songs::fitted(ui, super::songs::MENU.name("Folder actions")),
+        (x, at.1),
+        &rows[usize::from(entry.is_none())..],
+        &super::songs::MENU.name(name),
     );
     match menu.chosen_id {
         Some(OPEN) => {
             *intent = Some(Intent::Files(Request::Browse(Location {
-                parent: Some(entry),
+                parent: entry,
                 ..directory.location
             })))
         }
-        Some(PLAY) => *intent = Some(Intent::PlayEntryFolder(entry)),
-        Some(_) => *intent = Some(Intent::ShuffleEntryFolder(entry)),
-        None => {}
+        Some(PLAY) => *intent = Some(entry.map_or(Intent::PlayFolder, Intent::PlayEntryFolder)),
+        Some(SHUFFLE) => {
+            *intent = Some(entry.map_or(Intent::ShuffleFolder, Intent::ShuffleEntryFolder))
+        }
+        Some(QUEUE) => *intent = Some(Intent::FolderAction(entry, PageAction::AddToQueue)),
+        Some(LISTS) => *intent = Some(Intent::FolderLists),
+        Some(KEEP) => *intent = Some(Intent::FolderAction(entry, PageAction::KeepOffline)),
+        _ => {}
     }
     if menu.dismissed && intent.is_none() {
         *intent = Some(Intent::CloseFolderMenu);
     }
 }
 
-/// Swift's Add music sheet: a folder or some files (`localwave-sheet` / `CHOICES`); Close, Escape or a press outside closes it.
-pub(super) fn add_music(ui: &mut Ui, player: &PlayerView<'_>, intent: &mut Option<Intent>) {
+/// Keep the same modal when the choices give way to the form, including its focus trap and dismissal.
+fn add_overlay(
+    ui: &mut Ui,
+    state: &ShellState,
+    (title, subtitle): (&'static str, &'static str),
+    files: Option<&crate::files::Snapshot>,
+    mut body: impl FnMut(&mut Ui, &pxui::Button, Option<files_motion::Entrance>),
+) -> bool {
+    let form = state.server_form.is_some();
+    let step = state
+        .add_music
+        .then(|| state.add_music_form.replace(Some(form)))
+        .flatten()
+        .filter(|previous| *previous != form)
+        .map(|_| if form { 32.0 } else { -32.0 });
+    let phone = ui.view_size().width < compact::BREAKPOINT;
+    let overlay = if phone {
+        pxui::Overlay::DEFAULT.present(pxui::Presentation::Bottom)
+    } else {
+        pxui::Overlay::DEFAULT
+            .present(pxui::Presentation::Top)
+            .w_px(480.0)
+            .at(pxui::Point::new(
+                0.0,
+                (ui.content_rect().w * 0.12).min(96.0),
+            ))
+    };
+    let button = pxui::Button::DEFAULT
+        .variant(variant::KEY)
+        .centered()
+        .size(
+            if phone { Size::Grow } else { Size::Fit },
+            Size::Px(if phone { 48.0 } else { 36.0 }),
+        )
+        .pad(Edges::ZERO.l(16.0).r(16.0))
+        .label(if phone { TEXT_15 } else { TEXT_14 })
+        .look(&PLAY_KEY_LOOKS);
+    if phone {
+        // Add Music is an overlay, which closes in 72% of its entry time.
+        let mut plate = pxui::PopupPlate::bottom_sheet();
+        plate.leave = plate.enter * 0.72;
+        action_menu::sheet_plate_with(ui, &plate);
+    } else if state.add_music {
+        action_menu::modal_scrim(ui);
+        ui.popup_plate(&pxui::PopupPlate {
+            beat: 0.0,
+            rise: 0.0,
+            ink_start: 0.0,
+            ink_end: 0.001,
+            ..pxui::PopupPlate::card_from_rest()
+        });
+    }
+    ui.modal("add-music", &overlay.name(title), |ui| {
+        let print = !phone && !form;
+        let inset = if phone { 16.0 } else { 24.0 };
+        let bottom = if phone {
+            ui.environment().safe_area[2] + 12.0
+        } else {
+            22.0
+        };
+        let card = ui.node(
+            "card",
+            Node::column()
+                .w(Size::Grow)
+                .h(Size::Fit)
+                .padding(Edges::new(inset, 22.0, inset, bottom)),
+        );
+        ui.within(&card, &mut |ui| {
+            let header = ui.view_of("add-title", &title.as_ptr().addr(), |ui| {
+                ui.label(title, SHEET_TITLE.grow());
+                ui.label(subtitle, BODY_DIM.grow());
+                spacer(ui, "header-gap", 14.0);
+            });
+            let layout = Node::column().w(Size::Grow).h(Size::Fit);
+            ui.set_node_layout(&header, &layout);
+            let enter = print.then(|| files_motion::Entrance::folder(ui, 0));
+            if let Some(enter) = enter {
+                enter.card_part(ui, &header, 0);
+            }
+            let connecting = files.is_some_and(|files| files.busy)
+                && state.server_form.is_some_and(|form| form.sent.is_some());
+            let revision = (
+                state.revision,
+                files.map(|files| files.revision),
+                ui.view_size().width.to_bits(),
+                connecting.then(|| ui.frame_index()),
+            );
+            let content = ui.view_of("add-content", &revision, |ui| {
+                body(ui, &button, enter);
+            });
+            ui.set_node_layout(&content, &layout);
+            if let Some(x) = step.filter(|_| !ui.tokens().reduced_motion) {
+                files_motion::form_step(ui, &header, x, 0);
+                files_motion::form_step(ui, &content, x, 1);
+            }
+        });
+    })
+    .open
+}
+
+fn add_footer(ui: &mut Ui, body: impl FnMut(&mut Ui)) {
+    spacer(ui, "footer-gap", 14.0);
+    rule(ui, "footer-rule", false);
+    spacer(ui, "keys-gap", 14.0);
+    ui.row(
+        Node::row()
+            .w(Size::Grow)
+            .h(Size::Fit)
+            .gap(8.0)
+            .justify(Justify::End),
+        body,
+    );
+}
+
+fn source_icon(ui: &mut Ui, index: i64, ink: Rgba) {
+    let node = ui.node("source-icon", Node::column().w_px(22.0).h_px(22.0));
+    ui.canvas(&node, move |paint, rect| {
+        let scale = rect.w / 24.0;
+        let at = |x: f32, y: f32| (rect.x + x * scale, rect.y + y * scale);
+        let stroke = pxui::Stroke::new(ink).width(1.6 * scale);
+        let mut path = |points: &[(f32, f32)]| {
+            for pair in points.windows(2) {
+                let [(x, y), (u, v)] = [pair[0], pair[1]];
+                paint.curve(at(x, y), at((x + u) / 2.0, (y + v) / 2.0), at(u, v), stroke);
+            }
+        };
+        match index {
+            0 => crate::icons::folder(paint, rect, ink),
+            1 => {
+                path(&[
+                    (6., 3.5),
+                    (14., 3.5),
+                    (18., 7.5),
+                    (18., 20.5),
+                    (6., 20.5),
+                    (6., 3.5),
+                ]);
+                path(&[(14., 3.5), (14., 7.5), (18., 7.5)]);
+            }
+            _ => {
+                for y in [5., 13.] {
+                    path(&[(4., y), (20., y), (20., y + 6.), (4., y + 6.), (4., y)]);
+                    path(&[(7.5, y + 3.), (7.51, y + 3.)]);
+                }
+            }
+        }
+    });
+}
+
+pub(super) fn add_music(
+    ui: &mut Ui,
+    player: &PlayerView<'_>,
+    state: &ShellState,
+    intent: &mut Option<Intent>,
+) {
     let enabled = player
         .files
         .is_some_and(|files| files.account.is_some() && !files.busy);
-    let buttons = [
-        DialogButton::new("A folder").detail(label("Watched for changes. iCloud Drive, Google Drive, Dropbox, On My iPhone, USB drives, SMB servers.", "Watched for changes. Local folders, USB drives and mounted shares.")).disabled(!enabled),
-        DialogButton::new("Some files").detail("Play them now; they join the library too.").disabled(!enabled),
-        DialogButton::new("A server…").detail("Connect an OpenSubsonic music server.").disabled(!enabled),
-        DialogButton::new("Close").cancel(),
-    ];
-    let sheet = ui.dialog(
-        "add-music",
-        "Add music",
-        &buttons,
-        &ADD_MUSIC.w_px(sheet_width(ui)),
-        &mut |ui| {
-            ui.label("Files stay where they are", CAPTION.grow());
+    let open = add_overlay(
+        ui,
+        state,
+        ("Add music", "Files stay where they are"),
+        player.files,
+        |ui, button, enter| {
+            let phone = ui.view_size().width < compact::BREAKPOINT;
+            let folder = if phone {
+                "Watched for changes. iCloud Drive, Google Drive, Dropbox, On My iPhone, USB drives, SMB servers."
+            } else {
+                "Watched for changes. Local folders, USB drives and mounted shares."
+            };
+            for (index, title, detail, action) in [
+                (0, "A folder", folder, Intent::ChooseFolder),
+                (
+                    1,
+                    "Some files",
+                    "Play them now; they join the library too.",
+                    Intent::ChooseAudio,
+                ),
+                (2, "A server…", SERVER_DESCRIPTION, Intent::ShowAddServer),
+            ] {
+                let mut choice = |ui: &mut Ui| {
+                    rule(ui, "choice-rule", false);
+                    let width = ui.view_size().width;
+                    let body = if phone {
+                        width - 32.0
+                    } else {
+                        width.min(480.0) - 48.0
+                    };
+                    let detail_height = ui
+                        .text_service()
+                        .measure(detail, OPTION_DETAIL, Some((body - 80.0).max(1.0)))
+                        .map_or(18.2, |metrics| metrics.height);
+                    let height = (41.0 + detail_height).max(63.0);
+                    let row = Node::row()
+                        .w(Size::Grow)
+                        .h_px(height)
+                        .pad_x(4.0)
+                        .pad_y(10.0)
+                        .gap(16.0)
+                        .align(Align::Center)
+                        .role(Role::Button);
+                    let option = ui.button_content(
+                        "choice",
+                        &pxui::Button::DEFAULT
+                            .variant(variant::ROW)
+                            .size(Size::Grow, Size::Px(height))
+                            .pad(Edges::ZERO)
+                            .look(&SIDE_ROW_LOOKS)
+                            .disabled(!enabled)
+                            .name(title),
+                        |ui, _| {
+                            ui.row(row.role(Role::Unknown), |ui| {
+                                let ink = Rgba::token(if enabled { SECONDARY } else { TERTIARY });
+                                source_icon(ui, index, ink);
+                                ui.column(Node::column().w(Size::Grow).h(Size::Fit), |ui| {
+                                    ui.label(
+                                        title,
+                                        TEXT_15
+                                            .weight(500)
+                                            .color(if enabled { INK } else { TERTIARY })
+                                            .grow()
+                                            .role(Role::Unknown),
+                                    );
+                                    ui.label(detail, OPTION_DETAIL);
+                                });
+                                let arrow =
+                                    ui.node("chevron", Node::column().w_px(18.0).h_px(18.0));
+                                ui.canvas(&arrow, move |paint, rect| {
+                                    crate::icons::chevron(paint, rect, ink)
+                                });
+                            });
+                        },
+                    );
+                    ui.a11y_name(&option.handle, title);
+                    if option.clicked {
+                        *intent = Some(action);
+                    }
+                };
+                ui.id(Key::Id(index), |ui| {
+                    if let Some(enter) = enter {
+                        let row = files_motion::group(ui, "choice-row", &mut choice);
+                        enter.card_part(ui, &row, index as usize + 1);
+                    } else {
+                        choice(ui);
+                    }
+                });
+            }
+            let mut footer = |ui: &mut Ui| {
+                add_footer(ui, |ui| {
+                    if ui.button("close", "Close", button).clicked {
+                        *intent = Some(Intent::CloseSourceMenu);
+                    }
+                });
+            };
+            if let Some(enter) = enter {
+                let keys = files_motion::group(ui, "add-footer", footer);
+                enter.card_part(ui, &keys, 4);
+            } else {
+                footer(ui);
+            }
         },
     );
-    match sheet.chosen {
-        Some(0) => *intent = Some(Intent::ChooseFolder),
-        Some(1) => *intent = Some(Intent::ChooseAudio),
-        Some(2) => *intent = Some(Intent::ShowAddServer),
-        Some(_) => *intent = Some(Intent::CloseSourceMenu),
-        None if sheet.dismissed => *intent = Some(Intent::CloseSourceMenu),
-        None => {}
+    if !open && intent.is_none() {
+        *intent = Some(Intent::CloseSourceMenu);
     }
 }
 
-/// The phone's server form is a page of its own: its fields keep their place when the keyboard comes and goes.
-const SERVER_PAGE: pxui::Overlay = pxui::Overlay::DEFAULT
-    .present(pxui::Presentation::Full)
-    .dismiss(pxui::DismissOpts::DEFAULT)
-    .name("Music server");
+const SERVER_DESCRIPTION: &str = "Connect an OpenSubsonic music server.";
 /// A form field: its editor is as tall as its plate, so a tap anywhere on it lands in the text.
-const FIELD_TEXT: Label = TEXT_17.line_height(48.0).color(INK);
+const FIELD_TEXT: Label = TEXT_15.line_height(36.0).color(INK);
 pub(super) const FIELD: pxui::TextField = pxui::TextField::SEARCH.action(pxui::ReturnKey::Done);
-/// The form's own key: paper on ink, tertiary on the panel until everything is filled in.
-const CONNECT: pxui::Button = pxui::Button::DEFAULT
-    .variant(variant::KEY)
-    .size(Size::Grow, Size::Px(52.0))
-    .centered()
-    .label(TEXT_15.weight(500))
-    .look(&CONNECT_LOOKS);
 const CONNECT_LOOKS: States = PLAY_PRIMARY_LOOKS.disabled(PANEL_FILL.text(Rgba::token(TERTIARY)));
 
-/// Adds a music server, or changes a saved one (`ServerForm::edit`): a page on the phone, a dialog on the desktop.
 pub(super) fn server_form(
     ui: &mut Ui,
     player: &PlayerView<'_>,
+    state: &ShellState,
     form: ServerForm,
-    revision: i64,
     intent: &mut Option<Intent>,
 ) {
     let files = player.files;
@@ -1720,57 +2266,33 @@ pub(super) fn server_form(
         return;
     }
     let title = if form.edit.is_some() {
-        "Edit server"
+        "Edit Server"
     } else {
-        "Add server"
+        "Add Server"
     };
-    let open = if ui.view_size().width < compact::BREAKPOINT {
-        ui.modal("server-page", &SERVER_PAGE, |ui| {
-            let page = ui.node(
-                "page",
-                Node::column()
-                    .w(Size::Grow)
-                    .h(Size::Grow)
-                    .padding(Edges::ZERO.l(16.0).r(16.0))
-                    .look(PAPER_FILL),
+    let open = add_overlay(
+        ui,
+        state,
+        (title, SERVER_DESCRIPTION),
+        files,
+        |ui, button, _| {
+            server_fields(
+                ui,
+                files,
+                form,
+                state.server_password_revision,
+                button,
+                state.add_music,
+                intent,
             );
-            ui.within(&page, &mut |ui| {
-                ui.row(
-                    Node::row()
-                        .w(Size::Grow)
-                        .h_px(52.0)
-                        .margin(Edges::ZERO.b(20.0).r(-10.0))
-                        .align(Align::Center),
-                    |ui| {
-                        ui.label(title, PAGE_TITLE.grow());
-                        if ui
-                            .icon_button("close", icon_drawing(Icon::Clear), "Close", &TITLE_KEY)
-                            .clicked
-                        {
-                            *intent = Some(Intent::CloseSourceMenu);
-                        }
-                    },
-                );
-                server_fields(ui, files, form, revision, intent);
-            });
-        })
-        .open
-    } else {
-        let sheet = ui.dialog(
-            "server-dialog",
-            title,
-            &[DialogButton::new("Cancel").cancel()],
-            &SHEET_DIALOG.w_px(sheet_width(ui)),
-            &mut |ui| server_fields(ui, files, form, revision, intent),
-        );
-        !sheet.dismissed && sheet.chosen.is_none()
-    };
+        },
+    );
     if !open && intent.is_none() {
         *intent = Some(Intent::CloseSourceMenu);
     }
 }
 
-/// A form's field: a 48-point plate, underlined while it has the keyboard. `take` gives it the keyboard when it first appears.
+/// A playlist name field, focused when it first appears.
 pub(super) fn field(
     ui: &mut Ui,
     value: &str,
@@ -1783,9 +2305,9 @@ pub(super) fn field(
         "plate",
         Node::column()
             .w(Size::Grow)
-            .h_px(48.0)
-            .pad_x(14.0)
-            .look(PANEL_FILL),
+            .h_px(36.0)
+            .pad_x(10.0)
+            .look(KEY_FILL.border(Rgba::token(LINE), 1.0)),
     );
     let mut focused = false;
     ui.within(&plate, &mut |ui| {
@@ -1801,12 +2323,11 @@ pub(super) fn field(
         }
     });
     if focused {
-        ui.canvas_over(&plate, |paint, rect| {
-            paint.fill(
-                Rect::new(rect.x, rect.y + rect.h - 2.0, rect.w, 2.0),
-                Fill::new(Rgba::token(ColorToken::ACCENT)).fractional(),
-            )
-        });
+        ui.style(
+            &plate,
+            &States::of(KEY_FILL.border(Rgba::token(INK), 2.0)),
+            State::default(),
+        );
     }
 }
 
@@ -1815,18 +2336,26 @@ fn server_fields(
     files: Option<&crate::files::Snapshot>,
     mut form: ServerForm,
     revision: i64,
+    button: &pxui::Button,
+    from_choices: bool,
     intent: &mut Option<Intent>,
 ) {
     let busy = files.is_none_or(|files| files.account.is_none() || files.busy);
     let connecting = busy && form.sent.is_some();
     let ready = !busy && form.credentials().is_some();
     let kept = if form.edit.is_some() { "Unchanged" } else { "" };
+    let insecure = form.insecure();
+    let (height, font) = if ui.view_size().width < compact::BREAKPOINT {
+        (44.0, TEXT_16)
+    } else {
+        (40.0, TEXT_15)
+    };
     let mut edited = false;
     for (index, name, prompt, style, value) in [
         (
             0,
-            "Address",
-            "music.example.com",
+            "Server URL",
+            "https://music.example.com",
             FIELD.email_keyboard(true),
             &mut form.url,
         ),
@@ -1834,99 +2363,93 @@ fn server_fields(
         (2, "Password", kept, FIELD.secure(true), &mut form.password),
     ] {
         // The editor keeps undo by key: each opened form starts with fresh ones.
-        let id = Key::Id(revision * 4 + index);
-        ui.id(id, |ui| {
+        ui.id(Key::Id(revision * 4 + index), |ui| {
+            if index != 0 {
+                spacer(ui, "field-gap", 12.0);
+            }
             ui.label(name, CAPTION);
-            spacer(ui, "name-gap", 6.0);
-            let shown = *value;
-            let shown = shown.as_ref().map_or("", Query::as_str);
-            field(ui, shown, &style.name(name), prompt, false, &mut |text| {
-                // Text over the form's 1,024 bytes is refused; the field keeps what it had.
-                if let Some(text) = Query::new(text) {
+            spacer(ui, "name-gap", 4.0);
+            let invalid = index == 0 && insecure;
+            let border = if invalid { DANGER } else { kit::LINE };
+            let plate = ui.node(
+                "plate",
+                Node::column()
+                    .w(Size::Grow)
+                    .h_px(height)
+                    .pad_x(11.0)
+                    .look(KEY_FILL.border(Rgba::token(border), 1.0)),
+            );
+            ui.within(&plate, &mut |ui| {
+                let shown = *value;
+                let field = ui.text_field_styled(
+                    "input",
+                    shown.as_ref().map_or("", Query::as_str),
+                    &style.name(name),
+                    font.line_height(height).color(INK),
+                    prompt,
+                    TERTIARY,
+                );
+                if let Some(text) = field.changed.and_then(Query::new) {
                     *value = Some(text);
                     edited = true;
                 }
+                if field.response.focused && !invalid {
+                    ui.style(
+                        &plate,
+                        &States::of(KEY_FILL.border(Rgba::token(ColorToken::ACCENT), 1.0)),
+                        State::default(),
+                    );
+                }
             });
-            spacer(ui, "field-gap", 16.0);
+            if invalid {
+                ui.label(
+                    "Use a server URL that starts with https://.",
+                    PARAGRAPH_13.color(DANGER),
+                );
+            } else if index == 0 {
+                spacer(ui, "validation", 18.0);
+            }
         });
     }
     if edited {
         *intent = Some(Intent::EditServerForm(form));
     }
-    let key = CONNECT.disabled(!ready);
-    let label = if connecting {
-        "Connecting…"
-    } else if form.edit.is_some() {
-        "Save"
-    } else {
-        "Connect"
-    };
-    if ui.button("connect", label, &key).clicked && intent.is_none() {
-        form.sent = files.map(|files| files.servers_saved);
-        *intent = Some(Intent::AddServer(form));
-    }
-    let (note, ink) = if form.insecure() {
-        (
-            "LocalWave connects over https only. Use the server's https address.",
-            DANGER,
-        )
-    } else if connecting {
-        ("", SECONDARY)
+    spacer(ui, "note-gap", 14.0);
+    if connecting {
+        ui.progress("connecting", "Connecting", None, &BAR);
     } else if busy {
-        ("Finishing other work on your folders first.", SECONDARY)
-    } else if form.sent.is_some() {
-        (
-            files.map_or("", |files| files.server_error.as_str()),
-            DANGER,
-        )
+        ui.label("Finishing other work on your folders first.", OPTION_DETAIL);
+    } else if let Some(error) =
+        files.filter(|files| form.sent.is_some() && !files.server_error.is_empty())
+    {
+        ui.label(&error.server_error, PARAGRAPH_13.color(DANGER));
     } else {
-        (
+        ui.label(
             "Works with Navidrome and other Subsonic servers.",
-            SECONDARY,
-        )
-    };
-    ui.id("server-note", |ui| {
-        ui.column(
-            Node::column()
-                .w(Size::Grow)
-                .h(Size::Fit)
-                .min_h(54.0)
-                .padding(Edges::ZERO.t(14.0)),
-            |ui| {
-                if connecting {
-                    ui.progress("connecting", "Connecting", None, &BAR);
-                } else {
-                    ui.label(note, PARAGRAPH_14.color(ink));
-                }
-            },
+            OPTION_DETAIL,
         );
+    }
+    add_footer(ui, |ui| {
+        if ui.button("cancel", "Cancel", button).clicked {
+            *intent = Some(if from_choices {
+                Intent::ShowAddMusic
+            } else {
+                Intent::CloseSourceMenu
+            });
+        }
+        let label = if connecting {
+            "Connecting…"
+        } else if form.edit.is_some() {
+            "Save"
+        } else {
+            "Add server"
+        };
+        let key = button.look(&CONNECT_LOOKS).disabled(!ready);
+        if ui.button("connect", label, &key).clicked && intent.is_none() {
+            form.sent = files.map(|files| files.servers_saved);
+            *intent = Some(Intent::AddServer(form));
+        }
     });
-}
-
-const ON_THIS_DEVICE: &str = label("on this Mac", "on this computer");
-
-/// The right-hand key of the folder toolbar.
-fn legend(ui: &mut Ui) {
-    use lw_core::{
-        FileAvailability::{InCloud, OnDevice},
-        FileState::Copied,
-    };
-    ui.row(
-        Node::row()
-            .w(Size::Fit)
-            .h_px(30.0)
-            .gap(6.0)
-            .align(Align::Center)
-            .padding(Edges::ZERO.l(4.0)),
-        |ui| {
-            super::songs::row::glyph(ui, (Copied, Some(OnDevice), true), None, true);
-            ui.label("kept offline", FOOTNOTE);
-            super::songs::row::glyph(ui, (Copied, Some(OnDevice), false), None, true);
-            ui.label(ON_THIS_DEVICE, FOOTNOTE);
-            super::songs::row::glyph(ui, (Copied, Some(InCloud), false), None, true);
-            ui.label("in cloud", FOOTNOTE);
-        },
-    );
 }
 
 #[cfg(test)]
@@ -2024,11 +2547,27 @@ mod tests {
                      intent: &mut Option<Intent>| {
             frame_at(size, ui, files, catalog, state, time, events, intent)
         };
+        if state.source_menu.is_some()
+            || state.remove_source.is_some()
+            || state.folder_menu.is_some()
+            || state.add_music
+            || state.server_form.is_some()
+        {
+            frame(ui, files, catalog, state, time, &[], &mut None);
+            *time += f64::from(crate::motion::TOW.seconds);
+            frame(ui, files, catalog, state, time, &[], &mut None);
+        }
         let node = ui
             .a11y_nodes()
             .iter()
             .filter(|node| ui.a11y_name_of(node) == name)
-            .min_by_key(|node| !node.is_role(Role::TextField))
+            .min_by_key(|node| {
+                (
+                    !node.is_role(Role::TextField),
+                    !node.is_role(Role::MenuItem),
+                    !node.is_role(Role::Button),
+                )
+            })
             .unwrap_or_else(|| panic!("missing {name}"));
         let rect = node.rect;
         let hit_x = if node.is_role(Role::TextField) {
@@ -2091,6 +2630,8 @@ mod tests {
                 for _ in 0..3 {
                     frame_at(size, ui, files, &catalog, state, time, &[], &mut None);
                 }
+                *time += f64::from(crate::motion::TOW.seconds);
+                frame_at(size, ui, files, &catalog, state, time, &[], &mut None);
             };
             let click =
                 |ui: &mut Ui, files: &Snapshot, state: &ShellState, time: &mut f64, name: &str| {
@@ -2099,7 +2640,9 @@ mod tests {
             let enabled = |ui: &Ui| {
                 ui.a11y_nodes()
                     .iter()
-                    .find(|node| node.is_role(Role::Button) && ui.a11y_name_of(node) == "Connect")
+                    .find(|node| {
+                        node.is_role(Role::Button) && ui.a11y_name_of(node) == "Add server"
+                    })
                     .unwrap()
                     .states
                     & pxui::A11yStates::ENABLED.bits()
@@ -2108,17 +2651,59 @@ mod tests {
             state.apply(Intent::Navigate(Route::Files));
             state.apply(Intent::ShowAddMusic);
             draw(&mut ui, &files, &state, &mut time);
+            let phone = size.0 < compact::BREAKPOINT;
+            let button = |ui: &Ui, name: &str| {
+                ui.a11y_nodes()
+                    .iter()
+                    .find(|node| node.is_role(Role::Button) && ui.a11y_name_of(node) == name)
+                    .unwrap()
+                    .rect
+            };
+            let row = button(&ui, "Some files");
+            assert_eq!(row.w, if phone { size.0 - 32.0 } else { 432.0 });
+            assert_eq!(row.h, 63.0);
+            let close = button(&ui, "Close");
+            assert_eq!(close.h, if phone { 48.0 } else { 36.0 });
+            if phone {
+                assert_eq!(close.w, row.w);
+                assert!((close.y + close.h + 12.0).round() == size.1, "{close:?}");
+            } else {
+                assert_eq!(row.x, (size.0 - row.w) * 0.5);
+                assert_eq!(close.x + close.w, row.x + row.w);
+            }
             assert_eq!(
                 click(&mut ui, &files, &state, &mut time, "A server…"),
                 Some(Intent::ShowAddServer)
             );
             state.apply(Intent::ShowAddServer);
+            let server_url =
+                |ui: &Ui| pxui::testing::find(ui, Role::TextField, "Server URL").unwrap();
+            frame_at(
+                size,
+                &mut ui,
+                &files,
+                &catalog,
+                &state,
+                &mut time,
+                &[],
+                &mut None,
+            );
+            let entering = server_url(&ui);
             draw(&mut ui, &files, &state, &mut time);
+            assert!(entering.x > server_url(&ui).x + 20.0);
             assert!(!enabled(&ui));
+
+            let cancel = button(&ui, "Cancel");
+            let add = button(&ui, "Add server");
+            assert_eq!(cancel.y, add.y);
+            assert_eq!(add.x - cancel.x - cancel.w, 8.0);
+            if phone {
+                assert_eq!(cancel.w, add.w);
+            }
 
             // Drive the real fields to verify the retained model gets each change.
             for (name, value) in [
-                ("Address", "http://music.example.ts.net"),
+                ("Server URL", "http://music.example.ts.net"),
                 ("Username", "listener"),
                 ("Password", "fixture-secret"),
             ] {
@@ -2146,7 +2731,10 @@ mod tests {
                 draw(&mut ui, &files, &state, &mut time);
                 assert!(!enabled(&ui));
             }
-            assert_eq!(click(&mut ui, &files, &state, &mut time, "Connect"), None);
+            assert_eq!(
+                click(&mut ui, &files, &state, &mut time, "Add server"),
+                None
+            );
             let mut form = state.server_form.unwrap();
             form.url = Query::new(" music.example.ts.net ");
             state.apply(Intent::EditServerForm(form));
@@ -2160,7 +2748,7 @@ mod tests {
                 "warm server form allocated"
             );
 
-            let submit = click(&mut ui, &files, &state, &mut time, "Connect").unwrap();
+            let submit = click(&mut ui, &files, &state, &mut time, "Add server").unwrap();
             let Intent::AddServer(submitted) = submit else {
                 panic!("expected AddServer")
             };
@@ -2169,6 +2757,14 @@ mod tests {
                 Some(("music.example.ts.net", "listener", "fixture-secret"))
             );
             state.apply(submit);
+            files.busy = true;
+            files.revision += 1;
+            draw(&mut ui, &files, &state, &mut time);
+            assert_eq!(
+                click(&mut ui, &files, &state, &mut time, "Connecting…"),
+                None
+            );
+            files.busy = false;
             files.server_error = "Wrong username or password.".into();
             files.revision += 1;
             draw(&mut ui, &files, &state, &mut time);
@@ -2181,13 +2777,8 @@ mod tests {
             assert!(ui.a11y_value_of(password).is_none_or(str::is_empty));
             assert!(names(&ui).contains(&files.server_error));
 
-            let close = if size.0 < compact::BREAKPOINT {
-                "Close"
-            } else {
-                "Cancel"
-            };
-            let cancel = click(&mut ui, &files, &state, &mut time, close);
-            assert_eq!(cancel, Some(Intent::CloseSourceMenu));
+            let cancel = click(&mut ui, &files, &state, &mut time, "Cancel");
+            assert_eq!(cancel, Some(Intent::ShowAddMusic));
             files.servers_saved += 1;
             files.revision += 1;
             let mut saved = None;
@@ -2204,6 +2795,32 @@ mod tests {
             assert_eq!(saved, Some(Intent::CloseSourceMenu));
             state.apply(saved.unwrap());
             assert!(state.server_form.is_none());
+
+            // Editing a saved source with an empty password leaves its stored password in place.
+            let target = Target {
+                user: 42,
+                source: 7,
+                root: 3,
+            };
+            let edit = ServerForm::editing(
+                target,
+                &Folder {
+                    path: "https://music.example.com".into(),
+                    server_user: "listener".into(),
+                    ..Default::default()
+                },
+            );
+            state.apply(Intent::EditServer(edit));
+            draw(&mut ui, &files, &state, &mut time);
+            let Some(Intent::AddServer(saved)) = click(&mut ui, &files, &state, &mut time, "Save")
+            else {
+                panic!("expected a server edit");
+            };
+            assert_eq!(saved.edited_source(), Some(target));
+            assert_eq!(
+                saved.credentials(),
+                Some(("https://music.example.com", "listener", ""))
+            );
         }
     }
 
@@ -2305,6 +2922,67 @@ mod tests {
     }
 
     #[test]
+    fn folder_at_1024_keeps_toolbar_and_name_column_readable() {
+        let mut ui = crate::test_ui(Platform::Apple, Some(15), &[crate::FONT, crate::MONO]);
+        ui.set_a11y(true);
+        let mut state = ShellState::default();
+        state.panel_visible = true;
+        state.apply(Intent::Navigate(Route::Files));
+        let files = Snapshot {
+            account: Some(1),
+            directory: Some(Arc::new(Directory {
+                title: "Music server".into(),
+                songs: Arc::from([1]),
+                filter_counts: ["9234".into(), "87".into(), "9147".into()],
+                entries: vec![Entry {
+                    id: 1,
+                    name: "North Quartet".into(),
+                    kind: "Folder · 7 songs".into(),
+                    time: "45 min".into(),
+                    directory: true,
+                    ..Default::default()
+                }],
+                ..Default::default()
+            })),
+            ..Default::default()
+        };
+        let catalog = Catalog::default();
+        let player = PlayerView {
+            files: Some(&files),
+            ..Default::default()
+        };
+        for _ in 0..3 {
+            crate::testing::frame(
+                &mut ui,
+                &pxui::FrameIn::new(1024.0, 768.0).reduced_motion(true),
+                &mut |ui| shell(ui, &player, 0.0, &catalog, &state, &mut None),
+            )
+            .unwrap();
+        }
+        let rect = |ui: &Ui, name| {
+            ui.a11y_nodes()
+                .iter()
+                .find(|node| ui.a11y_name_of(node) == name)
+                .unwrap_or_else(|| panic!("missing {name}"))
+                .rect
+        };
+        let play = rect(&ui, "Play folder");
+        let in_cloud = rect(&ui, "In cloud");
+        assert_eq!(play.y, in_cloud.y);
+        assert!(in_cloud.x + in_cloud.w <= 672.0);
+        let name = rect(&ui, "North Quartet");
+        assert!(name.w >= 80.0, "{name:?}");
+        for (text, style) in [("Folder · 7 songs", TEXT_14), ("45 min", MONO_12)] {
+            let needed = ui.text_service().width(text, style, None).unwrap();
+            let actual = rect(&ui, text).w;
+            assert!(
+                actual >= needed,
+                "{text} needs {needed} points, got {actual}"
+            );
+        }
+    }
+
+    #[test]
     fn source_cards_and_folder_pages_show_swift_labels_route_actions_and_stay_allocation_free() {
         use crate::files::Glyph;
         use lw_core::{FileAvailability, FileState};
@@ -2321,6 +2999,8 @@ mod tests {
             has_backup_folder: false,
             count: "34 songs".into(),
             stats: "2 kept offline · 6 in cloud".into(),
+            on_device: 28.0 / 34.0,
+            scan_status: String::new(),
             error: error.map(Into::into),
             current: id == 1,
         };
@@ -2354,7 +3034,7 @@ mod tests {
             "Options",
             "Offline space",
             "0.0 of 8 GB",
-            "Songs download as you play them, two ahead. What you keep offline stays.",
+            "Cloud songs download when played and the next two download ahead. Pinned folders stay.",
         ] {
             assert!(
                 seen.iter().any(|name| name == expected),
@@ -2410,6 +3090,8 @@ mod tests {
             summary: "8 songs · 310.9 MB · 7 offline".into(),
             detail: "3 items".into(),
             songs: Arc::from([1, 2]),
+            filters: [vec![0], vec![1]],
+            filter_counts: ["2".into(), "1".into(), "1".into()],
             entries: vec![
                 entry(
                     1,
@@ -2429,15 +3111,16 @@ mod tests {
         let seen = names(&ui);
         for expected in [
             "Back",
-            "iCloud Drive / Halden Marsh / Field Recordings 04",
+            "iCloud Drive",
+            "Halden Marsh",
             "Field Recordings 04",
             "8 songs · 310.9 MB · 7 offline",
             "Play folder",
             "Shuffle",
             "Keep offline",
-            "kept offline",
-            super::ON_THIS_DEVICE,
-            "in cloud",
+            "All",
+            "Offline",
+            "In cloud",
             "#",
             "Name",
             "Kind",
@@ -2455,6 +3138,24 @@ mod tests {
                 seen.iter().any(|name| name == expected),
                 "missing {expected}: {seen:?}"
             );
+        }
+        assert_eq!(
+            click(&mut ui, &files, &catalog, &state, &mut time, "Offline"),
+            Some(Intent::FilesFilter(FilesFilter::Offline))
+        );
+        state.apply(Intent::FilesFilter(FilesFilter::Offline));
+        for _ in 0..3 {
+            frame(&mut ui, &files, &catalog, &state, &mut time, &[], &mut None);
+        }
+        assert!(names(&ui).iter().any(|name| name == "01 Blue Hour.flac"));
+        assert!(
+            !names(&ui)
+                .iter()
+                .any(|name| name == "02 Sodium.flac" || name == "cover.jpg")
+        );
+        state.apply(Intent::FilesFilter(FilesFilter::All));
+        for _ in 0..3 {
+            frame(&mut ui, &files, &catalog, &state, &mut time, &[], &mut None);
         }
         // Swift's desktop folder page has no Import or options keys: they are its right-click menu
         assert!(
@@ -2696,6 +3397,9 @@ mod tests {
         for _ in 0..2 {
             frame(&mut ui, &files, &catalog, &state, &mut time, &[], &mut None);
         }
+        time += f64::from(crate::motion::TOW.seconds);
+        frame(&mut ui, &files, &catalog, &state, &mut time, &[], &mut None);
+        let remove_row = pxui::testing::find(&ui, Role::MenuItem, "Remove source").unwrap();
         let remove = click(
             &mut ui,
             &files,
@@ -2707,6 +3411,11 @@ mod tests {
         .unwrap();
         assert_eq!(remove, Intent::ConfirmRemoveSource(target));
         state.apply(remove);
+        let origin = state.popup_origin.unwrap();
+        assert!(
+            (origin.y - remove_row.y).abs() <= 1.0,
+            "{origin:?} vs {remove_row:?}"
+        );
         for _ in 0..2 {
             frame(&mut ui, &files, &catalog, &state, &mut time, &[], &mut None);
         }
@@ -3189,9 +3898,9 @@ mod tests {
         let (catalog, mut state, mut time) = (Catalog::default(), ShellState::default(), 0.0);
         state.apply(Intent::Navigate(Route::Files));
         let settle = |ui: &mut Ui, state: &ShellState, time: &mut f64| {
-            for _ in 0..3 {
-                frame_at(size, ui, &files, &catalog, state, time, &[], &mut None);
-            }
+            frame_at(size, ui, &files, &catalog, state, time, &[], &mut None);
+            *time += f64::from(crate::motion::TOW.seconds);
+            frame_at(size, ui, &files, &catalog, state, time, &[], &mut None);
         };
         settle(&mut ui, &state, &mut time);
         let seen = names(&ui);
@@ -3217,7 +3926,10 @@ mod tests {
             &mut time,
             "Actions for folder",
         );
-        assert!(matches!(menu, Some(Intent::FolderMenu(1, _))), "{menu:?}");
+        assert!(
+            matches!(menu, Some(Intent::FolderMenu(Some(1), _))),
+            "{menu:?}"
+        );
         for (label, want) in [
             (
                 "Open folder",
@@ -3228,6 +3940,14 @@ mod tests {
             ),
             ("Play folder", Intent::PlayEntryFolder(1)),
             ("Shuffle folder", Intent::ShuffleEntryFolder(1)),
+            (
+                "Add to queue",
+                Intent::FolderAction(Some(1), crate::PageAction::AddToQueue),
+            ),
+            (
+                "Keep offline",
+                Intent::FolderAction(Some(1), crate::PageAction::KeepOffline),
+            ),
         ] {
             state.apply(menu.unwrap());
             settle(&mut ui, &state, &mut time);
@@ -3239,6 +3959,36 @@ mod tests {
             state.apply(Intent::CloseFolderMenu);
             settle(&mut ui, &state, &mut time);
         }
+        state.apply(menu.unwrap());
+        settle(&mut ui, &state, &mut time);
+        assert_eq!(
+            click_at(
+                size,
+                &mut ui,
+                &files,
+                &catalog,
+                &state,
+                &mut time,
+                "Add to list"
+            ),
+            Some(Intent::FolderLists)
+        );
+        state.apply(Intent::FolderLists);
+        settle(&mut ui, &state, &mut time);
+        assert_eq!(
+            click_at(
+                size,
+                &mut ui,
+                &files,
+                &catalog,
+                &state,
+                &mut time,
+                "New list…"
+            ),
+            Some(Intent::NewFolderList(Some(1)))
+        );
+        state.apply(Intent::CloseFolderMenu);
+        settle(&mut ui, &state, &mut time);
         // Select mode: header, checkboxes on saved songs, the deck acts on the marked songs.
         assert_eq!(
             click_at(size, &mut ui, &files, &catalog, &state, &mut time, "Select"),
@@ -3596,7 +4346,10 @@ mod tests {
             account: Some(42),
             ..Default::default()
         };
-        for _ in 0..3 {
+        for n in 0..3 {
+            if n == 1 {
+                time += f64::from(crate::motion::TOW.seconds);
+            }
             frame_at(
                 size,
                 &mut ui,

@@ -109,6 +109,9 @@ performance: bundle
 	  $(PERFORMANCE_CHECK) --performance-theme-switch || performance_result=1; \
 	  $(PERFORMANCE_CHECK) --performance-idle-600 || performance_result=1; \
 	  $(PERFORMANCE_CHECK) --performance-clock-120 || performance_result=1; \
+	  for workload in artist album reverse-130ms albums-sidebar panel-columns search-panel lyrics-line phone-player-pull phone-page songs-sort artists-sort; do \
+	    $(PERFORMANCE_CHECK) --performance-motion-$$workload || performance_result=1; \
+	  done; \
 	  exit "$$performance_result"
 
 # Exercise promoted layers on the production display-link path in the signed counting bundle.

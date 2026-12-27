@@ -13,6 +13,8 @@ use std::sync::atomic::AtomicBool;
 
 pub use lw_core::remote::RemoteSong;
 mod worker;
+pub(in crate::library) use worker::fetch_lyrics;
+mod discovery;
 pub use worker::BackupSummary;
 pub(super) use worker::{Download, delete_password, download, download_to_cache, open_playback};
 
@@ -44,6 +46,10 @@ pub(crate) fn address(source: &Source) -> (&str, &str) {
 
 pub trait Remote {
     fn get(&mut self, url: &str) -> io::Result<Vec<u8>>;
+
+    fn covers(&mut self, urls: &[String]) -> Vec<io::Result<Vec<u8>>> {
+        urls.iter().map(|url| self.get(url)).collect()
+    }
 }
 
 pub struct Server {
@@ -247,6 +253,7 @@ fn md5(input: &[u8]) -> String {
 }
 
 const PAGE_SIZE: usize = 500;
+const MAX_SCAN_BYTES: usize = 128 * 1024 * 1024;
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct SyncSummary {
@@ -276,9 +283,24 @@ pub fn sync(
             "This server source changed; reload it and retry",
         ));
     }
+    super::check(cancelled)?;
+    let cleaned;
+    let source = if let Some(message) = source.sync_error.as_deref().and_then(legacy_sync_error) {
+        repository
+            .set_remote_sync_error(source, Some(&message))
+            .map_err(super::db)?;
+        cleaned = Source {
+            sync_error: Some(message),
+            ..source.clone()
+        };
+        &cleaned
+    } else {
+        source
+    };
     let result = (|| {
         super::check(cancelled)?;
-        response(server, remote, "ping", &[])?;
+        let ping = response(server, remote, "ping", &[])?;
+        let open_subsonic = ping.flag("openSubsonic");
         super::check(cancelled)?;
         let (count, last_scan) = idle_scan_status(repository, server, remote)?;
         super::check(cancelled)?;
@@ -303,49 +325,99 @@ pub fn sync(
             });
         }
 
-        // shortcut: stage pages in memory to keep the writer free, use a disk-backed stage if catalogs outgrow memory.
+        // shortcut: stage bounded pages without a write lock, use a disk-backed stage for larger catalogs.
+        let mut budget = MAX_SCAN_BYTES;
         let mut pages = Vec::new();
         let mut ids = HashSet::new();
         let mut offset = 0;
         let mut songs = 0;
+        let mut valid = true;
+        let mut album_offset = 0;
+        let mut include_albums = open_subsonic;
+        let mut albums = std::collections::HashMap::new();
+        let mut release_keys = Vec::new();
         let page_size = PAGE_SIZE.to_string();
         loop {
             super::check(cancelled)?;
-            let result = response(
-                server,
-                remote,
-                "search3",
-                &[
-                    ("query", ""),
-                    ("songCount", &page_size),
-                    ("songOffset", &offset.to_string()),
-                    ("albumCount", "0"),
-                    ("artistCount", "0"),
-                ],
-            )?;
+            let song_at = offset.to_string();
+            let album_at = album_offset.to_string();
+            let mut params = vec![
+                ("query", ""),
+                ("songCount", page_size.as_str()),
+                ("songOffset", &song_at),
+                ("albumCount", if include_albums { &page_size } else { "0" }),
+                ("artistCount", "0"),
+            ];
+            if include_albums {
+                params.push(("albumOffset", &album_at));
+            }
+            let bytes = response_bytes(server, remote, "search3", &params)?;
+            charge_scan_bytes(&mut budget, bytes.len())?;
+            let result = parse_response(&bytes)?;
             let search = object(&result, "searchResult3")?;
             let rows = match search.get("song") {
                 Some(Json::Arr(rows)) if rows.len() <= PAGE_SIZE => rows.as_slice(),
                 None => &[],
                 _ => return Err(invalid_data("Invalid Subsonic song page")),
             };
+            if include_albums {
+                let batch = search.items("album");
+                let previous = albums.len();
+                if batch.len() <= PAGE_SIZE {
+                    album_offset += batch.len();
+                    albums.extend(batch.iter().filter_map(discovery::album_facts));
+                }
+                // Some servers cap pages below the requested size or ignore the album offset.
+                include_albums = albums.len() > previous;
+            }
             if rows.is_empty() {
+                // A server can cap the song and album pages differently.
+                if include_albums {
+                    continue;
+                }
                 break;
             }
+            offset += rows.len();
+            let mut page = Vec::with_capacity(rows.len());
             for row in rows {
-                if let Some(id) = nonempty(row.str("id"))
-                    && !ids.insert(id.to_owned())
-                {
+                let remote_id = row.str("id");
+                if !RemoteSong::valid_id(remote_id) {
+                    valid = false;
+                    continue;
+                }
+                if !ids.insert(remote_id.to_owned()) {
                     return Err(invalid_data(
                         "Repeated song ID while paging the server library",
                     ));
                 }
+                if let Some(song) = remote_song(row) {
+                    let album = row.str("albumId");
+                    if open_subsonic && !album.is_empty() && album.len() <= 4096 {
+                        release_keys.push((pages.len(), page.len(), album.to_owned()));
+                    }
+                    page.push(song);
+                } else {
+                    // A known unsupported format is harmless unless it replaces a saved track.
+                    let suffix = row.str("suffix");
+                    valid &= !suffix.is_empty()
+                        && suffix.len() <= 16
+                        && suffix.bytes().all(|byte| byte.is_ascii_alphanumeric())
+                        && !lw_core::models::supports_audio(&format!("x.{suffix}"))
+                        && repository
+                            .remote_song_suffix(id, remote_id)
+                            .map_err(super::db)?
+                            .is_none();
+                }
             }
-            offset += rows.len();
-            let page: Vec<_> = rows.iter().filter_map(remote_song).collect();
             songs += page.len();
             pages.push(page);
             progress(offset, count);
+        }
+        for (page, song, id) in release_keys {
+            super::check(cancelled)?;
+            if let Some(album) = albums.get(&id) {
+                discovery::merge_album(&mut pages[page][song].credits, album, &mut budget)?;
+            }
         }
         super::check(cancelled)?;
         if idle_scan_status(repository, server, remote)? != (count, last_scan) {
@@ -355,14 +427,15 @@ pub fn sync(
             ));
         }
         super::check(cancelled)?;
-        // A server-wide count can include libraries the account cannot see.
-        let complete = count.is_none_or(|count| offset == count);
+        // A server-wide count can include invisible libraries. An empty or malformed scan
+        // cannot prove deletion, even when the response claims that the count matches.
+        let complete = valid && songs > 0 && count == Some(offset) && last_scan.is_some();
         let removed = repository
             .publish_remote_scan(
                 source,
                 &pages,
                 offset as i64,
-                complete.then_some(last_scan.unwrap_or(now)),
+                last_scan.filter(|_| complete),
                 now,
                 cancelled,
             )
@@ -421,8 +494,42 @@ fn response(
     method: &str,
     params: &[(&str, &str)],
 ) -> io::Result<Json> {
-    let bytes = remote.get(&server.url(method, params, &Server::salt()?))?;
-    let text = std::str::from_utf8(&bytes).map_err(invalid_data)?;
+    parse_response(&response_bytes(server, remote, method, params)?)
+}
+
+fn response_bytes(
+    server: &Server,
+    remote: &mut dyn Remote,
+    method: &str,
+    params: &[(&str, &str)],
+) -> io::Result<Vec<u8>> {
+    remote
+        .get(&server.url(method, params, &Server::salt()?))
+        .map_err(|error| {
+            // A transport error may include the signed request address.
+            let kind = error.kind();
+            let status = error
+                .to_string()
+                .strip_prefix("HTTP status ")
+                .and_then(|code| code.parse::<u16>().ok());
+            match (kind, status) {
+                (io::ErrorKind::Interrupted, _) => kind.into(),
+                (io::ErrorKind::TimedOut, _) => io::Error::new(kind, "Server timed out"),
+                (_, Some(status)) => io::Error::new(kind, format!("HTTP status {status}")),
+                _ => io::Error::new(kind, "Could not reach the music server"),
+            }
+        })
+}
+
+fn charge_scan_bytes(budget: &mut usize, bytes: usize) -> io::Result<()> {
+    *budget = budget
+        .checked_sub(bytes)
+        .ok_or_else(|| invalid_data("Server catalog exceeds the staging limit"))?;
+    Ok(())
+}
+
+fn parse_response(bytes: &[u8]) -> io::Result<Json> {
+    let text = std::str::from_utf8(bytes).map_err(invalid_data)?;
     let Json::Obj(fields) = parse(text).map_err(invalid_data)? else {
         return Err(invalid_data("Invalid Subsonic response"));
     };
@@ -435,14 +542,30 @@ fn response(
         "ok" => Ok(response),
         "failed" => {
             let error = object(&response, "error")?;
-            let message = error.str("message");
-            Err(io::Error::other(match integer(error, "code") {
-                Some(code) => format!("Subsonic error {code}: {message}"),
-                None => format!("Subsonic error: {message}"),
-            }))
+            Err(io::Error::other(server_error_message(integer(
+                error, "code",
+            ))))
         }
         _ => Err(invalid_data("Invalid Subsonic response status")),
     }
+}
+
+fn server_error_message(code: Option<i64>) -> String {
+    match code {
+        Some(40) => "Subsonic error 40: Wrong username or password".into(),
+        Some(code) => format!("Subsonic error {code}: The server rejected the request"),
+        None => "The music server rejected the request".into(),
+    }
+}
+
+/// Older versions saved protocol error messages verbatim after this prefix.
+pub(crate) fn legacy_sync_error(message: &str) -> Option<String> {
+    let (code, _) = message.strip_prefix("Subsonic error")?.split_once(':')?;
+    let code = code
+        .strip_prefix(' ')
+        .and_then(|code| code.parse::<i64>().ok());
+    let safe = server_error_message(code);
+    (safe != message).then_some(safe)
 }
 
 fn invalid_data(message: impl std::fmt::Display) -> io::Error {
@@ -503,6 +626,7 @@ fn remote_song(row: &Json) -> Option<RemoteSong> {
         _ => Some(integer(row, "size")?),
     };
     let song = RemoteSong {
+        credits: discovery::credits(row),
         id: id.into(),
         title: title.into(),
         artist: artist.into(),
@@ -516,6 +640,7 @@ fn remote_song(row: &Json) -> Option<RemoteSong> {
         suffix: row.str("suffix").to_ascii_lowercase(),
         sampling_rate: number(row, "samplingRate"),
         bit_depth: integer(row, "bitDepth"),
+        bitrate_kbps: integer(row, "bitRate").filter(|&value| value > 0),
         cover_art: nonempty(row.str("coverArt")).map(str::to_owned),
         path: path.map(str::to_owned),
     };
@@ -664,7 +789,7 @@ mod tests {
         repo: &mut LibraryRepository,
         source: &Source,
         server: &Server,
-        remote: &mut Stub,
+        remote: &mut dyn Remote,
     ) -> io::Result<SyncSummary> {
         sync(
             repo,
@@ -749,9 +874,59 @@ mod tests {
     }
 
     #[test]
+    fn sync_redacts_legacy_protocol_errors_and_transport_errors() {
+        const ADDRESS: &str = "https://example.test/rest/ping?u=fixture&t=private&s=salt";
+        struct FailedRequest(io::ErrorKind);
+        impl Remote for FailedRequest {
+            fn get(&mut self, _: &str) -> io::Result<Vec<u8>> {
+                Err(io::Error::new(self.0, ADDRESS))
+            }
+        }
+        let (mut repo, source, server) = setup();
+        let id = source.id.unwrap();
+        let legacy = format!("Subsonic error 41: Login failed at {ADDRESS}");
+        let safe = "Subsonic error 41: The server rejected the request";
+        assert_eq!(legacy_sync_error(&legacy).as_deref(), Some(safe));
+        assert!(legacy_sync_error(safe).is_none());
+        repo.set_remote_sync_error(&source, Some(&legacy)).unwrap();
+        let source = repo.source(id).unwrap().unwrap();
+        let error = sync_now(
+            &mut repo,
+            &source,
+            &server,
+            &mut FailedRequest(io::ErrorKind::Interrupted),
+        )
+        .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::Interrupted);
+        assert!(!error.to_string().contains(ADDRESS));
+        let source = repo.source(id).unwrap().unwrap();
+        assert_eq!(source.sync_error.as_deref(), Some(safe));
+        let error = sync_now(
+            &mut repo,
+            &source,
+            &server,
+            &mut FailedRequest(io::ErrorKind::HostUnreachable),
+        )
+        .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::HostUnreachable);
+        assert_eq!(error.to_string(), "Could not reach the music server");
+        assert_eq!(
+            repo.source(id).unwrap().unwrap().sync_error.as_deref(),
+            Some("Could not reach the music server")
+        );
+        let failure = format!(
+            r#"{{"subsonic-response":{{"status":"failed","error":{{"message":"{ADDRESS}"}}}}}}"#
+        );
+        assert_eq!(
+            parse_response(failure.as_bytes()).unwrap_err().to_string(),
+            "The music server rejected the request"
+        );
+    }
+
+    #[test]
     fn server_error_and_untrusted_json_leave_the_catalog_untouched() {
         let (mut repo, source, server) = setup();
-        let failure = r#"{"subsonic-response":{"status":"failed","error":{"code":40,"message":"Wrong username or password"}}}"#;
+        let failure = r#"{"subsonic-response":{"status":"failed","error":{"code":40,"message":"Denied https://example.test/rest/ping?u=fixture&t=private&s=salt"}}}"#;
         let mut remote = Stub {
             replies: [failure.into()].into(),
             ..Stub::default()
@@ -1293,6 +1468,82 @@ mod tests {
     }
 
     #[test]
+    fn empty_or_malformed_scans_preserve_the_existing_remote_track() {
+        let has_track = page(&[SONG]);
+        let invalid = page(&[r#"{"id":"remote-1","suffix":"flac","size":"unknown"}"#]);
+        for (fields, body) in [
+            ("", None),
+            (r#", "count":0"#, None),
+            (r#", "count":1"#, Some(&invalid)),
+        ] {
+            let (mut repo, source, server) = setup();
+            sync_now(
+                &mut repo,
+                &source,
+                &server,
+                &mut Stub::scan(1, "1", &[&has_track]),
+            )
+            .unwrap();
+            let id = source.id.unwrap();
+            let source = repo.source(id).unwrap().unwrap();
+            let status = format!(
+                r#"{{"subsonic-response":{{"status":"ok","scanStatus":{{"scanning":false,"lastScan":2{fields}}}}}}}"#
+            );
+            let mut replies = VecDeque::from([PING.into(), status.clone()]);
+            replies.extend(body.cloned());
+            replies.extend([EMPTY_PAGE.into(), status]);
+            let mut remote = Stub {
+                replies,
+                ..Stub::default()
+            };
+            let summary = sync_now(&mut repo, &source, &server, &mut remote).unwrap();
+            assert_eq!(summary.removed, 0, "{fields} {body:?}");
+            assert!(!summary.complete, "{fields} {body:?}");
+            assert!(repo.song_at_source_path(id, "remote-1").unwrap().is_some());
+            let key = song_key("Artist", "Local track", "Album");
+            assert_eq!(
+                repo.remote_song_for_key(key).unwrap(),
+                Some((id, "remote-1".into()))
+            );
+        }
+    }
+
+    #[test]
+    fn first_format_refresh_only_enriches_existing_tracks() {
+        let (mut repo, source, server) = setup();
+        let id = source.id.unwrap();
+        let source = repo
+            .update_source(&Source {
+                last_synced_at: Some(1.0),
+                total_paths: Some(2),
+                ..source
+            })
+            .unwrap();
+        let old = repo
+            .upsert_song(
+                &Song {
+                    source_id: Some(id),
+                    relative_path: Some("not-returned".into()),
+                    title: "Original track".into(),
+                    ..Song::default()
+                },
+                1.0,
+            )
+            .unwrap();
+        let only = page(&[SONG]);
+        let summary = sync_now(
+            &mut repo,
+            &source,
+            &server,
+            &mut Stub::scan(1, "2", &[&only]),
+        )
+        .unwrap();
+        assert_eq!(summary.removed, 0);
+        assert_eq!(repo.get_song(old.id.unwrap()).unwrap(), Some(old));
+        assert!(repo.remote_sync_format_is_current(id).unwrap());
+    }
+
+    #[test]
     fn count_shortfall_merges_without_stamping_and_retry_pages_by_raw_entries() {
         let (mut repo, source, server) = setup();
         let existing = page(&[SONG]);
@@ -1401,3 +1652,7 @@ mod tests {
         assert!(name.ends_with(".flac"));
     }
 }
+
+#[cfg(test)]
+#[path = "subsonic/upgrade_tests.rs"]
+mod upgrade_tests;

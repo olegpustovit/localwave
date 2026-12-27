@@ -69,6 +69,7 @@ pub struct Song {
     pub file_extension: Option<String>,
     pub sample_rate: Option<f64>,
     pub bit_depth: Option<i64>,
+    pub bitrate_kbps: Option<i64>,
     pub source_availability: Option<FileAvailability>,
 }
 

@@ -9,6 +9,9 @@
 //! Reference motion tokens. Curves and samples stay inline on animation paths.
 use pxui::theme::Curve;
 
+mod choreography;
+pub use choreography::*;
+
 /// Playback visuals share the same idle tick.
 pub(crate) const PLAYBACK_RATE: pxui::Rate = pxui::Rate::Ambient(20);
 
@@ -37,20 +40,6 @@ pub const fn in_out(duration: f32) -> Curve {
     Curve::Bezier {
         duration,
         points: [0.65, 0.0, 0.35, 1.0],
-    }
-}
-pub const fn spring(duration: f32) -> Curve {
-    Curve::Table {
-        duration,
-        count: 12,
-        positions: [
-            0.0, 0.0105, 0.021, 0.044, 0.129, 0.167, 0.205, 0.245, 0.284, 0.377, 0.472, 1.0, 0.0,
-            0.0, 0.0, 0.0,
-        ],
-        values: [
-            0.0, 0.009, 0.035, 0.141, 0.723, 0.938, 1.017, 1.043, 1.035, 1.01, 0.997, 1.0, 0.0,
-            0.0, 0.0, 0.0,
-        ],
     }
 }
 pub const fn steps(count: u32, duration: f32) -> Curve {
@@ -97,29 +86,6 @@ fn arrive(
         ],
         &Keyframes::DEFAULT.offset(elapsed),
     );
-}
-
-/// A view of the playing song showing `id` (the song, or its cover): one further down the queue comes in from the right, one
-/// further up from the left.
-pub(crate) fn song(
-    ui: &mut pxui::Ui,
-    view: &pxui::Handle,
-    id: i64,
-    catalog: &crate::catalog::Catalog,
-) {
-    const ID: i64 = (1 << 40) - 1;
-    let place = catalog.queue.as_ref().and_then(|queue| queue.current);
-    let now = (place.unwrap_or(0) as i64) << 40 | id & ID;
-    let was = ui.state(view, -1);
-    if was == now {
-        return;
-    }
-    ui.set_state(view, now);
-    // the first is simply there; one the queue moved has not changed
-    if was != -1 && was & ID != now & ID {
-        let side = if now >> 40 < was >> 40 { -56.0 } else { 56.0 };
-        arrive(ui, view, (side, 0.0), (SLOW, 0.0), 0.0);
-    }
 }
 
 /// A view key no build repeats: the view rebuilds with its parent and only keeps its pose.
@@ -210,34 +176,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn motion_matches_swift_and_browser_vectors_without_allocating() {
-        let spring = spring(1.0);
-        assert!(spring.valid());
-        let samples = [
-            (0.0, 0.0),
-            (0.0105, 0.009),
-            (0.021, 0.035),
-            (0.044, 0.141),
-            (0.129, 0.723),
-            (0.167, 0.938),
-            (0.205, 1.017),
-            (0.245, 1.043),
-            (0.284, 1.035),
-            (0.377, 1.01),
-            (0.472, 0.997),
-            (1.0, 1.0),
-        ];
+    fn legacy_ease_out_and_clock_steps_match_without_allocating() {
         mem_sys::local_reset();
-        for (time, value) in samples.into_iter().chain([(0.75, 0.99858)]) {
-            assert!((spring.at(time as f32) as f64 - value).abs() < 1.0e-6);
-        }
-        for tick in 0..=10_000 {
-            let time = tick as f64 / 10_000.0;
-            let pair = samples.windows(2).find(|w| time <= w[1].0).unwrap();
-            let [(a, av), (b, bv)] = [pair[0], pair[1]];
-            let reference = av + (bv - av) * (time - a) / (b - a);
-            assert!((spring.at(time as f32) as f64 - reference).abs() < 1.0e-6);
-        }
         for (time, value) in [
             (0.0, 0.0),
             (0.1, 0.494391),
@@ -261,11 +201,7 @@ mod tests {
             assert_eq!(steps(12, AMBIENT).at(age as f32), step as f32 / 12.0);
         }
         assert_eq!(mem_sys::local_alloc_count(), 0);
-        assert_eq!(spring.at(-1.0), 0.0);
-        assert_eq!(spring.at(2.0), 1.0);
         assert_eq!(steps(2, QUICK).at(-1.0), 0.0);
         assert_eq!(steps(2, QUICK).at(2.0), 1.0);
-        assert!(spring.at(0.245) > 1.0 && !spring.finished(0.245));
-        assert!(!spring.finished(0.999) && spring.finished(1.0));
     }
 }

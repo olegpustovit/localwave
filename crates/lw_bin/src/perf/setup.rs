@@ -45,10 +45,26 @@ pub(crate) fn library(
         if energy {
             super::energy::seed(&database, base)?;
         }
-        if matches!(workload, Some(Workload::Artists)) {
+        if matches!(
+            workload,
+            Some(Workload::Artists | Workload::Motion(super::motion::Case::ArtistsSort))
+        ) {
             seed_artists(&base.join("library.sqlite"))?;
         }
-        if matches!(workload, Some(Workload::Artwork | Workload::AlbumDetail)) {
+        if matches!(
+            workload,
+            Some(
+                Workload::Artwork
+                    | Workload::AlbumDetail
+                    | Workload::Motion(
+                        super::motion::Case::Artist
+                            | super::motion::Case::Album
+                            | super::motion::Case::Reverse
+                            | super::motion::Case::Sidebar
+                            | super::motion::Case::PhonePage
+                    )
+            )
+        ) {
             seed_artwork(&base.join("library.sqlite"), &base.join("Documents"))?;
         }
         if matches!(
@@ -59,6 +75,23 @@ pub(crate) fn library(
             library
                 .repository
                 .create_playlist(LIST_NAME, 1.0)
+                .map_err(std::io::Error::other)?;
+        }
+        if matches!(
+            workload,
+            Some(Workload::Motion(super::motion::Case::Lyrics))
+        ) {
+            use lw_core::discovery::{LyricLine, Lyrics};
+            let lines = (0..100)
+                .map(|i| LyricLine {
+                    start_ms: i * super::motion::Case::LYRIC_STEP_MS,
+                    stanza_start: i % 4 == 0,
+                    text: format!("Qualification lyric line {i:02}"),
+                })
+                .collect();
+            library
+                .repository
+                .save_lyrics(1, &Lyrics::Synced(lines))
                 .map_err(std::io::Error::other)?;
         }
         seed_waveform(&base.join("Caches"))?;
@@ -154,6 +187,9 @@ pub(crate) fn prepare(
         shell_state,
         ..
     } = app;
+    if let Some(Workload::Motion(case)) = workload {
+        case.prepare(shell_state);
+    }
     if matches!(workload, Some(Workload::Settings)) {
         shell_state.apply(lw_ui::Intent::ShowSettings);
         player
@@ -305,7 +341,8 @@ pub(crate) fn configure_ui(ui: &mut pxui::Ui, workload: Option<Workload>) {
     if matches!(
         workload,
         Some(
-            Workload::LongScroll
+            Workload::Motion(_)
+                | Workload::LongScroll
                 | Workload::QueueDrag
                 | Workload::Artists
                 | Workload::SongIndicators

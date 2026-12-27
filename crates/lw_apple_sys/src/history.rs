@@ -9,7 +9,11 @@ use std::rc::Rc;
 unsafe extern "C" {
     fn lw_preferences_history(raw: *mut c_void) -> *mut c_void;
     fn lw_history_get(raw: *mut c_void, song: i64, plays: *mut i64, last_played: *mut f64);
-    fn lw_preferences_record_playback(raw: *mut c_void, song: i64, now: f64);
+    fn lw_preferences_record_playbacks(
+        raw: *mut c_void,
+        records: *const PlaybackRecord,
+        count: usize,
+    );
     fn lw_preferences_release(raw: *mut c_void);
     fn lw_touch_cache_file(path: *const c_char, root: *const c_char, now: f64) -> i32;
 }
@@ -38,6 +42,13 @@ impl Drop for History {
         unsafe { lw_preferences_release(self.raw) };
     }
 }
+#[repr(C)]
+pub struct PlaybackRecord {
+    pub song: i64,
+    pub plays: i64,
+    pub at: f64,
+}
+
 impl Preferences {
     pub fn history(&self) -> History {
         History {
@@ -47,13 +58,28 @@ impl Preferences {
     }
     /// The caller deduplicates actual starts by physical playback token, including repeat-one loads.
     pub fn record_playback(&self, song: i64, now: f64) -> io::Result<()> {
-        if !now.is_finite() || now < 0.0 {
+        self.record_playbacks(&[PlaybackRecord {
+            song,
+            plays: 1,
+            at: now,
+        }])
+    }
+
+    /// Add play counts and their last dates in one native preference update.
+    pub fn record_playbacks(&self, records: &[PlaybackRecord]) -> io::Result<()> {
+        if records.is_empty() {
+            return Ok(());
+        }
+        if records
+            .iter()
+            .any(|r| r.plays <= 0 || !r.at.is_finite() || r.at < 0.0)
+        {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "Invalid playback date",
+                "Invalid playback count or date",
             ));
         }
-        unsafe { lw_preferences_record_playback(self.raw(), song, now) };
+        unsafe { lw_preferences_record_playbacks(self.raw(), records.as_ptr(), records.len()) };
         self.saved()
     }
 }
@@ -150,6 +176,31 @@ mod tests {
             assert!(preferences.record_playback(22, bad).is_err());
         }
         assert_eq!(preferences.history().get(22), snapshot.get(22));
+        let record = |song, plays, at| PlaybackRecord { song, plays, at };
+        assert!(
+            preferences
+                .record_playbacks(&[record(22, 7, 103.5), record(23, 0, 103.5)])
+                .is_err()
+        );
+        assert_eq!(preferences.history().get(22), snapshot.get(22));
+        preferences
+            .record_playbacks(&[record(22, 7, 103.5), record(i64::MAX, i64::MAX, 110.0)])
+            .unwrap();
+        let batch = other.history();
+        assert_eq!(
+            batch.get(22),
+            Record {
+                plays: 9,
+                last_played: Some(103.5)
+            }
+        );
+        assert_eq!(
+            batch.get(i64::MAX),
+            Record {
+                plays: i64::MAX,
+                last_played: Some(110.0)
+            }
+        );
     }
 
     #[test]

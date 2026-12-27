@@ -13,7 +13,9 @@ static char *fold(const unsigned char *data, size_t len, gboolean strip) {
     char *result = g_utf8_normalize(text, -1, strip ? G_NORMALIZE_NFD : G_NORMALIZE_NFC);
     if (strip) {
         char *out = result;
-        for (char *p = result; *p; p = g_utf8_next_char(p)) {
+        for (char *p = result, *next; *p; p = next) {
+            // Compaction can overwrite the leading byte before the next iteration.
+            next = g_utf8_next_char(p);
             gunichar c = g_utf8_get_char(p);
             if (!g_unichar_ismark(c)) out += g_unichar_to_utf8(c, out);
         }

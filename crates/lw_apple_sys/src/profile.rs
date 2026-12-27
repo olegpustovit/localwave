@@ -15,6 +15,7 @@ pub struct SettingValues {
     pub reduce_motion: i32,
     pub cache_gb: i64,
     pub did_start: i32,
+    pub sidebar_hidden: i32,
 }
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct PlayerValues {
@@ -31,6 +32,8 @@ unsafe extern "C" {
     fn lw_preferences_is_standard(raw: *mut c_void) -> i32;
     fn lw_preferences_settings(raw: *mut c_void, settings: *mut SettingValues);
     fn lw_preferences_save_settings(raw: *mut c_void, settings: *const SettingValues);
+    fn lw_preferences_load_searches(raw: *mut c_void, out: *mut u8, capacity: usize) -> usize;
+    fn lw_preferences_save_searches(raw: *mut c_void, data: *const u8, len: usize);
     fn lw_preferences_player(raw: *mut c_void, error: *mut *mut c_char) -> *mut c_void;
     fn lw_player_preferences_count(raw: *mut c_void) -> usize;
     fn lw_player_preferences_song(raw: *mut c_void, index: usize) -> i64;
@@ -114,6 +117,14 @@ impl Preferences {
         }
         let _guard = self.cache_guard();
         unsafe { lw_preferences_save_settings(self.raw(), settings) };
+        self.saved()
+    }
+    pub fn load_searches<'a>(&self, buffer: &'a mut [u8]) -> &'a [u8] {
+        let len = unsafe { lw_preferences_load_searches(self.raw(), buffer.as_mut_ptr(), buffer.len()) };
+        buffer.get(..len).unwrap_or_default()
+    }
+    pub fn save_searches(&self, data: &[u8]) -> io::Result<()> {
+        unsafe { lw_preferences_save_searches(self.raw(), data.as_ptr(), data.len()) };
         self.saved()
     }
     pub fn load_player(&self) -> io::Result<PlayerValues> {

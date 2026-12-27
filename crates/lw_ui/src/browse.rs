@@ -1,5 +1,7 @@
 //! Fixed-capacity browse commands; requests never own library storage or allocate in a frame.
 pub const MAX_QUERY_BYTES: usize = 1024;
+pub const RECENT_SEARCH_LIMIT: usize = 6;
+pub type RecentSearches = [Query; RECENT_SEARCH_LIMIT];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Query {
@@ -29,14 +31,13 @@ impl Query {
             .expect("query was copied from UTF-8")
     }
     pub fn has_token(&self, token: &str) -> bool {
-        self.as_str()
-            .split_whitespace()
-            .any(|word| word.eq_ignore_ascii_case(token))
+        query_tokens(self.as_str())
+            .any(|(word, _)| word.eq_ignore_ascii_case(token))
     }
     pub fn toggle_token(&self, token: &str) -> Option<Self> {
         let remove = self.has_token(token);
         let mut out = Self::default();
-        for word in self.as_str().split_whitespace() {
+        for (word, _) in query_tokens(self.as_str()) {
             if !(remove && word.eq_ignore_ascii_case(token)) && !out.append(word) {
                 return None;
             }
@@ -46,7 +47,7 @@ impl Query {
         }
         Some(out)
     }
-    fn append(&mut self, word: &str) -> bool {
+    pub(crate) fn append(&mut self, word: &str) -> bool {
         let start = usize::from(self.len);
         let space = usize::from(start != 0);
         let Some(end) = start
@@ -65,6 +66,30 @@ impl Query {
     }
 }
 
+pub(crate) fn query_tokens(mut text: &str) -> impl Iterator<Item = (&str, bool)> {
+    std::iter::from_fn(move || {
+        text = text.trim_start();
+        if text.is_empty() {
+            return None;
+        }
+        let mut end = text.find(char::is_whitespace).unwrap_or(text.len());
+        if let Some((kind, _)) = text[..end].split_once(":\"")
+            && ["by", "remix", "genre"]
+                .iter()
+                .any(|key| kind.eq_ignore_ascii_case(key))
+        {
+            let start = kind.len() + 2;
+            end = text[start..]
+                .find('"')
+                .map_or(text.len(), |at| start + at + 1);
+        }
+        let (word, rest) = text.split_at(end);
+        let done = rest.starts_with(char::is_whitespace);
+        text = rest;
+        Some((word, done))
+    })
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Scope {
     Collection(u64),
@@ -72,14 +97,17 @@ pub enum Scope {
     Overview,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Sort {
     #[default]
     Original,
     Title,
     Artist,
     Album,
+    Format,
     Duration,
+    /// Compact Library order, including punctuation before letters and numbers.
+    AlphabeticalTitle,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -88,6 +116,9 @@ pub enum AlbumSort {
     #[default]
     Artist,
     Year,
+    /// The most bytes first.
+    Size,
+    /// A separate order for the recently added releases on Find.
     Added,
 }
 
@@ -98,6 +129,52 @@ pub struct Request {
     pub query: Query,
     pub sort: Sort,
     pub ascending: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum FindGroup {
+    Artists,
+    Releases,
+    Songs,
+    Remixes,
+    Lyrics,
+    OtherSongs,
+    Lists,
+}
+impl FindGroup {
+    pub(crate) const ALL: [Self; 7] = [
+        Self::Artists, Self::Releases, Self::Songs, Self::Remixes, Self::Lyrics, Self::OtherSongs, Self::Lists,
+    ];
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Artists => "Artists",
+            Self::Releases => "Releases",
+            Self::Songs => "Songs",
+            Self::Remixes => "Remixes",
+            Self::Lyrics => "Lyrics",
+            Self::OtherSongs => "Other songs",
+            Self::Lists => "Lists",
+        }
+    }
+    pub(crate) const fn noun(self) -> &'static str {
+        match self {
+            Self::Artists => "artists",
+            Self::Releases => "releases",
+            Self::Songs => "songs",
+            Self::Remixes => "remixes",
+            Self::Lyrics => "lyrics",
+            Self::OtherSongs => "other songs",
+            Self::Lists => "lists",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SearchPlayMode {
+    Play,
+    FromStart,
+    Shuffle,
+    Next,
 }
 
 #[cfg(test)]

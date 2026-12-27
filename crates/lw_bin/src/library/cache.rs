@@ -180,10 +180,6 @@ impl LibraryWorker {
     pub fn delete_song(&mut self, id: i64) -> io::Result<()> {
         self.repository.delete_song(id).map_err(db)
     }
-    /// Swift's `addToList`: one transaction; duplicates and members already present are skipped.
-    pub fn add_to_list(&mut self, list: i64, ids: &[i64]) -> io::Result<()> {
-        self.repository.add_playlist_songs(list, ids).map_err(db)
-    }
     /// Create a list (empty, or with `ids` in one transaction).
     pub fn create_list(&mut self, name: &str, ids: &[i64], now: f64) -> io::Result<()> {
         let name = name.trim();
@@ -205,14 +201,8 @@ impl LibraryWorker {
             .map(drop)
             .map_err(db)
     }
-    pub fn delete_list(&mut self, list: i64) -> io::Result<()> {
-        self.repository.delete_playlist(list).map_err(db)
-    }
     pub fn reorder_list(&mut self, list: i64, order: &[i64]) -> io::Result<()> {
         self.repository.reorder_playlist(list, order).map_err(db)
-    }
-    pub fn remove_from_list(&mut self, list: i64, ids: &[i64]) -> io::Result<()> {
-        self.repository.remove_playlist_songs(list, ids).map_err(db)
     }
     /// Swift's `markSongForCopy` for a failed row; the copy queue then retries it.
     pub fn retry_download(&mut self, id: i64) -> io::Result<()> {
@@ -720,6 +710,7 @@ mod tests {
             .unwrap();
         let cancelled = AtomicBool::new(false);
         let remote_song = |id: &str, title: &str| subsonic::RemoteSong {
+            credits: Default::default(),
             id: id.into(),
             title: title.into(),
             artist: String::new(),
@@ -733,6 +724,7 @@ mod tests {
             suffix: "flac".into(),
             sampling_rate: None,
             bit_depth: None,
+            bitrate_kbps: None,
             cover_art: None,
             path: None,
         };

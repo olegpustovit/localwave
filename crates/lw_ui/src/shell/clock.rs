@@ -1,12 +1,12 @@
 use super::*;
 
 /// Formats into `buffer` (no heap): a number or clock string for a label, a drag kind or a seek readout.
-pub(crate) fn stack_fmt<'a>(buffer: &'a mut [u8; 24], args: std::fmt::Arguments) -> &'a str {
+pub(crate) fn stack_fmt<'a>(buffer: &'a mut [u8], args: std::fmt::Arguments) -> &'a str {
     use std::io::Write;
+    let capacity = buffer.len();
     let mut rest = &mut buffer[..];
-    // 24 bytes hold u64::MAX and h:mm:ss; a longer string truncates at a char boundary of ASCII digits.
     let _ = rest.write_fmt(args);
-    let used = 24 - rest.len();
+    let used = capacity - rest.len();
     std::str::from_utf8(&buffer[..used]).unwrap_or("")
 }
 pub(super) fn small_clock(
@@ -89,6 +89,7 @@ pub(super) fn matrix_digits(
     digits: &[u8],
     height: f32,
     color: ColorToken,
+    reveal: f32,
 ) {
     // Counts only: ASCII digits, at most 12 shown.
     let mut buffer = [b'0'; 12];
@@ -97,6 +98,7 @@ pub(super) fn matrix_digits(
     buffer[..copied].copy_from_slice(&digits[..copied]);
     let unit = height / 7.0;
     let columns = shown * 6 - 1;
+    let drawn = (reveal.clamp(0.0, 1.0) * shown as f32).round() as usize;
     let node = ui.node(
         key,
         Node::column()
@@ -105,7 +107,7 @@ pub(super) fn matrix_digits(
     );
     ui.canvas(&node, move |paint, rect| {
         let color = Rgba::token(color);
-        for (index, digit) in buffer[..shown].iter().enumerate() {
+        for (index, digit) in buffer[..drawn].iter().enumerate() {
             let x = rect.x + index as f32 * 6.0 * unit;
             for (row, bits) in DIGITS[(digit - b'0') as usize].iter().enumerate() {
                 for column in 0..5 {
@@ -121,7 +123,13 @@ pub(super) fn matrix_digits(
         }
     });
 }
-pub(super) fn matrix_clock(ui: &mut Ui, seconds: u64, height: f32, color: ColorToken) {
+pub(super) fn clock_digits(seconds: u64, reveal: f32) -> usize {
+    let minutes = seconds / 60;
+    let digits = minutes.checked_ilog10().map_or(2, |n| (n + 1).max(2)) + 3;
+    (reveal.clamp(0.0, 1.0) * digits as f32).ceil() as usize
+}
+
+pub(super) fn matrix_clock(ui: &mut Ui, seconds: u64, height: f32, color: ColorToken, reveal: f32) {
     use pxui::{Keyframes, ui::Keyframe};
     const FADE: Keyframes = Keyframes::DEFAULT.rate(crate::motion::PLAYBACK_RATE);
     const ROW_KEYS: [&str; 7] = [
@@ -144,6 +152,7 @@ pub(super) fn matrix_clock(ui: &mut Ui, seconds: u64, height: f32, color: ColorT
     }
     let (shown_buffer, shown_len) = label(seconds);
     let shown = &shown_buffer[..shown_len];
+    let drawn = clock_digits(seconds, reveal);
     let unit = height / 7.0;
     let columns: usize = shown
         .iter()
@@ -173,7 +182,7 @@ pub(super) fn matrix_clock(ui: &mut Ui, seconds: u64, height: f32, color: ColorT
         let masks = std::array::from_fn::<_, 7, _>(|row| {
             // the dots of the digits that stay, of the ones that change the dots both share, and the new ones
             let mut masks = [0u128; 3];
-            for (index, byte) in shown.iter().copied().enumerate() {
+            for (index, byte) in shown.iter().copied().take(drawn).enumerate() {
                 let bits = if index == colon {
                     [0, 0, 1, 0, 1, 0, 0][row]
                 } else {
@@ -264,4 +273,18 @@ pub(super) fn matrix_clock(ui: &mut Ui, seconds: u64, height: f32, color: ColorT
             y += unit;
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::clock_digits;
+
+    #[test]
+    fn clock_reveals_only_when_its_visible_digit_count_changes() {
+        assert_eq!(clock_digits(0, 0.0), 0);
+        assert_eq!(clock_digits(5999, 0.34), 2);
+        assert_eq!(clock_digits(5999, 0.40), 2);
+        assert_eq!(clock_digits(6000, 0.34), 3);
+        assert_eq!(clock_digits(u64::MAX, 1.0), 21);
+    }
 }

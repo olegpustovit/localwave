@@ -55,6 +55,7 @@ impl Commands {
         &self,
         repository: &LibraryRepository,
         catalog: &Catalog,
+        cancelled: &impl Fn() -> bool,
     ) -> lw_sqlite::Result<Prepared> {
         let user = catalog
             .source_identity
@@ -107,19 +108,25 @@ impl Commands {
             }
         }
         Ok(Prepared {
-            songs: self.find.prepare_ranked(repository, catalog)?,
+            songs: self.find.prepare_ranked(repository, catalog, cancelled)?,
             items,
             rescan,
         })
     }
 
-    pub fn finish(&self, worker: &LibraryWorker, catalog: &Catalog, prepared: Prepared) -> Results {
+    pub fn finish(
+        &self,
+        worker: &LibraryWorker,
+        catalog: &Catalog,
+        prepared: Prepared,
+        cancelled: &impl Fn() -> bool,
+    ) -> io::Result<Results> {
         let Prepared {
             songs,
             items: folders,
             rescan,
         } = prepared;
-        let found = self.find.finish(worker, catalog, songs);
+        let found = self.find.finish(worker, catalog, songs, cancelled)?;
         let mut items = Vec::new();
         let empty = self.query.as_str().trim().is_empty();
         if !empty {
@@ -138,6 +145,7 @@ impl Commands {
             let mut seen = HashSet::new();
             let mut album_text = String::new();
             for row in catalog.all.iter().flat_map(|all| &all.rows).copied() {
+                super::find::check_browse(cancelled)?;
                 let song = catalog.row(row);
                 album_text.clear();
                 album_text.push_str(song.album);
@@ -238,14 +246,17 @@ impl Commands {
                 }
             }
         }
-        Results {
+        Ok(Results {
+            discovery: found.summary.discovery,
+            closest: found.summary.closest,
+            result_count: found.summary.result_count,
             query: self.query,
             items,
             songs: found.rows.iter().map(|row| catalog.row(*row).id).collect(),
             context: Arc::new(PlaybackContext::Selection(
                 self.query.as_str().trim().into(),
             )),
-        }
+        })
     }
 }
 

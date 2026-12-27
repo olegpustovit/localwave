@@ -14,6 +14,7 @@ void lw_preferences_settings(void *raw, LWSettings *s) {
     g_variant_dict_lookup(d, "lwSimulateNoNetwork", "b", &s->no_network);
     g_variant_dict_lookup(d, "lwReduceMotion", "b", &s->reduce_motion);
     g_variant_dict_lookup(d, "lwDidStart", "b", &s->did_start);
+    g_variant_dict_lookup(d, "lwSidebarHidden", "b", &s->sidebar_hidden);
     const char *value;
     if (g_variant_dict_lookup(d, "lwAppearance", "&s", &value))
         for (size_t i = 0; i < G_N_ELEMENTS(appearances); ++i) if (!strcmp(value, appearances[i])) s->appearance = i;
@@ -30,10 +31,30 @@ void lw_preferences_save_settings(void *raw, const LWSettings *s) {
     g_variant_dict_insert(d, "lwSimulateNoNetwork", "b", s->no_network);
     g_variant_dict_insert(d, "lwReduceMotion", "b", s->reduce_motion);
     g_variant_dict_insert(d, "lwDidStart", "b", s->did_start);
+    g_variant_dict_insert(d, "lwSidebarHidden", "b", s->sidebar_hidden);
     g_variant_dict_insert(d, "lwAppearance", "s", appearances[s->appearance]);
     g_variant_dict_insert(d, "lwSignal", "s", signals[s->signal]);
     g_variant_dict_insert(d, "lwCacheGB", "x", s->cache_gb);
     save(raw, p, TRUE);
+}
+
+size_t lw_preferences_load_searches(void *raw, unsigned char *out, size_t capacity) {
+    Preferences *p = snapshot(raw, FALSE);
+    if (!p) return 0;
+    GVariant *data = g_variant_dict_lookup_value(p->values, "lwRecentSearches", G_VARIANT_TYPE_BYTESTRING);
+    size_t len = data ? g_variant_get_size(data) : 0;
+    if (len > capacity) len = 0;
+    if (len) memcpy(out, g_variant_get_data(data), len);
+    if (data) g_variant_unref(data);
+    lw_preferences_release(p);
+    return len;
+}
+void lw_preferences_save_searches(void *raw, const unsigned char *data, size_t len) {
+    Preferences *p = snapshot(raw, TRUE);
+    if (!p) return;
+    if (len) g_variant_dict_insert_value(p->values, "lwRecentSearches", g_variant_new_fixed_array(G_VARIANT_TYPE_BYTE, data, len, 1));
+    else g_variant_dict_remove(p->values, "lwRecentSearches");
+    save(raw, p, FALSE);
 }
 
 void *lw_preferences_player(void *raw, char **error) {

@@ -32,6 +32,7 @@
 //! After a trailing `QUIET` debounce the worker reconciles changes under the stored grant. Sources
 //! are observed from the first Files use. Server checks also wake the worker at launch and activation.
 mod format;
+mod server_dirs;
 use crate::library::LibraryWorker;
 use lw_apple_sys::{
     bookmarks::{Access, FileSelection},
@@ -156,6 +157,7 @@ struct Inbox {
     latest: Option<Arc<Snapshot>>,
     retired: Option<Arc<Snapshot>>,
     cover_sources: HashSet<i64>,
+    cover_priority: lw_ui::catalog::CoverPriority,
     covers_changed: bool,
     cover_files_restored: bool,
     closed: bool,
@@ -179,7 +181,13 @@ impl Shared {
     fn next_cover_source(&self) -> Option<i64> {
         let mut inbox = self.inbox.lock().unwrap();
         while !inbox.closed {
-            if let Some(source) = inbox.cover_sources.iter().copied().min() {
+            let preferred = inbox
+                .cover_priority
+                .iter()
+                .flatten()
+                .map(|(_, source)| *source)
+                .find(|source| inbox.cover_sources.contains(source));
+            if let Some(source) = preferred.or_else(|| inbox.cover_sources.iter().copied().min()) {
                 inbox.cover_sources.remove(&source);
                 return Some(source);
             }
@@ -193,6 +201,7 @@ pub struct FilesWorker {
     snapshot: Arc<Snapshot>,
     worker: Option<JoinHandle<()>>,
     artwork_namespace: usize,
+    cover_priority: lw_ui::catalog::CoverPriority,
 }
 impl FilesWorker {
     pub fn open(
@@ -216,6 +225,7 @@ impl FilesWorker {
                 latest: None,
                 retired: None,
                 cover_sources: HashSet::new(),
+                cover_priority: Default::default(),
                 covers_changed: false,
                 cover_files_restored: false,
                 closed: false,
@@ -236,6 +246,7 @@ impl FilesWorker {
             snapshot: Arc::new(Snapshot::default()),
             worker: Some(worker),
             artwork_namespace: 1,
+            cover_priority: Default::default(),
         })
     }
     pub fn snapshot(&self) -> &Snapshot {
@@ -243,6 +254,12 @@ impl FilesWorker {
     }
     pub fn artwork_namespace(&self) -> usize {
         self.artwork_namespace
+    }
+    pub fn prioritize_covers(&mut self, visible: lw_ui::catalog::CoverPriority) {
+        if self.cover_priority != visible {
+            self.cover_priority = visible;
+            self.shared.inbox.lock().unwrap().cover_priority = visible;
+        }
     }
     pub fn request(&self, request: UiRequest) -> io::Result<()> {
         match request {
@@ -451,9 +468,11 @@ fn run(factory: impl FnOnce() -> io::Result<LibraryWorker>, shared: Arc<Shared>)
     };
     let owner = shared.clone();
     let notifications = shared.clone();
+    let visible = shared.clone();
     let covers = library.spawn_server_covers(
         shared.covers_closed.clone(),
         move || owner.next_cover_source(),
+        move || visible.inbox.lock().unwrap().cover_priority,
         move |restored| {
             let mut inbox = notifications.inbox.lock().unwrap();
             inbox.covers_changed = true;
@@ -602,7 +621,10 @@ fn run_jobs(mut library: LibraryWorker, shared: Arc<Shared>, mut snapshot: Snaps
         }
     }
 }
-/// Refresh the sources and the requested page; false when it failed.
+fn display_source_error(message: String) -> String {
+    lw_ui::clip_owned(crate::library::subsonic::legacy_sync_error(&message).unwrap_or(message))
+}
+
 /// Why a server could not be added, in words that say what to do.
 fn server_problem(error: &io::Error) -> String {
     let text = error.to_string();
@@ -610,11 +632,11 @@ fn server_problem(error: &io::Error) -> String {
         io::ErrorKind::HostUnreachable => {
             "The server is not answering. Check the address, and that this device is on its network or VPN.".into()
         }
-        _ if text.starts_with("Subsonic error 40:") => "Wrong username or password.".into(),
         _ if text.starts_with("HTTP status 404") => "There is no music server at this address.".into(),
         _ => text,
     }
 }
+/// Refresh the sources and the requested page; false when it failed.
 fn answer(library: &mut LibraryWorker, snapshot: &mut Snapshot, request: UiRequest) -> bool {
     snapshot.message.clear();
     let result = match refresh_sources(library, snapshot, matches!(request, UiRequest::Roots)) {
@@ -625,6 +647,7 @@ fn answer(library: &mut LibraryWorker, snapshot: &mut Snapshot, request: UiReque
         Ok(()) => match request {
             UiRequest::Roots => {
                 snapshot.directory = None;
+                snapshot.back_directory = None;
                 Ok(())
             }
             UiRequest::Browse(location) => browse_directory(library, snapshot, location),
@@ -687,8 +710,10 @@ fn refresh_after_job(library: &mut LibraryWorker, snapshot: &mut Snapshot) {
 }
 fn clear_account(snapshot: &mut Snapshot, error: io::Error) {
     snapshot.account = None;
+    snapshot.unreachable_server = None;
     snapshot.sources = Arc::from([]);
     snapshot.directory = None;
+    snapshot.back_directory = None;
     snapshot.selection = None;
     snapshot.source_count.clear();
     snapshot.message = error.to_string();
@@ -703,7 +728,9 @@ fn refresh_sources(
     let account = library.current_sources()?;
     if snapshot.account != Some(account.user.id) {
         snapshot.directory = None;
+        snapshot.back_directory = None;
         snapshot.selection = None;
+        snapshot.unreachable_server = None;
     }
     snapshot.account = Some(account.user.id);
     if stats && let Ok((bytes, limit)) = library.cache_usage() {
@@ -738,7 +765,7 @@ fn refresh_sources(
                 .id
                 .ok_or_else(|| io::Error::other("Source is not saved"))?;
             // Swift shows stats only for sources that have saved songs.
-            let (mut songs, mut cloud, mut pinned) = (0, 0, 0);
+            let (mut songs, mut cloud, mut pinned, mut on_device) = (0, 0, 0, 0);
             if stats {
                 let saved = library
                     .repository
@@ -747,7 +774,10 @@ fn refresh_sources(
                 for (availability, kept) in library.song_states(&saved) {
                     songs += 1;
                     cloud += usize::from(availability == FileAvailability::InCloud);
-                    pinned += usize::from(kept);
+                    on_device += usize::from(availability == FileAvailability::OnDevice);
+                    pinned += usize::from(
+                        kept && (!is_server || availability == FileAvailability::OnDevice),
+                    );
                 }
             }
             let display = usize::try_from(id - 1)
@@ -768,12 +798,35 @@ fn refresh_sources(
                     format!("{} indexed items", source.total_paths.unwrap_or(0))
                 },
                 stats: if songs > 0 {
-                    // a server's songs all live elsewhere: only the kept ones say something
-                    format::stats(pinned, if is_server { 0 } else { cloud })
+                    if is_server {
+                        format!(
+                            "{pinned} kept · {} on device · {cloud} in cloud",
+                            on_device.saturating_sub(pinned)
+                        )
+                    } else {
+                        format::stats(pinned, cloud)
+                    }
                 } else {
                     String::new()
                 },
-                error: source.sync_error.map(lw_ui::clip_owned),
+                on_device: if songs == 0 {
+                    0.0
+                } else {
+                    on_device as f32 / songs as f32
+                },
+                scan_status: if is_server {
+                    match source
+                        .last_synced_at
+                        .map(|at| ((now() - at) / 60.0).round() as i64)
+                    {
+                        None => "Not yet scanned".into(),
+                        Some(age) if age < 1 => "Scanned just now".into(),
+                        Some(age) => format!("Scanned {age} min. ago"),
+                    }
+                } else {
+                    String::new()
+                },
+                error: source.sync_error.map(display_source_error),
             })
         })
         .collect::<io::Result<Vec<_>>>()?;
@@ -783,6 +836,14 @@ fn refresh_sources(
         count => format!("{count} sources"),
     };
     snapshot.sources = Arc::from(sources);
+    if snapshot.unreachable_server.is_some_and(|id| {
+        !snapshot
+            .sources
+            .iter()
+            .any(|source| source.is_server && source.id == id)
+    }) {
+        snapshot.unreachable_server = None;
+    }
     Ok(())
 }
 /// The folder holding a saved song: its source and the path row of the song's parent directory.
@@ -795,6 +856,10 @@ fn locate(library: &mut LibraryWorker, user: i64, song: i64) -> io::Result<Locat
     let (Some(source), Some(relative)) = (song.source_id, song.relative_path.as_deref()) else {
         return Err(io::Error::other("This song has no source folder."));
     };
+    let owner = library.owned_source(user, source)?;
+    if owner.source_type.as_deref() == Some("subsonic") {
+        return server_dirs::locate(library, user, source, song.id.unwrap_or_default());
+    }
     let parent = match relative.rsplit_once('/') {
         None => None,
         Some((directory, _)) => Some(
@@ -820,10 +885,70 @@ fn browse_directory(
 ) -> io::Result<()> {
     let source = library.owned_source(location.user, location.source)?;
     if source.source_type.as_deref() == Some("subsonic") {
+        let directory = match server_dirs::directory(library, &source, location) {
+            Ok(directory) => directory,
+            Err(error) => {
+                if error.kind() == io::ErrorKind::NotFound
+                    && snapshot.directory.as_ref().is_some_and(|page| page.location == location)
+                {
+                    snapshot.directory = None;
+                    snapshot.back_directory = None;
+                }
+                return Err(error);
+            }
+        };
         library.select_source(location.user, location.source)?;
-        snapshot.directory = None;
+        snapshot.back_directory = if cfg!(any(target_os = "ios", test)) {
+            directory
+                .up
+                .and_then(|parent| {
+                    server_dirs::directory(
+                        library,
+                        &source,
+                        Location {
+                            parent: Some(parent),
+                            ..location
+                        },
+                    )
+                    .ok()
+                })
+                .map(Arc::new)
+        } else {
+            None
+        };
+        snapshot.directory = Some(Arc::new(directory));
         return Ok(());
     }
+    let directory = read_directory(library, &source, location)?;
+    let back_directory = if cfg!(any(target_os = "ios", test)) {
+        directory
+            .up
+            .and_then(|parent| {
+                read_directory(
+                    library,
+                    &source,
+                    Location {
+                        parent: Some(parent),
+                        ..location
+                    },
+                )
+                .ok()
+            })
+            .map(Arc::new)
+    } else {
+        None
+    };
+    library.select_source(location.user, location.source)?;
+    snapshot.directory = Some(Arc::new(directory));
+    snapshot.back_directory = back_directory;
+    Ok(())
+}
+
+fn read_directory(
+    library: &mut LibraryWorker,
+    source: &lw_core::Source,
+    location: Location,
+) -> io::Result<Directory> {
     let parent = location.parent.unwrap_or(source.path_id);
     let path = if parent == source.path_id {
         None
@@ -872,17 +997,20 @@ fn browse_directory(
         .enumerate()
         .filter_map(|(index, song)| Some((song.relative_path.as_deref()?, index)))
         .collect::<HashMap<_, _>>();
-    // Per child folder: saved songs and bytes below it (the first path component after the prefix).
-    let mut totals: HashMap<&str, (usize, i64)> = HashMap::new();
+    // Per child folder: tracks, bytes, pinned tracks, local tracks and duration.
+    let mut totals: HashMap<&str, (usize, i64, usize, usize, f64)> = HashMap::new();
     // The same songs per child folder, in natural order, for its Play / Shuffle folder menu.
     let mut below: HashMap<&str, Vec<i64>> = HashMap::new();
-    for song in &inside {
+    for (song, &(available, pinned)) in inside.iter().zip(&states) {
         let relative = song.relative_path.as_deref().unwrap_or_default();
         let rest = prefix.map_or(relative, |prefix| &relative[prefix.len() + 1..]);
         if let Some((child, _)) = rest.split_once('/') {
             let total = totals.entry(child).or_default();
             total.0 += 1;
-            total.1 += song.file_size.unwrap_or(0);
+            total.1 = total.1.saturating_add(song.file_size.unwrap_or(0).max(0));
+            total.2 += usize::from(pinned);
+            total.3 += usize::from(available == FileAvailability::OnDevice);
+            total.4 += song.duration.unwrap_or_default();
             below.entry(child).or_default().extend(song.id);
         }
     }
@@ -896,11 +1024,13 @@ fn browse_directory(
         let key = Key::new(&path.name)?;
         let index = by_path.get(path.relative_path.as_str()).copied();
         let song = index.map(|index| &inside[index]);
-        let (count, total) = totals.get(path.name.as_str()).copied().unwrap_or_default();
+        let (count, total, pinned, here, duration) = totals.get(path.name.as_str()).copied().unwrap_or_default();
+        let kept = path.is_directory && count > 0 && pinned == count;
         entries.push((
             Entry {
                 id: path.path_id,
                 directory: path.is_directory,
+                kept,
                 audio,
                 number: String::new(),
                 kind: lw_ui::clip_owned(if path.is_directory {
@@ -921,9 +1051,11 @@ fn browse_directory(
                         .or(path.file_size)
                         .map_or_else(|| "—".into(), format::megabytes)
                 },
-                time: song
-                    .and_then(|song| song.duration)
-                    .map_or_else(String::new, format::duration),
+                time: if path.is_directory && count != 0 {
+                    format::folder_minutes(duration)
+                } else {
+                    song.and_then(|song| song.duration).map_or_else(String::new, format::duration)
+                },
                 detail: lw_ui::clip_owned({
                     if path.is_directory {
                         "Folder".into()
@@ -942,7 +1074,11 @@ fn browse_directory(
                     state: inside[index].file_state,
                     availability: Some(states[index].0),
                     pinned: states[index].1,
-                }),
+                }).or_else(|| (path.is_directory && count != 0).then_some(Glyph {
+                    state: lw_core::FileState::Copied,
+                    availability: Some(if here == count { FileAvailability::OnDevice } else { FileAvailability::InCloud }),
+                    pinned: kept,
+                })),
                 name: lw_ui::clip(&path.name).to_owned(),
             },
             key,
@@ -1011,7 +1147,7 @@ fn browse_directory(
         .iter()
         .filter(|(availability, _)| *availability == FileAvailability::OnDevice)
         .count();
-    let directory = Directory {
+    Ok(Directory {
         source_root: source.path_id,
         location: Location {
             parent: Some(parent),
@@ -1031,9 +1167,10 @@ fn browse_directory(
         summary: format!(
             "{} · {} · {offline} offline",
             lw_ui::catalog::songs(inside.len()),
-            format::bytes(inside.iter().filter_map(|song| song.file_size).sum())
+            format::bytes(inside.iter().filter_map(|song| song.file_size)
+                .fold(0_i64, |total, size| total.saturating_add(size.max(0))))
         ),
-        error: source.sync_error.clone().map(lw_ui::clip_owned),
+        error: source.sync_error.clone().map(display_source_error),
         kept: !states.is_empty() && states.iter().all(|(_, pinned)| *pinned),
         songs: inside.iter().filter_map(|song| song.id).collect(),
         show_non_audio: library.load_settings().show_non_audio,
@@ -1053,11 +1190,9 @@ fn browse_directory(
         entries,
         filters,
         filter_counts,
-    };
-    library.select_source(location.user, location.source)?;
-    snapshot.directory = Some(Arc::new(directory));
-    Ok(())
+    })
 }
+
 /// Swift's `refreshSources(force: true)`: every source in turn, one failure not stopping the rest. The shown
 /// folder and current source stay as they were.
 fn rescan_all(
@@ -1138,7 +1273,9 @@ fn sync_servers(
         publish(shared, snapshot);
     }
     for (id, source) in servers {
+        let unreachable_before = snapshot.unreachable_server;
         let result = sync_server(library, source, false, shared, snapshot);
+        let reachability_changed = unreachable_before != snapshot.unreachable_server;
         let had_progress = snapshot.syncing_server.take().is_some();
         snapshot.busy = false;
         snapshot.progress.clear();
@@ -1148,8 +1285,14 @@ fn sync_servers(
                 snapshot.catalog_revision = snapshot.catalog_revision.wrapping_add(1);
                 snapshot.message = server_sync_message(summary);
             }
-            Ok(_) if source.sync_error.is_none() => continue,
-            Ok(_) => snapshot.message.clear(),
+            Ok(_) if source.sync_error.is_none() && !reachability_changed => {
+                shared.request_covers(id);
+                continue;
+            }
+            Ok(_) => {
+                shared.request_covers(id);
+                snapshot.message.clear();
+            }
             Err(error) if error.kind() == io::ErrorKind::Interrupted => {
                 if had_progress {
                     snapshot.message = "Cancelled. Completed work is kept.".into();
@@ -1159,7 +1302,10 @@ fn sync_servers(
             }
             Err(error) => {
                 let message = error.to_string();
-                if !had_progress && source.sync_error.as_deref() == Some(&message) {
+                if !had_progress
+                    && !reachability_changed
+                    && source.sync_error.as_deref() == Some(&message)
+                {
                     continue;
                 }
                 snapshot.message = message;
@@ -1178,7 +1324,7 @@ fn sync_server(
     shared: &Shared,
     snapshot: &mut Snapshot,
 ) -> io::Result<crate::library::subsonic::SyncSummary> {
-    library.sync_server(
+    let result = library.sync_server(
         source,
         allow_prompt,
         &shared.cancelled,
@@ -1186,7 +1332,25 @@ fn sync_server(
             snapshot.syncing_server = source.id;
             show_server_progress(shared, snapshot, count, total);
         },
-    )
+    );
+    match &result {
+        Err(error)
+            if matches!(
+                error.kind(),
+                io::ErrorKind::NetworkUnreachable
+                    | io::ErrorKind::HostUnreachable
+                    | io::ErrorKind::NotConnected
+            ) =>
+        {
+            if snapshot.unreachable_server.is_none() {
+                snapshot.unreachable_server = source.id;
+            }
+        }
+        Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+        _ if snapshot.unreachable_server == source.id => snapshot.unreachable_server = None,
+        _ => {}
+    }
+    result
 }
 
 fn server_sync_message(summary: crate::library::subsonic::SyncSummary) -> String {
@@ -1315,6 +1479,7 @@ fn execute(
                         shared.request_covers(id);
                     }
                     snapshot.directory = None;
+                    snapshot.back_directory = None;
                     Ok(if edit.is_some() {
                         "Server updated."
                     } else if before.iter().any(|known| Some(known.id) == source.id) {
@@ -1335,6 +1500,7 @@ fn execute(
         Job::Remove(target) => {
             library.remove_source(target, &shared.cancelled)?;
             snapshot.directory = None;
+            snapshot.back_directory = None;
             return Ok("Folder removed from the library. Files were not deleted.".into());
         }
         Job::Selection {
@@ -1393,6 +1559,7 @@ fn execute(
             refresh_sources(library, snapshot, false)?;
             if dropped {
                 snapshot.directory = None;
+                snapshot.back_directory = None;
             } else {
                 browse_directory(library, snapshot, location)?;
             }
@@ -1453,6 +1620,7 @@ fn execute(
         }
         snapshot.syncing_server = source.id;
         snapshot.directory = None;
+        snapshot.back_directory = None;
         snapshot.progress = "Checking server…".into();
         publish(shared, snapshot);
         let summary = sync_server(library, &source, true, shared, snapshot)?;
@@ -1669,7 +1837,7 @@ mod tests {
             s.sources[0].error.as_deref() == Some("Server is still scanning…") && settled()
         });
         assert_eq!(worker.snapshot().catalog_revision, 1);
-        for expected in [Some("Subsonic error 40: Wrong password"), None] {
+        for expected in [Some("Subsonic error 40: Wrong username or password"), None] {
             let revision = worker.snapshot().catalog_revision;
             worker.request(Request::Rescan(location)).unwrap();
             until(&mut worker, |s| !s.busy && s.catalog_revision > revision);
@@ -1778,6 +1946,7 @@ mod tests {
             !snapshot.busy && snapshot.catalog_revision > before
         });
         assert_eq!(worker.snapshot().message, offline);
+        assert_eq!(worker.snapshot().unreachable_server, Some(target.source));
     }
 
     #[test]
@@ -2272,6 +2441,12 @@ mod tests {
         });
         let directory = worker.snapshot().directory.as_ref().unwrap();
         assert_eq!(directory.up, root.parent);
+        let preview = worker
+            .snapshot()
+            .parent_directory()
+            .expect("worker prepared the swipe origin");
+        assert_eq!(preview.location, root);
+        assert_eq!(preview.entries[0].name, "Album");
         let entry = &directory.entries[0];
         assert_eq!(entry.name, "01.flac");
         assert_eq!(

@@ -114,6 +114,9 @@ pub struct Folder {
     pub count: String,
     /// "2 kept offline · 6 in cloud", each part only when it is not zero.
     pub stats: String,
+    pub on_device: f32,
+    /// Scan timestamp formatted by the worker for saved server cards.
+    pub scan_status: String,
     /// The source's sync error (access expired, moved, ...).
     pub error: Option<String>,
     pub current: bool,
@@ -147,6 +150,8 @@ pub struct Entry {
     pub glyph: Option<Glyph>,
     /// Saved songs below a folder row in natural path order (Play folder / Shuffle folder); empty elsewhere.
     pub songs: Arc<[i64]>,
+    /// All songs in this child folder are pinned.
+    pub kept: bool,
     pub directory: bool,
     pub audio: bool,
 }
@@ -222,9 +227,13 @@ pub struct Snapshot {
     pub offline_usage: String,
     pub offline_fraction: f32,
     pub directory: Option<Arc<Directory>>,
+    /// A worker-prepared parent for the phone's interactive back preview.
+    pub back_directory: Option<Arc<Directory>>,
     pub message: String,
     pub progress: String,
     pub syncing_server: Option<i64>,
+    /// A saved server whose last sync failed at the transport layer.
+    pub unreachable_server: Option<i64>,
     /// Counts servers added or edited, and why the last attempt failed.
     pub servers_saved: u64,
     pub server_error: String,
@@ -234,6 +243,18 @@ pub struct Snapshot {
 }
 
 impl Snapshot {
+    /// The prepared parent, when it still belongs to the displayed folder and account.
+    pub fn parent_directory(&self) -> Option<&Arc<Directory>> {
+        let current = self.directory.as_ref()?;
+        let parent = self.back_directory.as_ref()?;
+        (self.account == Some(current.location.user)
+            && current.up.is_some()
+            && parent.location.user == current.location.user
+            && parent.location.source == current.location.source
+            && parent.location.parent == current.up)
+            .then_some(parent)
+    }
+
     /// Worker-prepared text for the app-wide passive indexing/import status banner.
     pub fn banner_text(&self) -> Option<&str> {
         (!self.progress.is_empty()).then_some(self.progress.as_str())

@@ -55,7 +55,11 @@ impl Downloads {
 pub(crate) fn hash<T: std::hash::Hash>(value: T) -> u64 {
     pxui::hash_of(&value)
 }
-pub use shell::{ShellState, apply_palette, compact, next_tick, progress_ticks, shell};
+pub use shell::artist_page::{Act, ArtistAction, Opened, Part, SongPlace, Target};
+pub use shell::{
+    LyricsAction, NowTab, SearchPlayback, ShellState, apply_palette, compact, compact_width,
+    next_tick, progress_ticks, shell,
+};
 
 pub const FONT: &[u8] = include_bytes!("../../../localwave/Fonts/HostGrotesk.ttf");
 pub const MONO: &[u8] = include_bytes!("../../../localwave/Fonts/GeistMono.ttf");
@@ -88,6 +92,8 @@ pub enum Selection {
 /// Whole-page actions of the compact "…" menu; the controller applies them to the displayed collection.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum PageAction {
+    Play,
+    Shuffle,
     PlayNext,
     AddToQueue,
     KeepOffline,
@@ -117,6 +123,13 @@ pub enum Intent {
     Next,
     Previous,
     Navigate(catalog::Route),
+    ArtistEveryone(bool),
+    ArtistSort(catalog::ArtistSort, bool),
+    ArtistSortSheet(bool),
+    ArtistQuery(browse::Query),
+    ArtistFilter(bool),
+    /// An artist's page.
+    Artist(ArtistAction),
     Back,
     /// The songs list changed its selection (a click, Command or Shift click, a selection key); row `usize` named the change.
     Selected(usize),
@@ -133,10 +146,16 @@ pub enum Intent {
     /// The page menu's "New list…": the name dialog, then a list holding the page's (or selection's) songs.
     NewPageList,
     CreatePageList(browse::Query),
+    NewAlbumList(i64),
+    CreateAlbumList(i64, browse::Query),
     ClosePageMenu,
-    /// A folder row's "…" menu (entry id) and its Play / Shuffle folder actions.
-    FolderMenu(i64, (f32, f32)),
+    /// Folder options for the current page or one of its child folders.
+    FolderMenu(Option<i64>, (f32, f32)),
+    FolderLists,
     CloseFolderMenu,
+    FolderAction(Option<i64>, PageAction),
+    NewFolderList(Option<i64>),
+    CreateFolderList(Option<i64>, browse::Query),
     PlayEntryFolder(i64),
     ShuffleEntryFolder(i64),
     Page(PageAction),
@@ -149,6 +168,10 @@ pub enum Intent {
     EditServerForm(files::ServerForm),
     AddServer(files::ServerForm),
     PlayRow(usize),
+    ContinueListening {
+        song: i64,
+        seconds: f64,
+    },
     /// Return over a multi-row selection: play exactly the selected songs in displayed order.
     PlaySelection,
     AppendSong(i64),
@@ -165,6 +188,7 @@ pub enum Intent {
         song: i64,
         list: i64,
     },
+    UndoListEdit(u64),
     KeepOffline(i64),
     RetryDownload(i64),
     RevealSong(i64),
@@ -184,11 +208,25 @@ pub enum Intent {
     SongMenuLists,
     TogglePins,
     SongMenu(usize, i64, u64, (f32, f32)),
+    ArtistSongMenu(usize, i64, SongPlace, (f32, f32)),
     CloseSongMenu,
+    ShowTrackInfo(i64),
+    ShowVersions(i64, (f32, f32)),
+    ExpandSearchVersions(i64),
+    CloseVersions,
     TogglePanel,
+    SidebarOverlay(bool),
     TogglePlayer,
+    Lyrics(LyricsAction),
+    RetryLyrics(i64),
+    ChooseLyrics(i64),
+    PlayLyric {
+        song: i64,
+        seconds: f64,
+    },
     Shuffle,
     ShuffleAll,
+    ShuffleDiscovery,
     /// Shuffle the displayed album or artist, keeping its playback context.
     ShuffleCollection,
     SortAlbums(browse::AlbumSort),
@@ -199,12 +237,30 @@ pub enum Intent {
     Search(browse::Query),
     /// The phone's Find shows every song it found, past the first eight (Swift's "Show all N songs").
     FindShowAll,
+    FindGroup(Option<browse::FindGroup>),
+    OpenFindGroup(browse::Query, browse::FindGroup),
+    SearchNavigate(catalog::Route),
+    PlayFound {
+        hit: Option<catalog::SearchHit>,
+        group: Option<browse::FindGroup>,
+        mode: browse::SearchPlayMode,
+    },
+    FocusFind,
+    ForgetSearches,
+    RememberSearch(browse::Query),
     /// Desktop Find as Swift's separate results page (palette "Find"); ⌘F edits the query again.
     SearchResults(browse::Query),
     SearchTooLong,
     ShowCommands,
     CloseCommands,
     CommandQuery(browse::Query),
+    EditFind {
+        text: browse::Query,
+        palette: bool,
+    },
+    DropFindFilter {
+        palette: bool,
+    },
     CommandTooLong,
     ActivateCommand(u64),
     PlayCommand(u64),
@@ -220,6 +276,7 @@ pub enum Intent {
     },
     ClearQueue,
     UndoQueue,
+    QueueMenu(Option<(i32, i32)>),
     ShowQueue,
     CloseQueue,
     /// Save the queue as a list (queue sheet).
@@ -238,6 +295,8 @@ pub enum Intent {
     },
     ListMenu(i64, (f32, f32)),
     CloseListMenu,
+    /// A whole-list action from the sidebar, even when another collection is displayed.
+    ListAction(i64, PageAction),
     ConfirmDeleteList(i64),
     CloseDeleteList,
     DeleteList(i64),
@@ -252,6 +311,7 @@ pub enum Intent {
     SaveQueue(browse::Query),
     ShowSettings,
     CloseSettings,
+    ShowFirstStart,
     ShowPrivacy,
     ClosePrivacy,
     SettingsMenu(SettingsMenu, (f32, f32)),
@@ -329,6 +389,8 @@ pub enum ListDialog {
     New(Option<i64>),
     /// New list holding the page's songs (compact page menu, folder selection).
     NewPage,
+    NewAlbum(i64),
+    NewFolder(Option<i64>),
     Rename(i64),
 }
 
@@ -351,7 +413,9 @@ pub struct PlayerView<'a> {
     /// The queue sheet's "From <context>[ · shuffled]" line, prepared on the worker.
     pub queue_from: &'a str,
     pub message: &'a str,
+    pub toast: Option<(u64, &'a str, bool)>,
     pub playing: bool,
+    pub waiting: bool,
     pub initialized: bool,
     pub current_id: Option<i64>,
     pub artist: &'a str,

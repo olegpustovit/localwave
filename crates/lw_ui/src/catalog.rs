@@ -2,8 +2,16 @@
 //! Prepare adoption remaps against the displayed page before publication; UI repair only indexes
 //! their fixed route/occurrence arrays. Byline routes are prepared by song ID with the label arena.
 use lw_core::context::PlaybackContext;
-use lw_core::{FileAvailability, FileState, Song};
+use lw_core::{
+    FileAvailability, FileState, Song,
+    discovery::{Credits, Lyrics, complete_credits},
+};
+pub(crate) mod artist_index;
+pub(crate) mod credit_line;
+mod discovery;
+pub use artist_index::{ArtistIndex as ArtistTable, ArtistIndexRow as ArtistRow, ArtistSort};
 mod remap;
+pub use discovery::*;
 mod song_table;
 pub use remap::Remap;
 pub use song_table::{Column as SongColumn, SongTable};
@@ -72,6 +80,7 @@ pub struct Row<'a> {
     pub album: &'a str,
     pub album_artist: &'a str,
     pub format: &'a str,
+    pub(crate) table_format: &'a str,
     pub track_number: Option<i64>,
     pub track_label: &'a str,
     pub source_id: Option<i64>,
@@ -80,10 +89,12 @@ pub struct Row<'a> {
     pub actions_label: &'a str,
     /// Swift's compact second line, "Artist · Album".
     pub subtitle: &'a str,
-    /// Swift's album-row detail, "12.3 MB" (or "Size unknown"), and its in-cloud variant.
+    /// A compact album row's size and where the file is, when the album already gives its credit.
+    pub file_detail: &'a str,
     pub duration: &'a str,
     pub seconds: Option<f64>,
     pub release_year: Option<i64>,
+    pub year_label: &'a str,
     pub has_format: bool,
     pub cover_art_path: Option<&'a str>,
     pub cover_art_id: usize,
@@ -102,7 +113,7 @@ impl Row<'_> {
 #[derive(Clone)]
 struct StoredRow {
     id: i64,
-    labels: [Range<usize>; 9],
+    labels: [Range<usize>; 12],
     favorite: bool,
     track_number: Option<i64>,
     source_id: Option<i64>,
@@ -115,6 +126,7 @@ struct StoredRow {
     has_format: bool,
     cover_art: usize,
     file_size: u64,
+    bitrate_kbps: Option<u64>,
 }
 
 /// One source of the current account as the sidebar shows it; the count is Swift's `totalPaths`.
@@ -185,17 +197,6 @@ fn artist_sort_name(name: &str) -> &str {
         .unwrap_or(name)
 }
 
-pub struct ArtistRow {
-    pub albums: String,
-    pub minutes: String,
-    pub widths: [f32; 2],
-}
-pub struct ArtistTable {
-    pub rows: Vec<ArtistRow>,
-    pub preferred: [f32; 4],
-    pub headings: [f32; 4],
-}
-
 #[derive(Clone, Default)]
 pub struct Library {
     labels: String,
@@ -207,7 +208,9 @@ pub struct Library {
     byline_routes: Vec<[Route; 2]>,
     pub all: Option<Collection>,
     pub albums: Vec<Collection>,
-    pub album_orders: [Vec<usize>; 3],
+    pub album_orders: [Vec<usize>; 4],
+    /// Each album's place in `album_orders`.
+    pub(crate) album_places: [Vec<usize>; 3],
     pub size_label: String,
     pub library_subtitle: String,
     /// Known only once the worker has read the sources; onboarding needs a real zero.
@@ -220,12 +223,17 @@ pub struct Library {
     /// Sidebar footer "1.4 / 8 GB" and the filled fraction of its meter.
     pub offline_usage: String,
     pub offline_fraction: f32,
+    pub discovery: Arc<Discovery>,
     pub album_count: String,
     pub artist_count: String,
-    /// Swift's compact Library header lines, "11 albums · 2.3 GB" and "from 4 sources".
+    /// Compact Library header captions, prepared with the totals.
+    pub(crate) album_total: String,
+    pub(crate) source_total: String,
     /// Library album indices per artist (same order as `artists`), for the compact artist page.
     pub artist_albums: Vec<Vec<usize>>,
     pub artist_table: Option<Arc<ArtistTable>>,
+    pub(crate) song_credit_lines: Arc<[credit_line::CreditLine]>,
+    pub(crate) album_credit_lines: Arc<[credit_line::CreditLine]>,
     song_metrics: Option<Arc<song_table::Metrics>>,
     pub song_count: String,
 }
@@ -237,8 +245,21 @@ impl Library {
     /// The library of `songs`; those of the `blocked` sources (id and name: a source that needs reconnecting) not on this device
     /// marked so, their compact line "<name> needs reconnecting" (Swift's `waveBlockedSourceName`).
     pub fn with_blocked(songs: Vec<Song>, blocked: &[(i64, String)]) -> Self {
+        Self::with_discovery(songs, blocked, HashMap::new(), HashMap::new(), None, |_| {
+            (0, None)
+        })
+    }
+
+    pub fn with_discovery(
+        songs: Vec<Song>,
+        blocked: &[(i64, String)],
+        mut credits: HashMap<i64, Credits>,
+        lyrics: HashMap<i64, Arc<Lyrics>>,
+        on_device: Option<&std::collections::HashSet<i64>>,
+        history: impl FnMut(i64) -> (i64, Option<f64>),
+    ) -> Self {
+        complete_credits(&songs, &mut credits);
         let mut albums = BTreeMap::<(String, String), Vec<usize>>::new();
-        let mut artists = BTreeMap::<String, Vec<usize>>::new();
         let megabytes = songs
             .iter()
             .filter(|song| song.id.is_some())
@@ -270,8 +291,8 @@ impl Library {
         out.rows.reserve_exact(songs.len());
         let mut tracks = Vec::with_capacity(songs.len());
         let mut added = Vec::with_capacity(songs.len());
-        let mut album_added = Vec::new();
         let mut covers = HashMap::new();
+        let mut facts = Vec::with_capacity(songs.len());
         for mut song in songs {
             let Some(id) = song.id else { continue };
             // a finished copy is on this device wherever its source keeps the original
@@ -293,7 +314,16 @@ impl Library {
                 .entry((artist.clone(), song.album.clone()))
                 .or_default()
                 .push(index);
-            artists.entry(song.artist.clone()).or_default().push(index);
+            let credit = credits.remove(&id).unwrap_or_default();
+            let is_here = on_device.map_or_else(
+                || song.source_availability == Some(FileAvailability::OnDevice),
+                |ids| ids.contains(&id),
+            );
+            facts.push(discovery::TrackFacts {
+                credit,
+                added: added[index],
+                on_device: is_here,
+            });
             let seconds_value = song
                 .duration
                 .filter(|value| value.is_finite() && *value >= 0.0);
@@ -318,9 +348,19 @@ impl Library {
                 Some((_, name)) => format!("{name} needs reconnecting"),
                 None => format!("{} · {}", song.artist, song.album),
             };
+            let mut file_detail = song.file_size.filter(|&bytes| bytes > 0).map_or_else(
+                || "Size unknown".into(),
+                |bytes| format!("{:.1} MB", bytes as f64 / 1_048_576.0),
+            );
+            if song.source_availability == Some(FileAvailability::InCloud) {
+                file_detail.push_str(" · in cloud");
+            }
+            let year = song
+                .release_year
+                .map_or_else(String::new, |year| year.to_string());
             let labels = [
                 &song.title,
-                &song.artist,
+                &facts[index].credit.display_artist,
                 &song.album,
                 &format,
                 &duration,
@@ -328,6 +368,9 @@ impl Library {
                 &track,
                 &actions_label,
                 &subtitle,
+                &file_detail,
+                &year,
+                &format.to_uppercase(),
             ]
             .map(|text| {
                 let start = out.labels.len();
@@ -367,6 +410,15 @@ impl Library {
                 has_format,
                 cover_art,
                 file_size: song.file_size.unwrap_or(0).max(0) as u64,
+                bitrate_kbps: song
+                    .bitrate_kbps
+                    .filter(|&value| value > 0)
+                    .map(|value| value as u64)
+                    .or_else(|| {
+                        let bytes = song.file_size.filter(|&bytes| bytes > 0)?;
+                        let seconds = seconds_value.filter(|&seconds| seconds > 0.0)?;
+                        Some((bytes as f64 * 8.0 / seconds / 1000.0).round() as u64)
+                    }),
             });
         }
         out.by_id = out
@@ -381,12 +433,6 @@ impl Library {
                     .cmp(&tracks[*b])
                     .then_with(|| out.row(*a).title.cmp(out.row(*b).title))
             });
-            album_added.push(
-                rows.iter()
-                    .map(|index| added[*index])
-                    .max_by(f64::total_cmp)
-                    .unwrap_or(f64::NEG_INFINITY),
-            );
             let caption = rows
                 .first()
                 .and_then(|index| out.rows[*index].release_year)
@@ -407,57 +453,69 @@ impl Library {
             .iter()
             .map(|album| match album.context.as_ref() {
                 PlaybackContext::Album { artist, .. } => {
-                    artist.strip_prefix("The ").unwrap_or(artist)
+                    lw_core::discovery::alphabetical_key(artist)
                 }
                 _ => unreachable!("album context"),
             })
             .collect();
-        out.album_orders[0].sort_by(|a, b| {
-            (artist_keys[*a], out.albums[*a].title.as_str())
-                .cmp(&(artist_keys[*b], out.albums[*b].title.as_str()))
-        });
-        out.album_orders[1].sort_by_key(|index| {
-            std::cmp::Reverse(
-                out.albums[*index]
+        let titles: Vec<_> = out
+            .albums
+            .iter()
+            .map(|album| lw_core::discovery::alphabetical_key(&album.title))
+            .collect();
+        let year = |index: usize| {
+            out.albums[index]
+                .rows
+                .first()
+                .and_then(|index| out.rows[*index].release_year)
+                .unwrap_or(0)
+        };
+        let bytes: Vec<u128> = out
+            .albums
+            .iter()
+            .map(|album| {
+                album
                     .rows
-                    .first()
-                    .and_then(|index| out.rows[*index].release_year)
-                    .unwrap_or(0),
-            )
-        });
-        out.album_orders[2].sort_by(|a, b| album_added[*b].total_cmp(&album_added[*a]));
-        for (name, mut rows) in artists {
-            // Swift's artist page lists songs in insertion (id) order, not library order.
-            rows.sort_unstable_by_key(|index| out.rows[*index].id);
-            out.artists.push(out.make_collection(
-                &name,
-                "Artist",
-                rows,
-                PlaybackContext::Artist(name.clone()),
-            ));
-        }
-        out.artists.sort_by_cached_key(|artist| {
-            artist_sort_name(&artist.title)
-                .chars()
-                .flat_map(char::to_lowercase)
-                .collect::<String>()
-        });
-        out.artist_index = section_index(
-            out.artists
-                .iter()
-                .map(|artist| artist_sort_name(&artist.title)),
-        );
-        out.byline_routes = vec![[Route::Artists, Route::Albums]; out.rows.len()];
-        for (index, group) in out.artists.iter().enumerate() {
-            for row in &group.rows {
-                out.byline_routes[*row][0] = Route::Artist(index);
+                    .iter()
+                    .map(|row| u128::from(out.rows[*row].file_size))
+                    .sum()
+            })
+            .collect();
+        out.album_orders[0]
+            .sort_by_key(|&index| (&artist_keys[index], year(index), &titles[index]));
+        out.album_orders[1].sort_by_key(|&index| (std::cmp::Reverse(year(index)), &titles[index]));
+        out.album_orders[2].sort_by_key(|&index| std::cmp::Reverse(bytes[index]));
+        let newest: Vec<_> = out
+            .albums
+            .iter()
+            .map(|album| {
+                album
+                    .rows
+                    .iter()
+                    .map(|&row| added[row])
+                    .fold(f64::NEG_INFINITY, f64::max)
+            })
+            .collect();
+        out.album_orders[3].sort_by(|&a, &b| newest[b].total_cmp(&newest[a]));
+        out.album_places = std::array::from_fn(|sort| {
+            let mut places = vec![0; out.albums.len()];
+            for (place, &album) in out.album_orders[sort].iter().enumerate() {
+                places[album] = place;
             }
-        }
+            places
+        });
+        out.byline_routes = vec![[Route::Artists, Route::Albums]; out.rows.len()];
         for (index, group) in out.albums.iter().enumerate() {
             for row in &group.rows {
                 out.byline_routes[*row][1] = Route::Album(index);
             }
         }
+        out.prepare_discovery(facts, lyrics, history);
+        out.artist_index = section_index(
+            out.artists
+                .iter()
+                .map(|artist| artist_sort_name(&artist.title)),
+        );
         out.artist_albums = out
             .artists
             .iter()
@@ -476,10 +534,11 @@ impl Library {
             })
             .collect();
         out.song_count = out.rows.len().to_string();
+        out.album_count = out.albums.len().to_string();
+        out.album_total = format!("{} albums · {}", out.album_count, out.size_label);
         out.set_source_count(0);
         out.sources = None;
-        out.album_count = out.albums.len().to_string();
-        out.artist_count = out.artists.len().to_string();
+        out.artist_count = out.discovery.main_artists.len().to_string();
         out.all = Some(out.make_collection(
             "Songs",
             "Your music library",
@@ -520,8 +579,10 @@ impl Library {
     /// Worker-prepared labels include empty sources as in the Swift library model.
     pub fn set_source_count(&mut self, count: usize) {
         self.sources = Some(count);
+        let source = if count == 1 { "source" } else { "sources" };
+        self.source_total = format!("from {count} {source}");
         self.library_subtitle = format!(
-            "{} songs across {count} sources · {}",
+            "{} songs across {count} {source} · {}",
             self.song_count, self.size_label
         );
     }
@@ -549,6 +610,14 @@ impl Library {
             .expect("prepared song table")
             .heading_width(column, ascending)
     }
+    pub(crate) fn file_size(&self, index: usize) -> u64 {
+        self.rows[index].file_size
+    }
+
+    pub(crate) fn bitrate_kbps(&self, index: usize) -> Option<u64> {
+        self.rows[index].bitrate_kbps
+    }
+
     pub fn row(&self, index: usize) -> Row<'_> {
         let row = &self.rows[index];
         let [
@@ -561,6 +630,9 @@ impl Library {
             track_label,
             actions_label,
             subtitle,
+            file_detail,
+            year_label,
+            table_format,
         ] = row
             .labels
             .each_ref()
@@ -572,10 +644,12 @@ impl Library {
             album,
             album_artist,
             format,
+            table_format,
             track_number: row.track_number,
             track_label,
             actions_label,
             subtitle,
+            file_detail,
             source_id: row.source_id,
             availability: row.availability,
             pinned: row.pinned,
@@ -585,6 +659,7 @@ impl Library {
             blocked: row.blocked,
             seconds: row.seconds,
             release_year: row.release_year,
+            year_label,
             has_format: row.has_format,
             cover_art_id: row
                 .cover_art
@@ -622,12 +697,12 @@ impl Library {
                 key
             })
             .collect();
-        let seconds = || {
-            rows.iter()
+        let minutes = || {
+            let seconds = rows
+                .iter()
                 .filter_map(|index| self.rows[*index].seconds)
-                // `+ 0.0` turns an empty sum's -0.0 into 0.0 ("-0 min").
-                .sum::<f64>()
-                + 0.0
+                .sum::<f64>();
+            (seconds / 60.0).round() as u64
         };
         let summary = match &context {
             PlaybackContext::Album { .. } => format!(
@@ -636,7 +711,7 @@ impl Library {
                     .and_then(|index| self.rows[*index].release_year)
                     .map_or_else(String::new, |year| format!("{year} · ")),
                 songs(rows.len()),
-                (seconds() / 60.0).round()
+                minutes()
             ),
             PlaybackContext::Artist(_) => {
                 let albums: std::collections::HashSet<_> = rows
@@ -658,17 +733,16 @@ impl Library {
                     songs(rows.len())
                 )
             }
-            PlaybackContext::Automatic(_) => songs(rows.len()),
+            PlaybackContext::Automatic(_) => format!("{} · updates itself", songs(rows.len())),
             PlaybackContext::Playlist { .. } => {
-                format!("{} · {} min", songs(rows.len()), (seconds() / 60.0).round())
+                format!("{} · {} min", songs(rows.len()), minutes())
             }
             _ => String::new(),
         };
         // Swift's desktop list heading line (`waveMinutesLabel`): its minutes
         let subtitle = match &context {
-            PlaybackContext::Automatic(_) | PlaybackContext::Playlist { .. } => {
-                format!("{} min", (seconds() / 60.0).round())
-            }
+            PlaybackContext::Automatic(_) => format!("{} min · updates itself", minutes()),
+            PlaybackContext::Playlist { .. } => format!("{} min", minutes()),
             _ => subtitle.to_owned(),
         };
         let (letters, starts) = section_index(rows.iter().map(|&index| self.row(index).title));
@@ -711,11 +785,14 @@ impl Library {
 pub struct Catalog {
     pub library: Arc<Library>,
     pub view: Option<Arc<View>>,
+    /// Last completed Find projection, while a different page owns the active view.
+    pub last_find: Option<Arc<View>>,
     pub commands: Option<Arc<crate::commands::Results>>,
     pub source_version: Option<i64>,
     pub source_identity: Option<i64>,
     pub queue: Option<Arc<crate::queue::Snapshot>>,
     pub remap: Option<Arc<Remap>>,
+    pub resumed: [Option<lw_core::discovery::ResumePosition>; 4],
 }
 #[derive(Clone)]
 pub struct FindSummary {
@@ -725,6 +802,10 @@ pub struct FindSummary {
     pub label: String,
     pub eligible: Arc<[i64]>,
     pub pinned: bool,
+    pub discovery: DiscoverySearch,
+    pub actions: Arc<[crate::commands::Item]>,
+    pub closest: Arc<[SearchSuggestion]>,
+    pub result_count: String,
 }
 impl FindSummary {
     pub fn new(
@@ -748,9 +829,19 @@ impl FindSummary {
             label: format!("Songs {count}"),
             eligible,
             pinned,
+            discovery: DiscoverySearch::default(),
+            actions: Arc::from([]),
+            closest: Arc::from([]),
+            result_count: String::new(),
         }
     }
 }
+pub struct SearchSuggestion {
+    pub query: crate::browse::Query,
+    pub title: String,
+    pub count: String,
+}
+
 #[derive(Clone)]
 pub struct View {
     pub request: crate::browse::Request,
@@ -769,19 +860,48 @@ pub fn songs(count: usize) -> String {
 }
 
 impl Catalog {
+    /// A named playlist by its persistent id, independently of the visible route.
+    pub fn playlist(&self, list: i64) -> Option<&Collection> {
+        self.collections.iter().find(|collection| {
+            matches!(&*collection.context, PlaybackContext::Playlist { id, .. } if *id == list)
+        })
+    }
+
     pub fn new(songs: Vec<Song>) -> Self {
         Self::with_blocked(songs, &[])
     }
     /// `Catalog::new`, the `blocked` sources' songs marked (`Library::with_blocked`).
     pub fn with_blocked(songs: Vec<Song>, blocked: &[(i64, String)]) -> Self {
+        Self::with_library(Library::with_blocked(songs, blocked))
+    }
+    pub fn with_library(library: Library) -> Self {
         Self {
-            library: Arc::new(Library::with_blocked(songs, blocked)),
+            library: Arc::new(library),
             view: None,
+            last_find: None,
             commands: None,
             source_version: None,
             source_identity: None,
             queue: None,
             remap: None,
+            resumed: [None; 4],
+        }
+    }
+    pub fn prepare_discovery_history(&mut self, history: impl FnMut(i64) -> (i64, Option<f64>)) {
+        let mut history = history;
+        let records = self
+            .library
+            .rows
+            .iter()
+            .map(|row| history(row.id))
+            .collect::<Vec<_>>();
+        if self.library.discovery.history_matches(&records) {
+            return;
+        }
+        let library = Arc::make_mut(&mut self.library);
+        library.prepare_discovery_history(records);
+        if library.artist_table.is_some() {
+            library.artist_table = Some(Arc::new(ArtistTable::prepare(library)));
         }
     }
     /// Called with one native history snapshot on the catalog worker.
@@ -869,6 +989,8 @@ impl Catalog {
         }
         library.song_metrics = None;
         library.artist_table = None;
+        library.song_credit_lines = Arc::default();
+        library.album_credit_lines = Arc::default();
         for collection in library
             .all
             .iter_mut()
@@ -891,71 +1013,6 @@ impl Catalog {
             text.width(value, style, 0.0)
                 .map_err(|code| format!("Library text measurement failed ({code})"))
         };
-        let mut preferred = [0.0f32; 4];
-        for (index, title) in ["Name", "Albums", "Songs", "Time"].into_iter().enumerate() {
-            preferred[index] = width(title, &styles.heading)?
-                + if index == 0 {
-                    40.0
-                } else if index == 3 {
-                    28.0
-                } else {
-                    16.0
-                };
-        }
-        let headings = std::array::from_fn(|index| {
-            preferred[index]
-                - if index == 0 {
-                    40.0
-                } else if index == 3 {
-                    28.0
-                } else {
-                    16.0
-                }
-        });
-        let mut rows = Vec::with_capacity(self.artists.len());
-        for artist in &self.artists {
-            let mut seen = std::collections::HashSet::new();
-            let mut albums = String::new();
-            let mut seconds = 0.0;
-            for index in &artist.rows {
-                let row = self.row(*index);
-                if seen.insert(row.album) {
-                    if seen.len() > 1 {
-                        albums.push_str(", ");
-                    }
-                    albums.push_str(row.album);
-                }
-                seconds += row.seconds.unwrap_or(0.0);
-            }
-            let minutes = if seconds.is_finite() && seconds / 60.0 < i64::MAX as f64 {
-                format!("{:.0} min", (seconds / 60.0).round())
-            } else {
-                "—".to_owned()
-            };
-            preferred[0] = preferred[0].max(
-                (width(
-                    if artist.title.is_empty() {
-                        "Unknown artist"
-                    } else {
-                        &artist.title
-                    },
-                    &styles.body,
-                )? + 80.0)
-                    .min(240.0),
-            );
-            preferred[1] = preferred[1].max((width(&albums, &styles.body)? + 16.0).min(240.0));
-            let widths = [
-                width(&artist.count, &styles.mono)?,
-                width(&minutes, &styles.mono)?,
-            ];
-            preferred[2] = preferred[2].max(widths[0] + 16.0);
-            preferred[3] = preferred[3].max(widths[1] + 28.0);
-            rows.push(ArtistRow {
-                albums,
-                minutes,
-                widths,
-            });
-        }
         let songs = Arc::new(song_table::Metrics::prepare(self, styles, &mut width)?);
         let tables = self
             .all
@@ -966,11 +1023,13 @@ impl Catalog {
             .map(|collection| Arc::new(SongTable::prepare(self, &collection.rows, &songs)))
             .collect::<Vec<_>>();
         let library = Arc::make_mut(&mut self.library);
-        library.artist_table = Some(Arc::new(ArtistTable {
-            rows,
-            preferred,
-            headings,
-        }));
+        library.artist_table = Some(Arc::new(ArtistTable::prepare(library)));
+        library.song_credit_lines = (0..library.rows.len())
+            .map(|i| credit_line::CreditLine::prepare(library, i))
+            .collect();
+        library.album_credit_lines = (0..library.albums.len())
+            .map(|album| credit_line::CreditLine::album(library, album))
+            .collect();
         library.song_metrics = Some(songs.clone());
         for (collection, table) in library
             .all
@@ -997,7 +1056,10 @@ impl Catalog {
     }
     pub fn byline_routes(&self, id: i64) -> Option<[Route; 2]> {
         self.row_index(id)
-            .and_then(|index| self.library.byline_routes.get(index).copied())
+            .and_then(|index| self.byline_routes_at(index))
+    }
+    pub(crate) fn byline_routes_at(&self, index: usize) -> Option<[Route; 2]> {
+        self.library.byline_routes.get(index).copied()
     }
     pub fn same_page(&self, next: &Self) -> bool {
         Arc::ptr_eq(&self.library, &next.library)
@@ -1042,7 +1104,7 @@ impl Catalog {
         self.library.collection(route)
     }
     pub fn project(&mut self, request: crate::browse::Request, rows: Vec<usize>) {
-        let collection = match request.scope {
+        let mut collection = match request.scope {
             crate::browse::Scope::Overview => {
                 self.view = None;
                 return;
@@ -1066,6 +1128,15 @@ impl Catalog {
                 )
             }
         };
+        if request.sort == crate::browse::Sort::AlphabeticalTitle {
+            let keys: Vec<_> = collection
+                .rows
+                .iter()
+                .map(|&i| lw_core::discovery::alphabetical_key(self.row(i).title))
+                .collect();
+            (collection.letters, collection.starts) =
+                section_index(keys.iter().map(String::as_str));
+        }
         let find = (request.scope == crate::browse::Scope::Find).then(|| {
             FindSummary::new(
                 request.query.as_str(),
@@ -1088,7 +1159,30 @@ impl Catalog {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn album_orders_match_swift_artist_first_track_year_and_latest_added() {
+    fn supplied_bitrate_takes_priority_over_file_size() {
+        let song = Song {
+            id: Some(1),
+            duration: Some(60.0),
+            file_size: Some(2_457_600),
+            bitrate_kbps: Some(320),
+            ..Song::default()
+        };
+        assert_eq!(
+            super::Library::new(vec![song.clone()]).bitrate_kbps(0),
+            Some(320)
+        );
+        let estimate = Song {
+            bitrate_kbps: None,
+            ..song
+        };
+        assert_eq!(
+            super::Library::new(vec![estimate]).bitrate_kbps(0),
+            Some(328)
+        );
+    }
+
+    #[test]
+    fn albums_order_by_artist_then_year_by_year_and_by_size() {
         let mut library = super::Library::new(vec![
             Song {
                 id: Some(1),
@@ -1113,7 +1207,7 @@ mod tests {
                 artist: "Cedar".into(),
                 album: "C".into(),
                 created_at: 300.0,
-                file_size: Some(-1),
+                file_size: Some(1),
                 ..Default::default()
             },
             Song {
@@ -1135,8 +1229,11 @@ mod tests {
         assert_eq!(names(0), ["B", "A", "C"]);
         assert_eq!(names(1), ["A", "B", "C"]);
         assert_eq!(names(2), ["B", "C", "A"]);
+        assert_eq!(names(3), ["B", "C", "A"]);
         library.set_source_count(3);
         assert_eq!(library.size_label, "1.0 GB");
+        assert_eq!(library.album_total, "3 albums · 1.0 GB");
+        assert_eq!(library.source_total, "from 3 sources");
         assert_eq!(
             library.library_subtitle,
             "4 songs across 3 sources · 1.0 GB"
@@ -1224,7 +1321,7 @@ mod tests {
     }
 
     #[test]
-    fn artist_table_prepares_distinct_album_names_rounded_minutes_and_shared_metrics() {
+    fn artist_table_prepares_release_names_normalized_artist_keys_and_shared_orders() {
         let mut catalog = Catalog::new(vec![
             Song {
                 id: Some(1),
@@ -1280,30 +1377,27 @@ mod tests {
             .position(|artist| artist.title == "The National")
             .unwrap();
         assert_eq!(
-            table.rows[national].albums,
+            table.rows[national].titles,
             "High Violet, Trouble Will Find Me"
         );
-        assert_eq!(table.rows[national].minutes, "2 min");
+        assert_eq!(table.rows[national].numbers[0], "2");
+        assert_eq!(table.rows[national].initials, "N");
         let bjork = catalog
             .artists
             .iter()
             .position(|artist| artist.title == "Björk")
             .unwrap();
-        assert_eq!(table.rows[bjork].minutes, "0 min");
+        assert_eq!(table.rows[bjork].name_key, "bjork");
         let blank = catalog
             .artists
             .iter()
             .position(|artist| artist.title == "Blank album")
             .unwrap();
-        assert_eq!(table.rows[blank].albums, ", Later");
-        assert_eq!(table.rows[blank].minutes, "—");
-        assert!(
-            table
-                .preferred
-                .iter()
-                .all(|width| width.is_finite() && *width > 0.0)
+        assert!(!table.rows[blank].titles.is_empty());
+        assert_eq!(
+            table.order(ArtistSort::Name, true),
+            &[bjork, blank, national]
         );
-        assert!(table.preferred[0] <= 240.0 && table.preferred[1] <= 240.0);
         let clone = catalog.clone();
         assert!(Arc::ptr_eq(clone.artist_table.as_ref().unwrap(), table));
     }

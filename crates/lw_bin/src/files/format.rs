@@ -33,6 +33,10 @@ pub(super) fn duration(seconds: f64) -> String {
     format!("{}:{:02}", whole / 60, whole % 60)
 }
 
+pub(super) fn folder_minutes(seconds: f64) -> String {
+    format!("{} min", (seconds / 60.0).round() as u64)
+}
+
 /// "2 kept offline · 6 in cloud", each part only when nonzero.
 pub(super) fn stats(pinned: usize, cloud: usize) -> String {
     match (pinned, cloud) {
@@ -58,6 +62,8 @@ mod tests {
         assert_eq!(megabytes(325_976_064), "310.9 MB");
         assert_eq!(duration(149.9), "2:29");
         assert_eq!(duration(4_322.0), "72:02");
+        assert_eq!(folder_minutes(149.9), "2 min");
+        assert_eq!(folder_minutes(150.0), "3 min");
         assert_eq!(stats(0, 0), "");
         assert_eq!(stats(0, 6), "6 in cloud");
         assert_eq!(stats(10, 6), "10 kept offline · 6 in cloud");

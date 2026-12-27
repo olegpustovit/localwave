@@ -31,6 +31,8 @@ pub struct Settings {
     pub cache_gb: i64,
     /// Swift's `lwDidStart`: onboarding was dismissed or a source was added.
     pub did_start: bool,
+    /// Keep the desktop sidebar hidden in wide windows.
+    pub sidebar_hidden: bool,
 }
 impl Default for Settings {
     fn default() -> Self {
@@ -43,6 +45,7 @@ impl Default for Settings {
             reduce_motion: false,
             cache_gb: 8,
             did_start: false,
+            sidebar_hidden: false,
         }
     }
 }
@@ -57,6 +60,7 @@ pub enum Change {
     ToggleReduceMotion,
     CacheGB(i64),
     DidStart,
+    ToggleSidebar,
 }
 impl Settings {
     pub fn applying(mut self, change: Change) -> io::Result<Self> {
@@ -69,6 +73,7 @@ impl Settings {
             Change::ToggleReduceMotion => self.reduce_motion = !self.reduce_motion,
             Change::CacheGB(value) if [2, 4, 8, 16, 32].contains(&value) => self.cache_gb = value,
             Change::DidStart => self.did_start = true,
+            Change::ToggleSidebar => self.sidebar_hidden = !self.sidebar_hidden,
             Change::CacheGB(_) => return Err(io::ErrorKind::InvalidInput.into()),
         }
         Ok(self)
@@ -154,7 +159,8 @@ mod tests {
                 signal: Signal::Green,
                 reduce_motion: true,
                 cache_gb: 32,
-                did_start: false
+                did_start: false,
+                sidebar_hidden: false,
             }
         );
         assert!(!settings.did_start);

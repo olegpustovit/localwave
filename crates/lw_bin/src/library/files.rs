@@ -140,6 +140,10 @@ pub(super) fn read_audio(
         duration: metadata.duration,
         sample_rate: metadata.sample_rate,
         bit_depth: metadata.bit_depth,
+        #[cfg(target_os = "linux")]
+        bitrate_kbps: metadata.bitrate.map(|bits| (i64::from(bits) + 500) / 1000),
+        #[cfg(not(target_os = "linux"))]
+        bitrate_kbps: None,
         file_size: size,
         sha256: metadata.sha256,
         ..Audio::default()
@@ -150,6 +154,9 @@ pub(super) fn read_audio(
     } else {
         metadata.artwork
     };
+    if let Ok(Some(lyrics)) = super::lyrics::sidecar_lyrics(file, known_local) {
+        audio.lyrics = Some((lyrics, "Lyrics beside audio"));
+    }
     if let Some(cover) = cover {
         audio.cover_art_path = artwork::store(documents, &cover)?;
     }

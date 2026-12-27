@@ -49,6 +49,19 @@ fn twenty_position_ticks_rebuild_no_song_rows_and_keep_transport_live() {
             })
             .collect(),
     );
+    let mut catalog = catalog;
+    catalog.queue = Some(std::sync::Arc::new(queue::Snapshot::new(
+        1,
+        (0..64)
+            .map(|id| lw_core::queue::Entry {
+                id,
+                song_id: id as i64,
+            })
+            .collect(),
+        Some(0),
+        std::sync::Arc::new(lw_core::context::PlaybackContext::Library),
+        false,
+    )));
     let state = ShellState::default();
     let player = PlayerView {
         revision: 7,
@@ -116,6 +129,14 @@ fn twenty_position_ticks_rebuild_no_song_rows_and_keep_transport_live() {
                 );
             }
             if width == 1440.0 {
+                for view in [
+                    "now-shelf",
+                    "clock-slide",
+                    "now-view-stack",
+                    "now-bottom",
+                ] {
+                    assert_eq!(ui.rebuilt_named(view), 0, "{view} at tick {tick}");
+                }
                 transports += ui.rebuilt_named("transport");
                 clocks += ui.rebuilt_named("playback-clock");
                 let seek = ui
@@ -398,6 +419,150 @@ fn unknown_playback_length_keeps_clock_and_progress_accessibility_valid() {
         } else {
             pxui::ui::Role::Progress
         }));
+    }
+}
+
+#[test]
+fn desktop_queue_fills_the_resized_panel_in_one_build() {
+    use lw_core::{context::PlaybackContext, queue::Entry};
+    use std::sync::Arc;
+    let title = "A title that needs two lines when it is printed inside the playback panel";
+    let mut catalog = prepared(vec![lw_core::Song {
+        id: Some(7),
+        title: title.into(),
+        artist: "Artist".into(),
+        ..Default::default()
+    }]);
+    catalog.queue = Some(Arc::new(queue::Snapshot::new(
+        1,
+        (1..=64).map(|id| Entry { id, song_id: 7 }).collect(),
+        Some(0),
+        Arc::new(PlaybackContext::Library),
+        false,
+    )));
+    let player = PlayerView {
+        initialized: true,
+        current_id: Some(7),
+        title,
+        duration: 240.0,
+        ..Default::default()
+    };
+    let mut ui = test_ui(Platform::Apple, Some(15), &[FONT, MONO]);
+    ui.set_a11y(true);
+    ui.verify_views(false);
+    let state = ShellState::default();
+    let mut clock_y: Option<f32> = None;
+    let heights = [
+        (1440.0, 900.0),
+        (1440.0, 900.0),
+        (1240.0, 780.0),
+        (1080.0, 740.0),
+        (880.0, 900.0),
+        (1080.0, 740.0),
+        (1440.0, 960.0),
+    ];
+    for (i, (width, height)) in heights.into_iter().enumerate() {
+        let mut builds = 0;
+        crate::testing::frame(
+            &mut ui,
+            &FrameIn::new(width, height)
+                .time(i as f64)
+                .reduced_motion(true),
+            &mut |ui| {
+                builds += 1;
+                shell(ui, &player, i as f64, &catalog, &state, &mut None);
+            },
+        )
+        .unwrap();
+        let queue = ui
+            .a11y_nodes()
+            .iter()
+            .find(|node| ui.a11y_name_of(node) == "Up next queue");
+        if width >= 900.0 {
+            let mut clocks = ui
+                .a11y_nodes()
+                .iter()
+                .filter(|node| ui.a11y_name_of(node) == "Elapsed time" && node.rect.h == 43.0);
+            let clock = clocks.next().expect("visible desktop clock");
+            assert!(clocks.next().is_none(), "one live panel clock");
+            assert_eq!(clock.value.now, i as f64);
+            assert!((clock.rect.x - (width - 299.0)).abs() < 0.1);
+            let initial_y = *clock_y.get_or_insert(clock.rect.y);
+            assert!(
+                (clock.rect.y - initial_y).abs() < 0.1,
+                "clock follows the wrapped header"
+            );
+            let rect = queue.expect("visible desktop queue").rect;
+            let bottom = rect.y + rect.h;
+            assert!(
+                (bottom - (height - 82.0)).abs() < 0.1,
+                "queue bottom {bottom} at {height}"
+            );
+        } else {
+            assert!(queue.is_none());
+        }
+        if matches!(i, 2 | 3 | 6) {
+            for name in ["now-tabs", "queue-panel-heading"] {
+                assert_eq!(ui.rebuilt_named(name), 0, "{name} stayed at its fixed size");
+            }
+        }
+        if i >= 2 {
+            assert_eq!(builds, 1, "{width}×{height}");
+        }
+    }
+}
+
+#[test]
+fn desktop_empty_queue_keeps_its_content_when_resized() {
+    use lw_core::{context::PlaybackContext, queue::Entry};
+    use std::sync::Arc;
+    let mut catalog = prepared(vec![lw_core::Song {
+        id: Some(7),
+        title: "One song".into(),
+        ..Default::default()
+    }]);
+    catalog.queue = Some(Arc::new(queue::Snapshot::new(
+        1,
+        Arc::from([Entry { id: 1, song_id: 7 }]),
+        Some(0),
+        Arc::new(PlaybackContext::Library),
+        false,
+    )));
+    let player = PlayerView {
+        initialized: true,
+        current_id: Some(7),
+        title: "One song",
+        duration: 240.0,
+        ..Default::default()
+    };
+    let mut ui = test_ui(Platform::Apple, Some(15), &[FONT, MONO]);
+    ui.set_a11y(true);
+    ui.verify_views(false);
+    let state = ShellState::default();
+    let mut initial_y = None;
+    for (i, height) in [900.0, 900.0, 760.0, 830.0, 960.0].into_iter().enumerate() {
+        let mut builds = 0;
+        crate::testing::frame(
+            &mut ui,
+            &FrameIn::new(1440.0, height)
+                .time(i as f64)
+                .reduced_motion(true),
+            &mut |ui| {
+                builds += 1;
+                shell(ui, &player, i as f64, &catalog, &state, &mut None);
+            },
+        )
+        .unwrap();
+        let empty = ui
+            .a11y_nodes()
+            .iter()
+            .find(|node| ui.a11y_name_of(node) == "Queue is empty.")
+            .unwrap();
+        assert_eq!(empty.rect.y, *initial_y.get_or_insert(empty.rect.y));
+        if i >= 2 {
+            assert_eq!(ui.rebuilt_named("now-bottom"), 0);
+            assert_eq!(builds, 1);
+        }
     }
 }
 
@@ -712,9 +877,21 @@ fn window_titlebar_inset_keeps_controls_clear_and_rejects_invalid_geometry() {
             ui.a11y_nodes()
                 .iter()
                 .filter(|node| node.is_role(pxui::ui::Role::Button))
+                .filter(|node| ui.a11y_name_of(node) != "Hide sidebar")
                 .all(|node| node.rect.y >= expected),
             "controls overlap native title bar at {inset}"
         );
+        let sidebar = ui
+            .a11y_nodes()
+            .iter()
+            .find(|node| ui.a11y_name_of(node) == "Hide sidebar");
+        if expected > 0.0 {
+            assert_eq!(
+                sidebar.unwrap().rect.x,
+                78.0,
+                "sidebar key clears the traffic lights"
+            );
+        }
     }
     for _ in 0..3 {
         crate::testing::frame(&mut ui, &FrameIn::new(1000.0, 480.0), &mut |ui| {
@@ -731,6 +908,74 @@ fn window_titlebar_inset_keeps_controls_clear_and_rejects_invalid_geometry() {
     assert!(ui.a11y_nodes().iter().any(
         |node| ui.a11y_name_of(node) == "Show full queue" && node.rect.y + node.rect.h <= 480.0
     ));
+}
+
+#[test]
+fn sidebar_overlay_dismisses_without_changing_the_wide_window_preference() {
+    let mut ui = crate::test_ui(Platform::Other, Some(15), &[FONT, MONO]);
+    ui.set_a11y(true);
+    let catalog = prepared(Vec::new());
+    let mut state = ShellState::default();
+    state.set_window_inset(32.0);
+    let mut player = PlayerView::default();
+    player.settings.sidebar_hidden = true;
+    let mut frame = FrameIn::new(880.0, 900.0);
+    let draw = |ui: &mut Ui, state: &ShellState, player: &PlayerView<'_>, frame: &FrameIn<'_>| {
+        let mut intent = None;
+        crate::testing::frame(ui, frame, &mut |ui| {
+            shell(ui, player, 0.0, &catalog, state, &mut intent)
+        })
+        .unwrap();
+        intent
+    };
+    let named = |ui: &Ui, name| {
+        ui.a11y_nodes()
+            .iter()
+            .find(|node| ui.a11y_name_of(node) == name)
+            .map(|node| node.id)
+    };
+    draw(&mut ui, &state, &player, &frame);
+    assert!(named(&ui, "Library").is_none());
+    ui.inject_a11y(&[pxui::A11yAction {
+        id: named(&ui, "Show sidebar").unwrap(),
+        action_code: 1,
+        ..Default::default()
+    }]);
+    frame.wire.time = 1.0;
+    assert_eq!(
+        draw(&mut ui, &state, &player, &frame),
+        Some(Intent::SidebarOverlay(true))
+    );
+    state.apply(Intent::SidebarOverlay(true));
+    frame.wire.time = 2.0;
+    draw(&mut ui, &state, &player, &frame);
+    frame.wire.time = 3.0;
+    draw(&mut ui, &state, &player, &frame);
+    assert!(named(&ui, "Library").is_some());
+    let escape = [pxui::Event::key(
+        input::wire::KEY_PRESSED,
+        input::Key::Escape.code(),
+    )];
+    assert_eq!(
+        draw(&mut ui, &state, &player, &frame.events(&escape)),
+        Some(Intent::SidebarOverlay(false))
+    );
+    state.apply(Intent::SidebarOverlay(false));
+    frame = FrameIn::new(1024.0, 900.0);
+    frame.wire.time = 4.0;
+    draw(&mut ui, &state, &player, &frame);
+    assert!(named(&ui, "Library").is_none());
+    assert!(named(&ui, "Search").is_some());
+    ui.inject_a11y(&[pxui::A11yAction {
+        id: named(&ui, "Show sidebar").unwrap(),
+        action_code: 1,
+        ..Default::default()
+    }]);
+    frame.wire.time = 5.0;
+    assert_eq!(
+        draw(&mut ui, &state, &player, &frame),
+        Some(Intent::Setting(lw_core::preferences::Change::ToggleSidebar))
+    );
 }
 
 #[test]
@@ -956,8 +1201,6 @@ fn up_next_virtualizes_duplicate_occurrences_and_routes_warm_queue_actions_and_d
     for (name, expected) in [
         ("Duplicate queued song", Intent::PlayQueue(3)),
         ("Remove from queue", Intent::RemoveQueue(3)),
-        // Swift's panel heading opens the full queue; Clear and Undo are the sheet's
-        ("Show full queue", Intent::ShowQueue),
     ] {
         let node = ui
             .a11y_nodes()
@@ -999,10 +1242,9 @@ fn up_next_virtualizes_duplicate_occurrences_and_routes_warm_queue_actions_and_d
         "the cleared panel says so: {names:?}"
     );
     assert!(
-        !names
-            .iter()
-            .any(|name| name == "Undo clear up next" || name == "Clear up next"),
-        "the panel has no Clear or Undo key (Swift)"
+        names.iter().any(|name| name == "Undo clear up next")
+            && !names.iter().any(|name| name == "Clear up next"),
+        "the cleared panel offers Undo and keeps Clear in the Queue actions menu"
     );
     assert!(
         !ui.a11y_nodes()
@@ -1012,7 +1254,7 @@ fn up_next_virtualizes_duplicate_occurrences_and_routes_warm_queue_actions_and_d
 }
 
 #[test]
-fn find_token_chips_toggle_without_warm_allocations_wrap_and_reject_oversized_queries() {
+fn find_token_chips_toggle_without_warm_allocations_fit_and_reject_oversized_queries() {
     use browse::Query;
     use catalog::Route;
     mem_sys::set_peer(pxui::library_counter);
@@ -1026,7 +1268,7 @@ fn find_token_chips_toggle_without_warm_allocations_wrap_and_reject_oversized_qu
         initialized: true,
         ..Default::default()
     };
-    let mut frame = FrameIn::new(1440.0, 872.0);
+    let mut frame = FrameIn::new(390.0, 844.0);
     let mut intent = None;
     for _ in 0..2 {
         crate::testing::frame(&mut ui, &frame, &mut |ui| {
@@ -1043,7 +1285,7 @@ fn find_token_chips_toggle_without_warm_allocations_wrap_and_reject_oversized_qu
             .a11y_nodes()
             .iter()
             .find(|node| {
-                node.is_role(pxui::ui::Role::CheckBox) && ui.a11y_name_of(node) == "offline"
+                node.is_role(pxui::ui::Role::CheckBox) && ui.a11y_name_of(node) == "On this device"
             })
             .unwrap();
         assert_eq!(
@@ -1091,7 +1333,7 @@ fn find_token_chips_toggle_without_warm_allocations_wrap_and_reject_oversized_qu
             );
         }
     }
-    for width in [1440.0, 960.0, 650.0, 390.0, 320.0] {
+    for width in [390.0, 375.0, 320.0] {
         frame.wire.width = width;
         // A layout switch starts its slide-in on the first frame; the second one is settled.
         for _ in 0..2 {
@@ -1106,7 +1348,10 @@ fn find_token_chips_toggle_without_warm_allocations_wrap_and_reject_oversized_qu
             .iter()
             .filter(|node| {
                 node.is_role(pxui::ui::Role::CheckBox)
-                    && matches!(ui.a11y_name_of(node), "offline" | "unplayed")
+                    && matches!(
+                        ui.a11y_name_of(node),
+                        "offline" | "unplayed" | "On this device" | "Not played"
+                    )
             })
             .collect();
         assert_eq!(chips.len(), 2);
@@ -1114,7 +1359,7 @@ fn find_token_chips_toggle_without_warm_allocations_wrap_and_reject_oversized_qu
             assert!(
                 chip.rect.x >= 0.0
                     && chip.rect.x + chip.rect.w <= width + 0.5
-                    && chip.rect.h == 32.0,
+                    && chip.rect.h == 44.0,
                 "chip {:?} outside {width}",
                 chip.rect
             );
@@ -1131,7 +1376,7 @@ fn find_token_chips_toggle_without_warm_allocations_wrap_and_reject_oversized_qu
     }
     let maximum = "🎵".repeat(browse::MAX_QUERY_BYTES / 4);
     state.apply(Intent::Search(Query::new(&maximum).unwrap()));
-    frame.wire.width = 1440.0;
+    frame.wire.width = 390.0;
     crate::testing::frame(&mut ui, &frame, &mut |ui| {
         shell(ui, &player, 0.0, &catalog, &state, &mut intent)
     })
@@ -1139,7 +1384,7 @@ fn find_token_chips_toggle_without_warm_allocations_wrap_and_reject_oversized_qu
     let id = ui
         .a11y_nodes()
         .iter()
-        .find(|node| node.is_role(pxui::ui::Role::CheckBox) && ui.a11y_name_of(node) == "offline")
+        .find(|node| node.is_role(pxui::ui::Role::CheckBox) && ui.a11y_name_of(node) == "On this device")
         .unwrap()
         .id;
     ui.inject_a11y(&[pxui::A11yAction {
@@ -1207,7 +1452,7 @@ fn find_keeps_focus_hides_stale_results_and_scrolls_warm_without_allocations() {
         .a11y_nodes()
         .iter()
         .find(|node| {
-            node.is_role(pxui::ui::Role::TextField) && ui.a11y_name_of(node) == "Find songs"
+            node.is_role(pxui::ui::Role::TextField) && ui.a11y_name_of(node) == "Search your library"
         })
         .unwrap()
         .rect;
@@ -2410,7 +2655,7 @@ fn shortcuts_keep_press_modifiers_raw_case_and_intents() {
         (&[][..], ch('s'), Intent::Shuffle),
         (&[][..], ch('r'), Intent::Repeat),
         (&[][..], ch('i'), Intent::TogglePanel),
-        (&[][..], ch('l'), Intent::SetFavorite { song: 1, on: true }),
+        (&[][..], ch('f'), Intent::SetFavorite { song: 1, on: true }),
         (&[][..], ArrowLeft.code(), Intent::SeekFraction(0.35)),
         (&[][..], ArrowRight.code(), Intent::SeekFraction(0.45)),
         (&[Alt][..], ArrowLeft.code(), Intent::SeekFraction(0.10)),
@@ -2763,7 +3008,7 @@ fn favorite_key_heart_and_menu_emit_set_favorite_from_the_current_state() {
         code,
         ..Default::default()
     };
-    let l = 'l' as u32;
+    let favorite_key = 'f' as u32;
     let off = Some(Intent::SetFavorite { song: 1, on: false });
     run(&mut ui, &state, &player, &[]);
     run(&mut ui, &state, &player, &[]);
@@ -2771,16 +3016,16 @@ fn favorite_key_heart_and_menu_emit_set_favorite_from_the_current_state() {
         &mut ui,
         &state,
         &player,
-        &[key(input::wire::KEY_PRESSED, l)],
+        &[key(input::wire::KEY_PRESSED, favorite_key)],
     );
     run(
         &mut ui,
         &state,
         &player,
-        &[key(input::wire::KEY_RELEASED, l)],
+        &[key(input::wire::KEY_RELEASED, favorite_key)],
     );
     assert_eq!(intent, off);
-    assert_eq!(commands::Command::Favorite.hint(), "L");
+    assert_eq!(commands::Command::Favorite.hint(), "F");
     // The heart is a named button; the menu item reads the row's state.
     let click = |ui: &mut Ui,
                  state: &ShellState,
@@ -2855,7 +3100,7 @@ fn favorite_key_heart_and_menu_emit_set_favorite_from_the_current_state() {
             &mut ui,
             &state,
             &player,
-            &[key(input::wire::KEY_PRESSED, l)]
+            &[key(input::wire::KEY_PRESSED, favorite_key)]
         ),
         None
     );
@@ -2863,7 +3108,7 @@ fn favorite_key_heart_and_menu_emit_set_favorite_from_the_current_state() {
         &mut ui,
         &state,
         &player,
-        &[key(input::wire::KEY_RELEASED, l)],
+        &[key(input::wire::KEY_RELEASED, favorite_key)],
     );
     // A focused Find field types the letter instead.
     player.current_id = Some(1);
@@ -2898,7 +3143,7 @@ fn favorite_key_heart_and_menu_emit_set_favorite_from_the_current_state() {
             &mut ui,
             &state,
             &player,
-            &[key(input::wire::KEY_PRESSED, l)]
+            &[key(input::wire::KEY_PRESSED, favorite_key)]
         ),
         None
     );
@@ -3030,6 +3275,7 @@ fn sidebar_follows_swift_order_and_smart_lists_count_from_worker_snapshots() {
             "Never played",
             "New list",
             "Keyboard shortcuts",
+            "Settings",
         ]
     );
     let favorites = |role| {
@@ -3418,6 +3664,7 @@ fn empty_palette_lists_swift_commands_over_the_live_page_without_a_worker_round_
         state.activate_command(&catalog, key("Shuffle on or off"), false, false),
         Some(Intent::Shuffle)
     );
+    state.apply(Intent::ShowCommands);
     assert_eq!(
         state.activate_command(&catalog, key("Play / pause"), true, false),
         Some(Intent::Pause)
@@ -3553,6 +3800,77 @@ fn clip_keeps_char_boundaries_and_oversized_metadata_shows_clipped_everywhere() 
 }
 
 #[test]
+fn removing_queue_row_retires_its_actions_and_slides_the_next_occurrence() {
+    use lw_core::{context::PlaybackContext, queue::Entry};
+    use std::sync::Arc;
+    let mut before = prepared(
+        (1..=4)
+            .map(|id| lw_core::Song {
+                id: Some(id),
+                title: format!("Song {id}"),
+                ..Default::default()
+            })
+            .collect(),
+    );
+    let entry = |id| Entry {
+        id,
+        song_id: id as i64,
+    };
+    let context = Arc::new(PlaybackContext::Library);
+    before.queue = Some(Arc::new(queue::Snapshot::new(
+        1,
+        Arc::from([entry(1), entry(2), entry(3), entry(4)]),
+        Some(0),
+        context.clone(),
+        false,
+    )));
+    let mut after = before.clone();
+    after.queue = Some(Arc::new(queue::Snapshot::new(
+        2,
+        Arc::from([entry(1), entry(3), entry(4)]),
+        Some(0),
+        context,
+        false,
+    )));
+    let player = PlayerView::default();
+    for (width, height) in [(1440.0, 900.0), (390.0, 844.0)] {
+        for reduced in [false, true] {
+            let mut state = ShellState::default();
+            if width < 400.0 {
+                state.apply(Intent::ShowQueue);
+            }
+            let mut ui = crate::test_ui(Platform::Apple, Some(15), &[FONT, MONO]);
+            ui.set_a11y(true);
+            let build = |at, ui: &mut Ui, catalog| {
+                let mut intent = None;
+                let frame = FrameIn::new(width, height).time(at).reduced_motion(reduced);
+                crate::testing::frame(ui, &frame, &mut |ui| {
+                    shell(ui, &player, 0.0, catalog, &state, &mut intent);
+                })
+                .unwrap();
+                intent
+            };
+            build(0.0, &mut ui, &before);
+            build(1.0, &mut ui, &before);
+            press(&mut ui, "Remove from queue", 0);
+            assert_eq!(build(1.1, &mut ui, &before), Some(Intent::RemoveQueue(2)));
+            build(1.1, &mut ui, &after);
+            assert!(
+                !ui.a11y_nodes()
+                    .iter()
+                    .any(|node| ui.a11y_name_of(node) == "Song 2"
+                        && node.is_role(pxui::ui::Role::Button))
+            );
+            let was = ui.draw_revision();
+            // PXUI advances the row transforms without running another UI build.
+            ui.step(1.2);
+            let motion = ui.draw_revision() != was;
+            assert_eq!(motion, !reduced, "{width} pt, reduced motion {reduced}");
+        }
+    }
+}
+
+#[test]
 fn queue_sheet_follows_swift_structure_order_and_actions() {
     use lw_core::{context::PlaybackContext, queue::Entry};
     use std::sync::Arc;
@@ -3586,59 +3904,77 @@ fn queue_sheet_follows_swift_structure_order_and_actions() {
         playing: true,
         ..Default::default()
     };
-    let frame = FrameIn::new(1440.0, 872.0);
-    let mut ui = crate::test_ui(Platform::Apple, Some(15), &[FONT, MONO]);
-    ui.set_a11y(true);
-    let mut intent = None;
-    let run = |ui: &mut Ui, intent: &mut Option<Intent>| {
-        crate::testing::frame(ui, &frame, &mut |ui| {
-            shell(ui, &player, 0.0, &catalog, &state, intent)
-        })
-        .unwrap();
-    };
-    for _ in 0..3 {
-        run(&mut ui, &mut intent);
-    }
-    // A full-width bottom sheet (Swift's sheet host has no macOS variant).
-    let sheet = ui
-        .a11y_nodes()
-        .iter()
-        .find(|node| ui.a11y_name_of(node) == "Playback queue" && node.rect.w > 1000.0)
-        .expect("queue sheet")
-        .rect;
-    assert_eq!((sheet.x, sheet.w), (0.0, 1440.0));
-    assert!((sheet.y + sheet.h - 872.0).abs() < 0.5, "{sheet:?}");
-    // Header, Now row (current song), Up next rows (upcoming only), Clear up next.
-    let order = [
-        y_of(&ui, "Close queue", 0),
-        y_of(&ui, "Song 1", 0),
-        y_of(&ui, "Song 2", 0),
-        y_of(&ui, "Song 3", 0),
-        y_of(&ui, "Song 4", 0),
-        y_of(&ui, "Clear up next", 0),
-    ];
-    assert!(order.windows(2).all(|pair| pair[0] < pair[1]), "{order:?}");
-    assert_eq!(
-        ui.a11y_nodes()
+    for (width, height) in [(1440.0, 872.0), (375.0, 812.0)] {
+        let mut frame = FrameIn::new(width, height);
+        let mut ui = crate::test_ui(Platform::Apple, Some(15), &[FONT, MONO]);
+        ui.set_a11y(true);
+        let mut intent = None;
+        let run = |ui: &mut Ui, intent: &mut Option<Intent>, frame: &FrameIn| {
+            crate::testing::frame(ui, frame, &mut |ui| {
+                shell(ui, &player, 0.0, &catalog, &state, intent)
+            })
+            .unwrap();
+        };
+        for time in [0.0, 0.5, 1.0] {
+            frame.wire.time = time;
+            run(&mut ui, &mut intent, &frame);
+        }
+        // The full-width sheet reaches the bottom on both sizes.
+        let sheet = ui
+            .a11y_nodes()
             .iter()
-            .filter(|node| ui.a11y_name_of(node) == "Remove from queue" && node.rect.h == 56.0)
-            .count(),
-        3,
-        "the playing song is not removable"
-    );
-    assert!(
-        ui.a11y_nodes()
-            .iter()
-            .any(|node| ui.a11y_name_of(node) == "Save queue as playlist")
-    );
-    for (name, nth, expected) in [
-        ("Remove from queue", 0, Intent::RemoveQueue(2)),
-        ("Clear up next", 0, Intent::ClearQueue),
-        ("Close queue", 0, Intent::CloseQueue),
-    ] {
-        press(&mut ui, name, nth);
-        run(&mut ui, &mut intent);
-        assert_eq!(intent.take(), Some(expected), "{name}");
+            .find(|node| ui.a11y_name_of(node) == "Playback queue" && node.rect.w == width)
+            .expect("queue sheet")
+            .rect;
+        assert_eq!((sheet.x, sheet.w), (0.0, width));
+        assert!((sheet.y + sheet.h - height).abs() < 0.5, "{sheet:?}");
+        // Header, Now row (current song), Up next rows (upcoming only), Clear up next.
+        let order = [
+            y_of(&ui, "Close queue", 0),
+            y_of(&ui, "Song 1", 0),
+            y_of(&ui, "Song 2", 0),
+            y_of(&ui, "Song 3", 0),
+            y_of(&ui, "Song 4", 0),
+            y_of(&ui, "Clear up next", 0),
+        ];
+        assert!(order.windows(2).all(|pair| pair[0] < pair[1]), "{order:?}");
+        assert_eq!(
+            ui.a11y_nodes()
+                .iter()
+                .filter(|node| ui.a11y_name_of(node) == "Remove from queue" && node.rect.h == 56.0)
+                .count(),
+            3,
+            "the playing song is not removable"
+        );
+        assert!(
+            ui.a11y_nodes()
+                .iter()
+                .any(|node| ui.a11y_name_of(node) == "Save queue as playlist")
+        );
+        if width == 375.0 {
+            let rect = |name| {
+                ui.a11y_nodes()
+                    .iter()
+                    .find(|node| ui.a11y_name_of(node) == name)
+                    .unwrap()
+                    .rect
+            };
+            let grip = rect("Reorder queued track");
+            assert!(grip.w >= 44.0 && grip.h >= 44.0, "{grip:?}");
+            let clear = rect("Clear up next");
+            assert_eq!(clear.h, 44.0);
+            assert!(clear.y > grip.y && clear.y + clear.h <= height, "{clear:?}");
+        }
+        for (name, nth, expected) in [
+            ("Remove from queue", 0, Intent::RemoveQueue(2)),
+            ("Clear up next", 0, Intent::ClearQueue),
+            ("Close queue", 0, Intent::CloseQueue),
+        ] {
+            press(&mut ui, name, nth);
+            frame.wire.time += 0.025;
+            run(&mut ui, &mut intent, &frame);
+            assert_eq!(intent.take(), Some(expected), "{name}");
+        }
     }
 }
 
@@ -3893,7 +4229,7 @@ fn control_shortcuts_and_space_reach_the_app_off_apple() {
         ),
         (&[Key::Ctrl][..], ch('a'), Some(Intent::Selected(0))),
         (&[Key::Meta][..], ch('o'), None),
-        (&[Key::Meta][..], ch('k'), None),
+        (&[Key::Meta][..], ch('k'), Some(Intent::ShowCommands)),
     ] {
         let label = format!("{key:?} with {mods:?}");
         assert_eq!(press(mods, key), expected, "{label}");

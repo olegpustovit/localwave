@@ -11,16 +11,19 @@ void lw_history_get(void *raw, int64_t song, int64_t *plays, double *last) {
     if (raw) g_variant_dict_lookup(((Preferences *)raw)->values, key, "(xd)", plays, last);
     if (*plays < 0) *plays = 0;
 }
-void lw_preferences_record_playback(void *raw, int64_t song, double now) {
+void lw_preferences_record_playbacks(void *raw, const LWPlaybackRecord *records, size_t count) {
     Preferences *p = snapshot(raw, TRUE);
     if (!p) return;
-    char key[48];
-    g_snprintf(key, sizeof key, "history/%" G_GINT64_FORMAT, song);
-    int64_t count;
-    double last;
-    lw_history_get(p, song, &count, &last);
-    if (count < INT64_MAX) ++count;
-    g_variant_dict_insert(p->values, key, "(xd)", count, now);
+    for (size_t i = 0; i < count; ++i) {
+        const LWPlaybackRecord *record = &records[i];
+        char key[48];
+        g_snprintf(key, sizeof key, "history/%" G_GINT64_FORMAT, record->song);
+        int64_t plays;
+        double last;
+        lw_history_get(p, record->song, &plays, &last);
+        plays = plays > INT64_MAX - record->plays ? INT64_MAX : plays + record->plays;
+        g_variant_dict_insert(p->values, key, "(xd)", plays, record->at);
+    }
     save(raw, p, FALSE);
 }
 

@@ -14,6 +14,7 @@ mod catalog;
 mod commands;
 mod files;
 mod find;
+mod lyrics;
 mod observation;
 mod playback;
 mod preferences;
@@ -792,6 +793,7 @@ mod tests {
             signal: Signal::Green,
             cache_gb: 16,
             did_start: true,
+            sidebar_hidden: true,
             ..Settings::default()
         };
         worker.save_settings(&settings).unwrap();

@@ -65,6 +65,8 @@ mod tests {
         let cafe = Key::new("cafe").unwrap();
         assert!(cafe.contained_in("CAFÉ del Mar"));
         assert!(cafe.contained_in("Cafe\u{301}"));
+        let multibyte = Key::new("A音").unwrap();
+        assert!(multibyte.contained_in("A\u{301}音"));
         assert!(!cafe.contained_in("Tea"));
         assert!(!cafe.contained_in_case_insensitive("CAFÉ"));
         let accented = Key::new("café").unwrap();

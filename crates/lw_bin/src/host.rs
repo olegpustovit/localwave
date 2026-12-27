@@ -324,9 +324,11 @@ mod linux {
         width: i64,
         height: i64,
         high_density: bool,
-        mut callback: Box<Callback>,
+        callback: Box<Callback>,
     ) -> Result<(), String> {
         let mut window = Window::open_with(title, width, height, true, false, high_density)?;
+        // Callback-owned graphics must unwind before the Wayland window and connection.
+        let mut callback = callback;
         let result = run(&mut window, &mut *callback);
         let finish = callback(&mut window, Signal::Finish);
         drop(callback);
@@ -360,5 +362,60 @@ mod linux {
                 next = Schedule::WaitUntil(None);
             }
         }
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn callback_resources_drop_before_wayland_even_during_unwind() {
+        if std::env::var_os("LOCALWAVE_TEST_COMPOSITOR").as_deref() != Some("1".as_ref()) {
+            println!(
+                "RAYS_TEST_SKIP: set LOCALWAVE_TEST_COMPOSITOR=1 inside a headless compositor"
+            );
+            return;
+        }
+        struct WindowUser {
+            layer: Option<pxui_wayland::Token>,
+            live_at_drop: Rc<Cell<Option<bool>>>,
+        }
+        impl WindowUser {
+            fn attach(&mut self, layer: pxui_wayland::Token) {
+                self.layer = Some(layer);
+            }
+        }
+        impl Drop for WindowUser {
+            fn drop(&mut self) {
+                self.live_at_drop
+                    .set(self.layer.as_ref().map(pxui_wayland::Token::alive));
+            }
+        }
+        let live_at_drop = Rc::new(Cell::new(None));
+        let mut resource = WindowUser {
+            layer: None,
+            live_at_drop: live_at_drop.clone(),
+        };
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            run_with_density(
+                "Wayland teardown test",
+                320,
+                480,
+                false,
+                Box::new(move |window, signal| {
+                    if signal == Signal::Initialize {
+                        resource.attach(window.token()?);
+                        return Ok(Schedule::NextFrame);
+                    }
+                    panic!("test callback unwinding");
+                }),
+            )
+        }));
+        assert_eq!(
+            result.unwrap_err().downcast_ref::<&str>(),
+            Some(&"test callback unwinding")
+        );
+        assert_eq!(
+            live_at_drop.get(),
+            Some(true),
+            "the callback's surface must retire before the window invalidates its token"
+        );
     }
 }

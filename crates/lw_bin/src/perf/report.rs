@@ -322,7 +322,13 @@ impl Perf {
             );
             return Ok(());
         }
-        if (*draws) != from + MEASURED_FRAMES
+        let first = if let Some(Workload::Motion(case)) = workload {
+            self.report_first_motion_frames(case)
+        } else {
+            true
+        };
+        if !first
+            || (*draws) != from + MEASURED_FRAMES
             || (*warm_allocations) > workload.map_or(0, Workload::allocation_ceiling)
             || (workload.is_some_and(Workload::gates_layouts) && self.warm_layouts != 0)
             || cpu_samples[98] >= BUILD_CPU_LIMIT_US
@@ -333,6 +339,49 @@ impl Perf {
             return Err("Warm frame performance budget exceeded".into());
         }
         Ok(())
+    }
+
+    fn report_first_motion_frames(&self, case: motion::Case) -> bool {
+        // Fewer than 100 first frames per action, so nearest-rank p99 is the maximum.
+        let mut pass = self.first_motion.iter().any(Option::is_some);
+        for (i, first) in self.first_motion.iter().enumerate() {
+            let Some(action) = first else {
+                continue;
+            };
+            if self.first_motion[..i].contains(first) {
+                continue;
+            }
+            let mut max = FrameTiming::default();
+            let mut allocations = 0;
+            let mut count = 0;
+            for (j, t) in self.timings.iter().enumerate().skip(i) {
+                if self.first_motion[j] == *first {
+                    max.cpu = max.cpu.max(t.cpu);
+                    max.frame_cpu = max.frame_cpu.max(t.frame_cpu);
+                    max.work_wall = max.work_wall.max(t.work_wall);
+                    allocations = allocations.max(self.first_allocations[j]);
+                    count += 1;
+                }
+            }
+            println!(
+                "LocalWave first motion: workload={} action={action} samples={count} rust_allocations_max={allocations} build_cpu_us_p99={} frame_cpu_us_p99={} work_wall_us_p99={}",
+                case.name(),
+                max.cpu,
+                max.frame_cpu,
+                max.work_wall
+            );
+            pass &= count >= 2
+                && allocations == 0
+                && max.cpu < BUILD_CPU_LIMIT_US
+                && max.frame_cpu < FRAME_CPU_LIMIT_US
+                && max.work_wall < WORK_WALL_LIMIT_US;
+        }
+        println!(
+            "LocalWave motion checks: workload={} checkpoints={}",
+            case.name(),
+            self.observed_motion
+        );
+        pass && self.observed_motion >= 2
     }
 }
 

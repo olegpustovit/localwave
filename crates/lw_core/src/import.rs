@@ -29,6 +29,8 @@ pub struct FileInfo {
 
 #[derive(Debug, Default)]
 pub struct Audio {
+    pub credits: crate::discovery::Credits,
+    pub lyrics: Option<(crate::discovery::Lyrics, &'static str)>,
     pub artist: Option<String>,
     pub title: Option<String>,
     pub album: Option<String>,
@@ -39,6 +41,7 @@ pub struct Audio {
     pub duration: Option<f64>,
     pub sample_rate: Option<f64>,
     pub bit_depth: Option<i64>,
+    pub bitrate_kbps: Option<i64>,
     pub file_size: Option<i64>,
     pub cover_art_path: Option<String>,
     pub sha256: [u8; 32],
@@ -62,7 +65,48 @@ impl Audio {
             .and_then(|value| value.chars().take(4).collect::<String>().parse().ok())
             .or_else(|| number("YEAR"));
         self.track = number("TRACKNUMBER");
+        use crate::discovery::ReleaseKind;
+        self.credits.release_types = ["RELEASETYPE", "MUSICBRAINZ_ALBUMTYPE", "ALBUMTYPE"]
+            .into_iter()
+            .filter_map(|key| tags.get(key))
+            .flat_map(|tag| tag.split([';', ',']))
+            .filter_map(ReleaseKind::from_tag)
+            .collect();
+        if tags
+            .get("COMPILATION")
+            .is_some_and(|tag| tag == "1" || tag.eq_ignore_ascii_case("true"))
+        {
+            self.credits.release_types.push(ReleaseKind::Compilation);
+        }
+        self.credits.release_track_count = ["TRACKTOTAL", "TOTALTRACKS"]
+            .into_iter()
+            .find_map(|key| {
+                tags.get(key)?
+                    .trim()
+                    .parse::<usize>()
+                    .ok()
+                    .filter(|count| *count > 0)
+            })
+            .or_else(|| {
+                tags.get("TRACKNUMBER")?
+                    .split_once('/')?
+                    .1
+                    .trim()
+                    .parse::<usize>()
+                    .ok()
+                    .filter(|count| *count > 0)
+            });
+        self.credits.genres = tags
+            .get("GENRE")
+            .into_iter()
+            .flat_map(|tag| tag.split([';', '•']))
+            .map(str::trim)
+            .filter(|tag| !tag.is_empty() && tag.len() <= 256 && !tag.contains(['\n', '\0']))
+            .map(str::to_owned)
+            .collect();
         self.disc = number("DISCNUMBER");
+        self.lyrics =
+            crate::discovery::embedded_lyrics(tags).map(|lyrics| (lyrics, "Embedded lyrics"));
     }
 }
 
@@ -337,11 +381,19 @@ impl LibraryRepository {
                         file_extension: extension(&path.name),
                         sample_rate: audio.sample_rate,
                         bit_depth: audio.bit_depth,
+                        bitrate_kbps: audio.bitrate_kbps,
                         source_availability: Some(info.availability),
                         ..Song::default()
                     };
                     let saved = self
-                        .upsert_imported_song(path, &song, &audio.sha256, now)
+                        .upsert_imported_song(
+                            path,
+                            &song,
+                            &audio.sha256,
+                            now,
+                            &audio.credits,
+                            audio.lyrics.as_ref(),
+                        )
                         .map_err(db_error)?;
                     if let Some(id) = saved.id
                         && files.pinned(id)

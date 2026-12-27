@@ -42,8 +42,10 @@ pub(super) struct Origin {
     ascending: bool,
     find_results: bool,
     find_all: bool,
+    find_group: Option<crate::browse::FindGroup>,
     files_filter: FilesFilter,
     scroll: Position,
+    artist: super::artist_page::View,
 }
 
 impl Origin {
@@ -54,8 +56,10 @@ impl Origin {
             ascending: state.ascending,
             find_results: state.find_results,
             find_all: state.find_all,
+            find_group: state.find_group,
             files_filter: state.files_filter,
             scroll: state.page_scroll.position(),
+            artist: state.artist.view,
         }
     }
 
@@ -65,10 +69,13 @@ impl Origin {
         if self.route == Route::Find {
             state.find_results = self.find_results;
             state.find_all = self.find_all;
+            state.find_group = self.find_group;
         }
         if self.route == Route::Files {
             state.files_filter = self.files_filter;
         }
+        state.artist.view = self.artist;
+        state.artist.filtering = !self.artist.query.as_str().is_empty();
         state.page_scroll.restore(self.scroll);
     }
 }
@@ -82,6 +89,10 @@ pub(super) struct History {
 impl History {
     pub(super) fn clear(&mut self) {
         self.len = 0;
+    }
+
+    pub(super) fn first(&self) -> Option<&Origin> {
+        self.entries[..self.len].first()
     }
 
     pub(super) fn last(&self) -> Option<&Origin> {

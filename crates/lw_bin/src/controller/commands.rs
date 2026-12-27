@@ -18,6 +18,22 @@ impl Worker {
                 context: context.clone(),
             };
         }
+        let mut initial_seek = None;
+        if let Command::ConfigureAt {
+            songs,
+            start,
+            context,
+            seconds,
+        } = &envelope.command
+        {
+            initial_seek = Some(*seconds);
+            envelope.command = Command::Configure {
+                songs: songs.clone(),
+                start: *start,
+                autoplay: true,
+                context: Some(context.clone()),
+            };
+        }
         if matches!(envelope.command, Command::Toggle) {
             envelope.command = if self.session.transport().wants_playback() {
                 Command::Pause
@@ -67,8 +83,10 @@ impl Worker {
             | Command::Next
             | Command::Previous
             | Command::Seek(_)
+            | Command::PlayLyric { .. }
             | Command::Repeat(_)) => self.playback_command(command)?,
             command @ (Command::Configure { .. }
+            | Command::ConfigureAt { .. }
             | Command::ShuffleAll { .. }
             | Command::Shuffle { .. }
             | Command::Reorder { .. }
@@ -89,6 +107,7 @@ impl Worker {
             | Command::SetFavorite { .. }
             | Command::AddToList(..)
             | Command::RemoveFromList(..)
+            | Command::UndoListEdit(_)
             | Command::CreateList(..)
             | Command::RenameList(..)
             | Command::DeleteList(_)
@@ -99,6 +118,9 @@ impl Worker {
             | Command::Reveal(_)
             | Command::Share(..)) => self.library_command(command)?,
         };
+        if let (Some(seconds), Action::Load(ticket)) = (initial_seek, action) {
+            self.seek = Some((ticket.entry.id, seconds));
+        }
         self.action(action);
         if structural && !keep_undo {
             self.undo = None;
@@ -176,6 +198,23 @@ impl Worker {
                     .map(|entry| (entry.id, seconds.max(0.0)));
                 Action::None
             }
+            Command::PlayLyric {
+                occurrence,
+                seconds,
+            } => {
+                if self
+                    .session
+                    .queue()
+                    .current()
+                    .is_some_and(|entry| entry.id == occurrence)
+                {
+                    self.seek = Some((occurrence, seconds));
+                    self.message = self.empty.clone();
+                    self.session.play()
+                } else {
+                    Action::None
+                }
+            }
             Command::Repeat(mode) => {
                 self.session.set_repeat(mode);
                 Action::None
@@ -209,7 +248,9 @@ impl Worker {
                         self.session.select(entry.id, autoplay)
                     })
             }
-            Command::ShuffleAll { .. } => unreachable!("translated to Configure on the worker"),
+            Command::ShuffleAll { .. } | Command::ConfigureAt { .. } => {
+                unreachable!("translated to Configure on the worker")
+            }
             Command::Shuffle { enabled, seed } => {
                 self.session.set_shuffle(enabled, seed);
                 *structural = true;
@@ -239,6 +280,7 @@ impl Worker {
                     self.session.append(*song);
                 }
                 *structural = true;
+                self.toast = Some((self.revision, Arc::from("Added to queue"), false));
                 Action::None
             }
             Command::InsertNext(songs) => {
@@ -253,6 +295,7 @@ impl Worker {
                     self.session.reorder(&moved, after.min(count));
                 }
                 *structural = true;
+                self.toast = Some((self.revision, Arc::from("Plays next"), false));
                 Action::None
             }
             Command::ClearUpcoming => {
@@ -366,8 +409,10 @@ impl Worker {
                     Ok(pinned) => {
                         if pinned {
                             self.request_copies();
+                            self.queue_pinned_lyrics(&songs);
                         } else {
                             self.transfers.forget(&songs);
+                            self.forget_pinned_lyrics(&songs);
                         }
                         self.dirty_catalog();
                         self.message = self.empty.clone();
@@ -395,13 +440,45 @@ impl Worker {
                 }
                 Action::None
             }
-            Command::AddToList(list, songs) => {
-                let result = self.library.add_to_list(list, &songs);
-                self.list_result(result, "add to the list", "Added to the list.")
-            }
-            Command::RemoveFromList(list, songs) => {
-                let result = self.library.remove_from_list(list, &songs);
-                self.list_result(result, "remove from the list", "")
+            Command::AddToList(list, songs) => self.edit_list(list, &songs, true),
+            Command::RemoveFromList(list, songs) => self.edit_list(list, &songs, false),
+            Command::UndoListEdit(revision) => {
+                if self
+                    .toast
+                    .as_ref()
+                    .is_some_and(|(id, _, undo)| *id == revision && *undo)
+                    && self.list_undo.as_ref().is_some_and(|undo| undo.revision == revision)
+                    && let Some(undo) = self.list_undo.take()
+                {
+                    use super::worker::ListEdit;
+                    let repo = &mut self.library.repository;
+                    let result = match undo.edit {
+                        ListEdit::Membership {
+                            list,
+                            before,
+                            after,
+                        } => repo
+                            .undo_playlist_membership(list, &after, &before)
+                            .map(|()| 0),
+                        ListEdit::Delete(list) => repo.restore_deleted_playlist(list),
+                    }
+                    .map_err(io::Error::other);
+                    self.toast = match &result {
+                        Ok(missing @ 1..) => Some((
+                            self.revision,
+                            Arc::from(if *missing == 1 {
+                                "List restored. 1 song is no longer available.".to_owned()
+                            } else {
+                                format!("List restored. {missing} songs are no longer available.")
+                            }),
+                            false,
+                        )),
+                        _ => None,
+                    };
+                    self.list_result(result.map(drop), "undo the list change", "")
+                } else {
+                    Action::None
+                }
             }
             Command::CreateList(name, songs) => {
                 let result = self.library.create_list(name.as_str(), &songs, now());
@@ -412,16 +489,25 @@ impl Worker {
                 self.list_result(result, "rename the list", "")
             }
             Command::DeleteList(list) => {
-                let result = self.library.delete_list(list);
-                if result.is_ok()
-                    && matches!(&*self.context, PlaybackContext::Playlist { id, .. } if *id == list)
-                {
+                let removed = match self.library.repository.delete_playlist_with_undo(list) {
+                    Ok(removed) => removed,
+                    Err(error) => {
+                        return Ok(self.list_result(
+                            Err(io::Error::other(error)),
+                            "delete the list",
+                            "",
+                        ));
+                    }
+                };
+                let text = format!("Deleted “{}”", lw_ui::clip(&removed.name));
+                self.show_list_undo(super::worker::ListEdit::Delete(removed), text);
+                if matches!(&*self.context, PlaybackContext::Playlist { id, .. } if *id == list) {
                     // Playback keeps running; only its origin label falls back, as for an unknown context.
                     self.context = Arc::new(PlaybackContext::Library);
                     self.saved.context_data = None;
                     self.library.save_player_state(&self.saved)?;
                 }
-                self.list_result(result, "delete the list", "")
+                self.list_result(Ok(()), "delete the list", "")
             }
             Command::ReorderList(list, order) => {
                 let result = self.library.reorder_list(list, &order);
@@ -477,6 +563,57 @@ impl Worker {
             _ => unreachable!("command family dispatched above"),
         })
     }
+    fn edit_list(&mut self, list: i64, songs: &[i64], add: bool) -> Action {
+        use super::worker::ListEdit;
+        let result = self
+            .library
+            .repository
+            .edit_playlist_membership(list, songs, add)
+            .map_err(io::Error::other);
+        match result {
+            Ok((_, before, after)) if before == after => {
+                self.toast = Some((
+                    self.revision,
+                    Arc::from(if add {
+                        "Already in the list"
+                    } else {
+                        "Already removed from the list"
+                    }),
+                    false,
+                ));
+                Action::None
+            }
+            Ok((name, before, after)) => {
+                let count = before.len().abs_diff(after.len());
+                let name = lw_ui::clip(&name);
+                let text = if add {
+                    format!("Added {count} to “{name}”")
+                } else {
+                    format!("Removed {count} from “{name}”")
+                };
+                self.show_list_undo(
+                    ListEdit::Membership {
+                        list,
+                        before,
+                        after,
+                    },
+                    text,
+                );
+                self.list_result(Ok(()), "change the list", "")
+            }
+            Err(error) => self.list_result(Err(error), "change the list", ""),
+        }
+    }
+
+    fn show_list_undo(&mut self, edit: super::worker::ListEdit, text: String) {
+        self.list_undo = Some(super::worker::ListUndo {
+            revision: self.revision,
+            edit,
+            created: std::time::Instant::now(),
+        });
+        self.toast = Some((self.revision, Arc::from(text), true));
+    }
+
     fn list_result(&mut self, result: io::Result<()>, what: &str, done: &str) -> Action {
         match result {
             Ok(()) => {

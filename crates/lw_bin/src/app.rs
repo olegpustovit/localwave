@@ -24,6 +24,7 @@ use pxui::{FontData, FrameIn, Platform, Ui, UiDesc};
 mod actions;
 mod frame_reasons;
 mod input;
+mod reference_capture;
 
 fn graphics_error(ui: &Ui, error: pxui::Error) -> String {
     if matches!(error, pxui::Error::Host(_)) {
@@ -107,6 +108,8 @@ pub(crate) struct App {
     /// Reference-golden mode: (last draw count, time it changed, READY printed).
     reference: Option<(usize, f64, bool)>,
     reference_capture: Option<std::path::PathBuf>,
+    reference_canvas: Option<(i64, i64, i64)>,
+    reference_startup: Option<f64>,
     /// Reference overlay screen still to open once the page below it has drawn.
     reference_overlay: Option<String>,
     /// The folder golden asked the FilesWorker for its directory: the capture waits until the directory has arrived.
@@ -116,10 +119,13 @@ pub(crate) struct App {
     /// Reference position still to seek to once the prepared item reports its duration.
     reference_seek: Option<f64>,
     pub(super) shell_state: lw_ui::ShellState,
+    restored_searches: bool,
     command_error: Option<&'static str>,
     error_revision: u64,
     folder_picker: Option<(i64, events::FolderPurpose)>,
     audio_picker: Option<(i64, i64)>,
+    lyrics_picker: Option<(i64, i64)>,
+    lyrics_requested: Option<i64>,
     pending_source_picker: Option<(bool, u64)>,
     file_drop: events::FileDrop,
     files_catalog_revision: u64,
@@ -136,6 +142,7 @@ pub(super) fn open(
     trace_frames: bool,
     reference: Option<String>,
     reference_capture: Option<std::path::PathBuf>,
+    reference_canvas: Option<(i64, i64, i64)>,
 ) -> Result<Box<App>, String> {
     if cfg!(not(target_os = "macos")) && workload.is_some() {
         return Err("The signed 1440x872 performance matrix requires the macOS host".into());
@@ -168,18 +175,22 @@ pub(super) fn open(
             0
         };
         // LOCALWAVE_REFERENCE_MOBILE=1 (goldens only) opens the 390x778 compact canvas.
-        let (width, height) =
-            if reference.is_some() && std::env::var_os("LOCALWAVE_REFERENCE_MOBILE").is_some() {
-                (390, 778)
-            } else {
-                (1440, 872)
-            };
+        let (width, height) = if let Some((width, height, _)) = reference_canvas {
+            (width, height)
+        } else if reference.is_some() && std::env::var_os("LOCALWAVE_REFERENCE_MOBILE").is_some() {
+            (390, 778)
+        } else {
+            workload.map_or((1440, 872), perf::Workload::extent)
+        };
         window.resize(width, height + extra)?;
         chrome
     };
     #[cfg(target_os = "linux")]
     // LOCALWAVE_REFERENCE_MOBILE=1 (goldens only) opens the 390x778 compact canvas.
-    if reference.is_some() && std::env::var_os("LOCALWAVE_REFERENCE_MOBILE").is_some() {
+    if reference_canvas.is_none()
+        && reference.is_some()
+        && std::env::var_os("LOCALWAVE_REFERENCE_MOBILE").is_some()
+    {
         window.resize(390, 778)?;
     }
     #[cfg(not(target_os = "ios"))]
@@ -324,6 +335,11 @@ pub(super) fn open(
     let smoke_finished = false;
     let reference_state = reference.as_ref().map(|_| (0, window.time(), false));
     let mut shell_state = lw_ui::ShellState::default();
+    let startup_searches = player.take_startup_searches();
+    let restored_searches = startup_searches.is_some();
+    if let Some(searches) = startup_searches {
+        shell_state.restore_recent_searches(searches);
+    }
     if let Some(version) = lw_apple_sys::preferences::bundle_version() {
         shell_state.set_app_version(version);
     }
@@ -373,6 +389,9 @@ pub(super) fn open(
         smoke_finished,
         reference: reference_state,
         reference_capture,
+        reference_canvas,
+        reference_startup: (reference_canvas.is_some() && reference::replay::startup())
+            .then(|| window.time()),
         reference_seek: reference
             .as_ref()
             .map(|_| reference::position())
@@ -387,10 +406,13 @@ pub(super) fn open(
             1
         },
         shell_state,
+        restored_searches,
         command_error,
         error_revision,
         folder_picker,
         audio_picker,
+        lyrics_picker: None,
+        lyrics_requested: None,
         pending_source_picker,
         file_drop,
         files_catalog_revision,
@@ -438,6 +460,7 @@ impl App {
             frames,
             draws,
             repaint,
+            reference_canvas,
             revision,
             smoke,
             shell_state,
@@ -468,6 +491,8 @@ impl App {
         }
         let mut intent = None;
         let status = player.status();
+        shell_state.confirm_skip(status.processed_command, status.current);
+        shell_state.confirm_sidebar(status.processed_command);
         frame.require_waveform(status.waveform.is_some())?;
         let mut settings = status.settings;
         if let Some((_, accent)) = soak.as_ref().and_then(perf::soak::Run::theme) {
@@ -489,7 +514,16 @@ impl App {
             context: lw_ui::clip(status.context.title()),
             queue_from: lw_ui::clip(&status.queue_from),
             message: lw_ui::clip((*command_error).unwrap_or(&status.message)),
+            toast: status
+                .toast
+                .as_ref()
+                .map(|(id, text, undo)| (*id, lw_ui::clip(text), *undo)),
             playing: status.wants_playback,
+            waiting: status.wants_playback
+                && matches!(
+                    status.phase,
+                    lw_core::playback::Phase::Loading | lw_core::playback::Phase::Buffering
+                ),
             initialized: status.initialized,
             current_id: status.current.map(|entry| entry.song_id),
             artist: lw_ui::clip(&status.artist),
@@ -533,11 +567,17 @@ impl App {
         if perf.is_none() && soak.is_none() {
             accessibility.frame(ui, input.wire.surface);
         }
+        if reference_canvas.is_some() {
+            ui.set_a11y(true);
+        }
+        shell_state.begin_cover_frame(catalog, view.current_id);
+        shell_state.phone_player_input(events, input.wire.width);
         ui.frame(&input, &mut |ui| {
             lw_ui::shell(ui, &view, position, catalog, shell_state, &mut intent)
         })
         .map_err(|code| format!("Frame failed ({code})"))?;
         shell_state.capture_scroll(ui);
+        files.prioritize_covers(shell_state.cover_priority(catalog));
         frame.check_intent(&intent, &status.settings)?;
         let mut image_requests = lw_ui::artwork::Request::default();
         graphics.images().requests(Some(ui), &mut image_requests);
@@ -576,7 +616,7 @@ impl App {
             }
             .map_err(|error| graphics_error(ui, error))?;
             frame.finish_frame(ui, draw_cpu, graphics.acquire_wall())?;
-            frame.audit(ui, artwork, player);
+            frame.audit(ui, artwork, player, shell_state)?;
             if drawn {
                 (*draws) += 1;
                 if replay.is_some()
@@ -618,6 +658,17 @@ impl App {
                 .top_inset;
         }
         Ok(true)
+    }
+
+    fn update_shell_inset(&mut self) {
+        let native = self.top_inset as f32;
+        let width = self.extent.logical.0 as f32;
+        let top = if cfg!(target_os = "ios") || lw_ui::compact_width(width) {
+            native
+        } else {
+            native.max(32.0)
+        };
+        self.shell_state.set_window_inset(top);
     }
 }
 
@@ -683,7 +734,7 @@ impl App {
                     .as_ref()
                     .is_some_and(|graphics| graphics.needs_present())
             {
-                self.shell_state.set_window_inset(self.top_inset as f32);
+                self.update_shell_inset();
                 self.events.clear();
                 let now = window.time();
                 let mut frame = perf::Frame::new(self.frames, self.trace_frames);
@@ -777,9 +828,35 @@ impl App {
                 self.shell_state.refresh(previous, next)
             })
             .map_err(|error| error.to_string())?;
+        let extent = window.extent().logical;
+        let lyric_song = self
+            .shell_state
+            .lyrics_visible(extent.0 as f32, extent.1 as f32)
+            .then(|| self.player.status().current.map(|entry| entry.song_id))
+            .flatten();
+        if self.lyrics_requested != lyric_song {
+            if let Some(song) = lyric_song
+                && !self.player.catalog().discovery.lyrics.contains_key(&song)
+            {
+                let _ = self.player.request_lyrics(song, false);
+            }
+            self.lyrics_requested = lyric_song;
+        }
+        if !self.restored_searches && self.player.status().initialized {
+            self.restored_searches = true;
+            if let Some(searches) = self.player.take_startup_searches() {
+                self.shell_state.restore_recent_searches(searches);
+                player_changed = true;
+            }
+        }
         // The controller adopts upgraded sources before publishing its initial catalog.
-        if !initialized && self.player.status().initialized && self._fixture.0.is_none() {
-            self.files.sync_servers();
+        if !initialized && self.player.status().initialized {
+            if !self.reference_directory && self.files.snapshot().account.is_none() {
+                let _ = self.files.request(lw_ui::files::Request::Roots);
+            }
+            if self._fixture.0.is_none() {
+                self.files.sync_servers();
+            }
         }
         // Kept/availability labels come from the FilesWorker; re-read them when songs or pins change.
         // A Roots refresh would replace the reference capture's pending Browse in the worker inbox.
@@ -799,6 +876,7 @@ impl App {
             let _ = self.files.request(request);
         }
         let banner_before = self.files.snapshot().banner_text().is_some();
+        let unreachable_before = self.files.snapshot().unreachable_server;
         let files_polled = self.files.poll();
         let banner_after = self.files.snapshot().banner_text().is_some();
         let files_changed = files_redraw_needed(
@@ -807,8 +885,8 @@ impl App {
             self.shell_state.source_menu_open(),
             banner_before,
             banner_after,
-        );
-        let now = window.time();
+        ) || unreachable_before != self.files.snapshot().unreachable_server;
+        let now = self.reference_startup.unwrap_or_else(|| window.time());
         match actions::ready_source_picker(
             &mut self.pending_source_picker,
             self.files.snapshot().account,
@@ -895,6 +973,11 @@ impl App {
         frame.artwork_updated = artwork_updated;
         frame.input(&self.ui, &mut self.events)?;
         frame.state_input(&mut self.shell_state);
+        if let Some(intent) = frame.motion_action()
+            && let Some(schedule) = self.intent(intent, window, now, 0.0)?
+        {
+            return Ok(schedule);
+        }
         let next_shown = self.player.status().shown();
         if player_changed
             && !catalog_changed
@@ -916,7 +999,7 @@ impl App {
             ));
         }
         let resized = self.update_extent(window)?;
-        self.shell_state.set_window_inset(self.top_inset as f32);
+        self.update_shell_inset();
         frame.require_extent(self.extent)?;
         self.first |= self
             .graphics_slot
@@ -1005,11 +1088,15 @@ impl App {
             #[cfg(target_os = "ios")]
             let intent = {
                 let back = self.shell_state.ios_back(&self.ui, self.files.snapshot());
+                let native_back = !self
+                    .shell_state
+                    .ios_interactive_back(&self.ui, self.files.snapshot())
+                    && back.is_some();
                 pxui_sdl::ios::set_navigation(pxui_sdl::ios::Navigation {
                     scroll_to_top: self.shell_state.can_scroll_to_top(&self.ui),
-                    edge_back: back.is_some(),
+                    edge_back: native_back,
                 });
-                intent.or(back.filter(|_| navigation.edge_back))
+                intent.or(back.filter(|_| native_back && navigation.edge_back))
             };
             if let Some(intent) = intent
                 && let Some(schedule) = self.intent(intent, window, now, duration)?
@@ -1127,7 +1214,11 @@ impl App {
             let screen = self.reference_overlay.take().unwrap_or_default();
             self.reference_directory = screen == "folder";
             reference::route(self, &screen, true)?;
+            self.intent_pending_build = true;
             self.repaint = Some(now);
+            if let Some((_, changed, _)) = &mut self.reference {
+                *changed = observed_at;
+            }
         }
         if self.reference_seek.is_some() && self.player.status().duration > 0.0 {
             let at = self.reference_seek.take().unwrap_or_default();
@@ -1136,53 +1227,44 @@ impl App {
                 .map_err(|error| error.to_string())?;
             self.repaint = Some(now);
         }
+        let mut reference_ready = false;
         if let Some((draws, changed, printed)) = &mut self.reference {
-            if *draws != self.draws {
+            if !*printed
+                && self.reference_startup.is_some()
+                && self.draws > 0
+                && self
+                    .reference_canvas
+                    .is_some_and(|(_, _, scale)| self.ui.density() == scale as f32)
+            {
+                *printed = true;
+                reference_ready = true;
+            } else if *draws != self.draws {
                 (*draws, *changed) = (self.draws, observed_at);
             } else if !*printed
+                && self.reference_startup.is_none()
                 && self.draws > 0
                 && observed_at >= *changed + 2.0
                 && self.reference_overlay.is_none()
                 && (!self.reference_directory || self.files.snapshot().directory.is_some())
             {
                 *printed = true;
-                if let Some(path) = &self.reference_capture {
-                    let (w, h) = self.extent.logical;
-                    if self.extent.drawable != (w, h) || self.ui.density() != 1.0 {
-                        return Err(
-                            "Reference capture requires a 1× drawable and UI density".into()
-                        );
-                    }
-                    let graphics = self
-                        .graphics_slot
-                        .as_mut()
-                        .ok_or("App graphics have already closed")?;
-                    let (width, height, pixels) = graphics
-                        .screenshot(window, &self.ui)
-                        .map_err(|error| graphics_error(&self.ui, error))?;
-                    if (i64::from(width), i64::from(height)) != (w, h) {
-                        return Err(format!(
-                            "Reference drawable {width}x{height} does not match the {w}x{h} point canvas"
-                        ));
-                    }
-                    let png = reference::capture_png(
-                        (width, height, &pixels),
-                        self.top_inset.ceil() as u32,
-                    )?;
-                    std::fs::write(path, png)
-                        .map_err(|error| format!("Could not write {}: {error}", path.display()))?;
-                    println!(
-                        "LOCALWAVE_REFERENCE_CAPTURED={width}x{height} ui_density=1 drawable_scale=1"
-                    );
-                }
-                println!(
-                    "LOCALWAVE_REFERENCE_READY={}x{} inset={}",
-                    self.extent.logical.0,
-                    self.extent.logical.1,
-                    self.top_inset.ceil()
-                );
+                reference_ready = true;
             }
             settle = (!*printed).then_some(*changed + 2.0);
+        }
+        if reference_ready {
+            if let Some(path) = self.reference_capture.clone() {
+                self.capture_reference(window, &path, now)?;
+                if self.reference_canvas.is_some() {
+                    return Ok(Schedule::Exit);
+                }
+            }
+            println!(
+                "LOCALWAVE_REFERENCE_READY={}x{} inset={}",
+                self.extent.logical.0,
+                self.extent.logical.1,
+                self.top_inset.ceil()
+            );
         }
         let deadline = if self.smoke {
             let deadline = self.smoke_check.deadline();

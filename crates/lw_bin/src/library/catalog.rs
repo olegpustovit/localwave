@@ -15,15 +15,37 @@ use super::LibraryWorker;
 use lw_apple_sys::collation::Key;
 use lw_core::{LibraryRepository, context::PlaybackContext};
 use lw_ui::browse::{Request, Scope, Sort};
-use lw_ui::catalog::{AlbumFolder, Catalog, SourceRow};
+use lw_ui::catalog::{AlbumFolder, Catalog, Library, SourceRow};
 use lw_ui::files::Location;
 use std::cmp::Ordering;
 use std::io;
 
-fn load(repository: &LibraryRepository, count: usize, identity: i64) -> lw_sqlite::Result<Catalog> {
+fn load(
+    worker: &LibraryWorker,
+    repository: &LibraryRepository,
+    count: usize,
+    identity: i64,
+    history: impl FnMut(i64) -> (i64, Option<f64>),
+) -> lw_sqlite::Result<Catalog> {
     let mut songs = repository.search_songs("", count, 0)?;
     // Swift lists the library in insertion order (`insertionSongs`, and its id-order hydration of the page); dates order only Recently added
     songs.sort_by_key(|song| song.id);
+    let mut existing_covers = std::collections::HashMap::new();
+    for song in &mut songs {
+        if let Some(path) = song.cover_art_path.as_ref()
+            && !*existing_covers.entry(path.clone()).or_insert_with(|| {
+                let file = std::path::Path::new(path);
+                if file.is_absolute() {
+                    file.is_file()
+                } else {
+                    lw_core::file_access::source_file(&worker.paths.documents, path)
+                        .is_ok_and(|file| file.is_file())
+                }
+            })
+        {
+            song.cover_art_path = None;
+        }
+    }
     let user = repository.user(identity)?;
     let sources = user
         .as_ref()
@@ -46,7 +68,38 @@ fn load(repository: &LibraryRepository, count: usize, identity: i64) -> lw_sqlit
             ))
         })
         .collect();
-    let mut catalog = Catalog::with_blocked(songs, &blocked);
+    let server_sources: std::collections::HashSet<_> = sources
+        .iter()
+        .filter_map(|source| {
+            (source.source_type.as_deref() == Some("subsonic")).then_some(source.id?)
+        })
+        .collect();
+    let sources_by_id = sources
+        .iter()
+        .filter_map(|source| Some((source.id?, Some(source.clone()))))
+        .collect();
+    let mut grants = std::collections::HashMap::new();
+    let on_device = songs
+        .iter()
+        .filter_map(|song| {
+            (super::find::availability(worker, song, &sources_by_id, &mut grants)
+                == lw_core::FileAvailability::OnDevice)
+                .then_some(song.id?)
+        })
+        .collect();
+    let lyrics = repository
+        .discovery_lyrics()?
+        .into_iter()
+        .map(|(id, lyrics)| (id, std::sync::Arc::new(lyrics)))
+        .collect();
+    let mut catalog = Catalog::with_library(Library::with_discovery(
+        songs,
+        &blocked,
+        repository.discovery_credits()?,
+        lyrics,
+        Some(&on_device),
+        history,
+    ));
     let source_count = user
         .as_ref()
         .map(|user| repository.source_count(user.id))
@@ -54,6 +107,32 @@ fn load(repository: &LibraryRepository, count: usize, identity: i64) -> lw_sqlit
         .unwrap_or(0);
     let library = std::sync::Arc::make_mut(&mut catalog.library);
     library.set_source_count(source_count);
+    std::sync::Arc::make_mut(&mut library.discovery).lyrics_sources =
+        repository.discovery_lyric_sources()?;
+    let cover_keys: Vec<_> = library
+        .albums
+        .iter()
+        .map(|album| {
+            album
+                .rows
+                .iter()
+                .filter_map(|row| {
+                    let row = library.row(*row);
+                    let source = row
+                        .source_id
+                        .filter(|source| server_sources.contains(source))?;
+                    Some((row.id, source))
+                })
+                .min()
+        })
+        .collect();
+    for (release, key) in std::sync::Arc::make_mut(&mut library.discovery)
+        .releases
+        .iter_mut()
+        .zip(cover_keys)
+    {
+        release.remote_cover_song = key;
+    }
     if let Some(user) = user {
         let mut source_roots = std::collections::HashMap::new();
         for source in sources {
@@ -144,7 +223,15 @@ fn sort(catalog: &Catalog, rows: &mut [usize], column: Sort, ascending: bool) ->
     if column == Sort::Original {
         return Ok(());
     }
-    if column == Sort::Duration {
+    if column == Sort::AlphabeticalTitle {
+        rows.sort_by_cached_key(|&index| {
+            let row = catalog.row(index);
+            (lw_core::discovery::alphabetical_key(row.title), row.id)
+        });
+        if !ascending {
+            rows.reverse();
+        }
+    } else if column == Sort::Duration {
         rows.sort_unstable_by(|a, b| {
             let (a, b) = (catalog.row(*a), catalog.row(*b));
             match (a.seconds, b.seconds) {
@@ -170,6 +257,7 @@ fn sort(catalog: &Catalog, rows: &mut [usize], column: Sort, ascending: bool) ->
                 Sort::Title => row.title,
                 Sort::Artist => row.artist,
                 Sort::Album => row.album,
+                Sort::Format => row.format,
                 _ => unreachable!(),
             };
             keys.push((index, Key::new(value)?));
@@ -201,6 +289,17 @@ impl LibraryWorker {
         current: Option<&Catalog>,
         request: Option<Request>,
     ) -> io::Result<Catalog> {
+        self.catalog_view_cancellable(current, request, || false)
+    }
+
+    pub fn catalog_view_cancellable(
+        &self,
+        current: Option<&Catalog>,
+        request: Option<Request>,
+        cancelled: impl Fn() -> bool,
+    ) -> io::Result<Catalog> {
+        use super::find::check_browse;
+        check_browse(&cancelled)?;
         let command_query = request.and_then(|request| request.commands);
         let command_query_changed = current
             .and_then(|catalog| catalog.commands.as_ref().map(|commands| commands.query))
@@ -221,6 +320,10 @@ impl LibraryWorker {
             .as_deref()
             .map_or(-1, lw_core::hash_string);
         let history = self.playback_history();
+        let record = |id| {
+            let record = history.get(id);
+            (record.plays, record.last_played)
+        };
         let (mut catalog, mut rows, candidates, command_candidates) = self
             .repository
             .read_snapshot(|repository| {
@@ -231,8 +334,12 @@ impl LibraryWorker {
                     catalog.source_version == Some(version)
                         && catalog.source_identity == Some(identity)
                 }) {
-                    Some(catalog) => catalog.clone(),
-                    None => load(repository, count, identity)?,
+                    Some(catalog) => {
+                        let mut catalog = catalog.clone();
+                        catalog.prepare_discovery_history(record);
+                        catalog
+                    }
+                    None => load(self, repository, count, identity, record)?,
                 };
                 catalog.source_version = Some(version);
                 catalog.source_identity = Some(identity);
@@ -243,7 +350,16 @@ impl LibraryWorker {
                     &mut |id| pins.pinned(id),
                     self.preferences.cache_protection().limit_bytes() >> 30,
                 );
+                let same_library = current.is_some_and(|previous| {
+                    std::sync::Arc::ptr_eq(&previous.library, &catalog.library)
+                });
+                if !same_library {
+                    catalog.last_find = None;
+                } else if let Some(view) = catalog.view.as_ref().filter(|view| view.request.scope == Scope::Find) {
+                    catalog.last_find = Some(view.clone());
+                }
                 let keep_view = command_query_changed
+                    && same_library
                     && request.is_some_and(|request| {
                         catalog
                             .view
@@ -258,7 +374,11 @@ impl LibraryWorker {
                 let rows = match request.map(|request| request.scope) {
                     _ if keep_view => None,
                     Some(Scope::Find) => {
-                        candidates = Some(find.as_ref().unwrap().prepare(repository, &catalog)?);
+                        candidates = Some(
+                            find.as_ref()
+                                .unwrap()
+                                .prepare(repository, &catalog, &cancelled)?,
+                        );
                         None
                     }
                     Some(Scope::Collection(key)) => catalog
@@ -269,11 +389,13 @@ impl LibraryWorker {
                 };
                 let command_candidates = commands
                     .as_ref()
-                    .map(|commands| commands.prepare(repository, &catalog))
+                    .filter(|_| !cancelled())
+                    .map(|commands| commands.prepare(repository, &catalog, &cancelled))
                     .transpose()?;
                 Ok((catalog, rows, candidates, command_candidates))
             })
             .map_err(io::Error::other)?;
+        check_browse(&cancelled)?;
         if catalog.artist_table.is_none() {
             let pins = self.preferences.import_snapshot();
             catalog.prepare_pins(&mut |id| pins.pinned(id));
@@ -282,7 +404,7 @@ impl LibraryWorker {
                 .map_err(io::Error::other)?;
         }
         let summary = if let (Some(find), Some(candidates)) = (find, candidates) {
-            let found = find.finish(self, &catalog, candidates);
+            let found = find.finish(self, &catalog, candidates, &cancelled)?;
             rows = Some(found.rows);
             Some(found.summary)
         } else {
@@ -299,9 +421,10 @@ impl LibraryWorker {
         }
         if let (Some(commands), Some(prepared)) = (commands, command_candidates) {
             catalog.commands = Some(std::sync::Arc::new(
-                commands.finish(self, &catalog, prepared),
+                commands.finish(self, &catalog, prepared, &cancelled)?,
             ));
         }
+        check_browse(&cancelled)?;
         Ok(catalog)
     }
 }
@@ -381,7 +504,11 @@ mod tests {
                 &[lw_sqlite::Value::Integer(ids[0])],
             )
             .unwrap();
+        worker.preferences.record_playback(ids[0], 100.0).unwrap();
         let catalog = worker.catalog().unwrap();
+        let played_row = catalog.row_index(ids[0]).unwrap();
+        assert_eq!(catalog.discovery.play_counts[played_row], 1);
+        assert_eq!(catalog.discovery.artists[0].last_played, Some(100.0));
         let mut stale_identity = catalog.clone();
         stale_identity.source_identity = Some(i64::MAX);
         let refreshed_identity = worker.catalog_view(Some(&stale_identity), None).unwrap();
@@ -440,13 +567,24 @@ mod tests {
             "Find retains library order and deduplicates FTS matches"
         );
         assert!(Arc::ptr_eq(&catalog.library, &prepared.library));
+        let detail = worker.catalog_view(Some(&prepared), None).unwrap();
+        let cached = detail.last_find.as_ref().unwrap();
+        assert!(Arc::ptr_eq(cached, prepared.view.as_ref().unwrap()));
+        let mut shell = lw_ui::ShellState::default();
+        shell.apply(lw_ui::Intent::Navigate(Route::Find));
+        shell.apply(lw_ui::Intent::SearchResults(find.query));
+        shell.sort = find.sort;
+        shell.ascending = find.ascending;
+        assert_eq!(&*shell.collection(&detail).unwrap().ids, [ids[0], ids[1]]);
+        shell.apply(lw_ui::Intent::Search(Query::new("moved").unwrap()));
+        assert!(shell.collection(&detail).is_none());
         let mut writer = LibraryRepository::open(database.to_str().unwrap()).unwrap();
         let mut changed = writer.get_song(ids[1]).unwrap().unwrap();
         changed.title = "Moved title".into();
         writer.upsert_song(&changed, 10.0).unwrap();
         let current = worker
             .catalog_view(
-                Some(&prepared),
+                Some(&detail),
                 Some(Request {
                     query: Query::new("moved").unwrap(),
                     ..find
@@ -454,6 +592,7 @@ mod tests {
             )
             .unwrap();
         assert!(!Arc::ptr_eq(&prepared.library, &current.library));
+        assert!(current.last_find.is_none());
         assert_eq!(&*current.collection(Route::Find).unwrap().ids, [ids[1]]);
         assert_eq!(
             current
@@ -467,5 +606,10 @@ mod tests {
             assert!(Arc::ptr_eq(&current.library, &view.library));
         }
         assert_eq!(mem_sys::local_alloc_count(), 0);
+        worker.preferences.record_playback(ids[0], 200.0).unwrap();
+        let refreshed = worker.catalog_view(Some(&current), None).unwrap();
+        assert_eq!(refreshed.discovery.play_counts[played_row], 2);
+        assert_eq!(refreshed.discovery.artists[0].last_played, Some(200.0));
+        assert_eq!(current.discovery.play_counts[played_row], 1);
     }
 }

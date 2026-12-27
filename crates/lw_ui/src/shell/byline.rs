@@ -118,6 +118,34 @@ pub(super) fn draw(
     });
 }
 
+/// The Now Playing byline uses the same prepared links as browser rows.
+pub(super) fn single(
+    ui: &mut Ui,
+    player: &PlayerView<'_>,
+    catalog: &Catalog,
+    width: f32,
+    style: Label,
+    show_album: bool,
+    intent: &mut Option<Intent>,
+) {
+    if let Some(row) = player.current_id.and_then(|id| catalog.row_index(id))
+        && credit_pieces(
+            ui,
+            catalog,
+            row,
+            width,
+            style.color(SECONDARY),
+            show_album.then_some((" — ", player.album)),
+            None,
+            true,
+            intent,
+        )
+    {
+        return;
+    }
+    draw(ui, player, catalog, width, intent);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -184,6 +212,13 @@ mod tests {
                 .find(|node| node.is_role(Role::Button) && ui.a11y_name_of(node) == value)
                 .unwrap()
         };
+        let artist_route = Route::Artist(
+            catalog
+                .artists
+                .iter()
+                .position(|artist| artist.title == player.artist)
+                .unwrap(),
+        );
         let artist = find(&ui, player.artist);
         let album = find(&ui, player.album);
         let dash = ui
@@ -203,7 +238,7 @@ mod tests {
                 frame.wire.scale = scale;
                 for width in [100.0, 279.0, 400.0] {
                     for (value, route) in [
-                        (player.artist, Route::Artist(0)),
+                        (player.artist, artist_route),
                         (player.album, Route::Album(0)),
                     ] {
                         let id = find(&ui, value).id;
@@ -281,4 +316,156 @@ mod tests {
             );
         }
     }
+}
+
+/// The prepared credit's text pieces fit on a single line, with a separate link for each artist.
+#[allow(clippy::too_many_arguments)]
+pub(in crate::shell) fn song_credits(
+    ui: &mut Ui,
+    catalog: &Catalog,
+    row: usize,
+    width: f32,
+    style: Label,
+    album: Option<&str>,
+    tow: &library_tow::Tow,
+    intent: &mut Option<Intent>,
+) -> bool {
+    credit_pieces(
+        ui,
+        catalog,
+        row,
+        width,
+        style,
+        album.map(|name| (" · ", name)),
+        Some(tow),
+        false,
+        intent,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn credit_pieces(
+    ui: &mut Ui,
+    catalog: &Catalog,
+    row: usize,
+    width: f32,
+    style: Label,
+    album: Option<(&str, &str)>,
+    tow: Option<&library_tow::Tow>,
+    underline: bool,
+    intent: &mut Option<Intent>,
+) -> bool {
+    let Some(credit) = catalog.song_credit_lines.get(row) else {
+        return false;
+    };
+    if credit.runs().next().is_none() {
+        return false;
+    }
+    let album_route = album.and_then(|_| catalog.byline_routes_at(row).map(|routes| routes[1]));
+    let mut remaining = width.max(0.0);
+    let line = ui.resolve(&style).line_height();
+    ui.stack(Node::stack().w_px(remaining).h_px(line), |ui| {
+        let runs = credit
+            .runs()
+            .map(|(text, artist)| (text, artist.map(Route::Artist)))
+            .chain(
+                album
+                    .into_iter()
+                    .flat_map(|(separator, album)| [(separator, None), (album, album_route)]),
+            );
+        let mut x = 0.0;
+        for (i, (text, route)) in runs.enumerate() {
+            if remaining <= 0.0 {
+                break;
+            }
+            if text.is_empty() {
+                continue;
+            }
+            let natural = ui
+                .text_service()
+                .width(text, style, None)
+                .unwrap_or(0.0)
+                .ceil();
+            let fit = natural.min(remaining);
+            let cell = ui.node(
+                Key::Id(i as i64),
+                Node::stack()
+                    .w_px(fit)
+                    .h_px(line)
+                    .at(x, 0.0)
+                    .flags(Flags::CLIP),
+            );
+            ui.within(&cell, &mut |ui| {
+                if let Some(route) = route {
+                    let target = ui.button_content(
+                        "credit",
+                        &pxui::Button::DEFAULT
+                            .variant(variant::ROW)
+                            .pad(Edges::ZERO)
+                            .look(&BARE)
+                            .size(Size::Px(fit), Size::Px(line))
+                            .name(text),
+                        |ui, state| {
+                            let label = style.w_px(fit).role(Role::Unknown);
+                            let label = if state.hovered {
+                                label.color(INK)
+                            } else {
+                                label
+                            };
+                            if underline {
+                                let content = ui.node(
+                                    "link-label",
+                                    Node::column().w_px(fit).h_px(line).look(if state.hovered {
+                                        INK_TEXT
+                                    } else {
+                                        SECONDARY_TEXT
+                                    }),
+                                );
+                                let ink = if state.hovered {
+                                    Rgba::token(INK)
+                                } else {
+                                    Rgba::token(SECONDARY).alpha(97)
+                                };
+                                let span = pxui::TextSpan::new(0, text.len() as u32).underline(ink);
+                                ui.text_line_box(&content, text, label.line_height(line), &[span])
+                                    .unwrap();
+                            } else {
+                                let ink = ui.view_of("ink", &crate::motion::always(), |ui| {
+                                    ui.label_at(
+                                        "text".into(),
+                                        Rect::new(0.0, 0.0, fit, line),
+                                        text,
+                                        label,
+                                    )
+                                    .unwrap();
+                                    ui.retain_palette_labels();
+                                    ui.retain_view_on_resize();
+                                });
+                                ui.set_node_layout(&ink, &Node::stack().w_px(fit).h_px(line));
+                                // The button already gives the credit its accessible name.
+                                ui.paint_only_view(&ink);
+                            }
+                        },
+                    );
+                    ui.set_role(&target.handle, Role::Link, pxui::A11yStates::ENABLED);
+                    if target.clicked {
+                        if let Some(tow) = tow
+                            && matches!(route, Route::Artist(_))
+                        {
+                            tow.capture_title(ui, route, &target.handle, ui.resolve(&style).size());
+                        }
+                        *intent = Some(Intent::Navigate(route));
+                    }
+                } else if underline {
+                    ui.label(text, style.w_px(fit));
+                } else {
+                    ui.label_at("ink".into(), Rect::new(0.0, 0.0, fit, line), text, style)
+                        .unwrap();
+                }
+            });
+            remaining -= fit;
+            x += fit;
+        }
+    });
+    true
 }

@@ -1,7 +1,7 @@
 use super::*;
 use lw_apple_sys::player::{Event, Prepared, Snapshot};
 use lw_core::player::Ticket;
-use lw_ui::browse::Request;
+use lw_ui::browse::{RecentSearches, Request};
 use std::collections::VecDeque;
 use std::io;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -111,6 +111,9 @@ pub(super) struct Inbox {
     pub(super) commands: VecDeque<Envelope>,
     pub(super) priority: Option<Envelope>,
     pub(super) browse: Option<(u64, Request)>,
+    pub(super) startup_searches: Option<RecentSearches>,
+    pub(super) pending_searches: Option<RecentSearches>,
+    pub(super) cleared_searches: bool,
     pub(super) events: VecDeque<Event>,
     pub(super) native: Snapshot,
     pub(super) dirty: bool,
@@ -120,12 +123,36 @@ pub(super) struct Inbox {
     /// Finished transfers by song.
     pub(super) transfers: Vec<(i64, io::Result<crate::library::StreamCacheCopy>)>,
     pub(super) transfer_progress: bool,
+    pub(super) lyrics_request: Option<super::lyrics::Request>,
+    pub(super) lyrics_import: Option<super::lyrics::Request>,
+    pub(super) lyrics_completion: Option<super::lyrics::Completion>,
     pub(super) status: Status,
     pub(super) closed: bool,
     pub(super) stop_requested: bool,
     pub(super) stopped: bool,
 }
+pub(super) fn merge_searches(recent: &mut RecentSearches, saved: &RecentSearches) {
+    for &query in saved.iter().take_while(|query| !query.as_str().is_empty()) {
+        if !recent.contains(&query)
+            && let Some(slot) = recent.iter_mut().find(|query| query.as_str().is_empty())
+        {
+            *slot = query;
+        }
+    }
+}
+
 impl Inbox {
+    pub(super) fn record_searches(&mut self, mut searches: RecentSearches, clear: bool) {
+        if let Some(startup) = &mut self.startup_searches {
+            if !clear {
+                merge_searches(&mut searches, startup);
+            }
+            *startup = searches;
+        }
+        self.cleared_searches |= clear;
+        self.pending_searches = Some(searches);
+    }
+
     fn take_catalog(
         &mut self,
         current: &Arc<lw_ui::catalog::Catalog>,
@@ -181,16 +208,34 @@ pub(super) struct Shared {
     pub(super) changed: Condvar,
     pub(super) cancelled: AtomicBool,
     pub(super) waveform_cancelled: AtomicBool,
+    #[cfg(debug_assertions)]
+    pub(super) reference_hold_preparation: AtomicBool,
     pub(super) preparation: AtomicU64,
+    pub(super) browse_revision: AtomicU64,
     pub(super) wake: extern "C" fn(),
 }
 
 impl Shared {
     /// Worker only: large remaps and superseded deliveries are prepared/dropped outside the lock.
     pub(super) fn publish_catalog(&self, catalog: &lw_ui::catalog::Catalog) {
+        self.publish_catalog_for_browse(catalog, None);
+    }
+
+    pub(super) fn publish_catalog_for_browse(
+        &self,
+        catalog: &lw_ui::catalog::Catalog,
+        revision: Option<u64>,
+    ) -> bool {
+        let cancelled = || {
+            revision
+                .is_some_and(|revision| self.browse_revision.load(Ordering::Relaxed) != revision)
+        };
         loop {
             let (base, remap) = {
                 let inbox = self.inbox.lock().unwrap();
+                if cancelled() {
+                    return false;
+                }
                 let base = inbox.presented_catalog.clone();
                 let remap = inbox
                     .catalog
@@ -208,6 +253,9 @@ impl Shared {
             }
             let next = Arc::new(next);
             let mut inbox = self.inbox.lock().unwrap();
+            if cancelled() {
+                return false;
+            }
             if !base.same_page(&inbox.presented_catalog) {
                 drop(inbox);
                 continue;
@@ -218,7 +266,7 @@ impl Shared {
             drop(inbox);
             drop(previous);
             (self.wake)();
-            return;
+            return true;
         }
     }
     pub(super) fn begin_background(&self, preparation: u64, token: u64) -> bool {

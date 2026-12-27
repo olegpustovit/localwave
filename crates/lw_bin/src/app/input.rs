@@ -21,6 +21,8 @@ impl App {
             shell_state,
             folder_picker,
             audio_picker,
+            lyrics_picker,
+            player,
             ..
         } = self;
         for event in &mut *events {
@@ -87,6 +89,26 @@ impl App {
                 Err(message) => Some(message),
             };
             (*error_revision) += 1;
+        }
+        if let Some((id, _)) = *lyrics_picker
+            && let Some(selection) = events::audio_selection(lyrics_picker, events)
+        {
+            *command_error = match selection {
+                Ok(None) => None,
+                Ok(Some((song, paths))) if paths.len() == 1 => window
+                    .take_dialog_selection(id)
+                    .map_err(std::io::Error::other)
+                    .and_then(|mut grants| {
+                        if grants.len() != 1 || grants[0].path() != paths[0] {
+                            return Err(std::io::ErrorKind::InvalidInput.into());
+                        }
+                        player.import_lyrics_file(song, grants.pop().unwrap())
+                    })
+                    .err()
+                    .map(|_| "Could not open this lyrics file."),
+                _ => Some("Choose one LRC or plain text file."),
+            };
+            *error_revision += 1;
         }
         Ok(())
     }

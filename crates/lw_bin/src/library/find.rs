@@ -65,16 +65,18 @@ impl Find {
         &self,
         repository: &LibraryRepository,
         catalog: &Catalog,
+        cancelled: &impl Fn() -> bool,
     ) -> lw_sqlite::Result<Candidates> {
-        self.prepare_ordered(repository, catalog, false)
+        self.prepare_ordered(repository, catalog, false, cancelled)
     }
 
     pub fn prepare_ranked(
         &self,
         repository: &LibraryRepository,
         catalog: &Catalog,
+        cancelled: &impl Fn() -> bool,
     ) -> lw_sqlite::Result<Candidates> {
-        self.prepare_ordered(repository, catalog, true)
+        self.prepare_ordered(repository, catalog, true, cancelled)
     }
 
     fn prepare_ordered(
@@ -82,9 +84,10 @@ impl Find {
         repository: &LibraryRepository,
         catalog: &Catalog,
         ranked: bool,
+        cancelled: &impl Fn() -> bool,
     ) -> lw_sqlite::Result<Candidates> {
         let mut out = Candidates::default();
-        if self.empty {
+        if self.empty || cancelled() {
             return Ok(out);
         }
         if let Some(user) = catalog
@@ -114,6 +117,9 @@ impl Find {
         } else {
             Some(repository.matching_song_ids(self.query.text())?)
         };
+        if cancelled() {
+            return Ok(out);
+        }
         let order = if ranked {
             matching.as_ref().map(|ids| {
                 ids.iter()
@@ -129,12 +135,16 @@ impl Find {
             matching.map(|ids| ids.into_iter().collect::<HashSet<_>>())
         };
         let mut files = Vec::new();
-        for index in order
+        for (n, index) in order
             .as_deref()
             .unwrap_or(&catalog.all.as_ref().unwrap().rows)
             .iter()
             .copied()
+            .enumerate()
         {
+            if n % 64 == 0 && cancelled() {
+                return Ok(out);
+            }
             let row = catalog.row(index);
             if membership
                 .as_ref()
@@ -171,6 +181,9 @@ impl Find {
             }
         }
         // Hydrate file locations only for survivors that need probing or legacy format inference.
+        if cancelled() {
+            return Ok(out);
+        }
         for song in repository.get_songs(&files)? {
             if self.query.needs_availability()
                 && let Some(id) = song.source_id
@@ -188,7 +201,9 @@ impl Find {
         library: &LibraryWorker,
         catalog: &Catalog,
         candidates: Candidates,
-    ) -> Found {
+        cancelled: &impl Fn() -> bool,
+    ) -> io::Result<Found> {
+        check_browse(cancelled)?;
         let Candidates {
             mut rows,
             files,
@@ -199,6 +214,9 @@ impl Find {
         let mut grants = HashMap::new();
         let mut observed = HashMap::new();
         rows.retain(|index| {
+            if cancelled() {
+                return false;
+            }
             let row = catalog.row(*index);
             let Some(song) = files.get(&row.id) else {
                 return !self.query.needs_availability()
@@ -217,6 +235,7 @@ impl Find {
                         .or_insert_with(|| availability(library, song, &sources, &mut grants)),
                 )
         });
+        check_browse(cancelled)?;
         let identities = rows
             .iter()
             .map(|index| {
@@ -273,8 +292,135 @@ impl Find {
             && eligible
                 .iter()
                 .all(|id| catalog.row(catalog.row_index(*id).unwrap()).pinned);
-        let summary = FindSummary::new(&self.raw, rows.len(), albums, folders, eligible, pinned);
-        Found { rows, summary }
+        let mut summary =
+            FindSummary::new(&self.raw, rows.len(), albums, folders, eligible, pinned);
+        summary.discovery = catalog
+            .discovery_search_cancellable(&self.raw, cancelled)
+            .ok_or(io::ErrorKind::Interrupted)?;
+        if !self.query.has_filters() && self.raw.trim().chars().take(2).count() == 2 {
+            use lw_ui::commands::{Action, Command, Icon, Item, SEARCH_COMMANDS};
+            let matches = |label: &str| {
+                self.needles
+                    .values()
+                    .all(|needle| needle.contained_in_case_insensitive(label))
+            };
+            let mut actions = SEARCH_COMMANDS
+                .into_iter()
+                .filter(|command| matches(command.label()))
+                .map(|command| {
+                    Item::new(
+                        "Actions",
+                        command.label(),
+                        command.hint(),
+                        Icon::Chevron,
+                        None,
+                        Action::Command(command),
+                    )
+                })
+                .collect::<Vec<_>>();
+            for source in &catalog.source_rows {
+                let label = format!("Rescan {}", source.name);
+                if matches(&label) {
+                    actions.push(Item::new(
+                        "Actions",
+                        &label,
+                        "",
+                        Icon::Folder,
+                        None,
+                        Action::Command(Command::Rescan(source.location)),
+                    ));
+                }
+            }
+            summary.actions = actions.into();
+        }
+        let found = &summary.discovery;
+        let mut count = String::new();
+        use std::fmt::Write;
+        for (total, one, many) in [
+            (found.artists.len(), "artist", "artists"),
+            (found.releases.len(), "release", "releases"),
+            (found.songs.len(), "song", "songs"),
+            (found.remixes.len(), "remix", "remixes"),
+            (found.other_songs.len(), "other song", "other songs"),
+            (found.lyrics.len(), "line in lyrics", "lines in lyrics"),
+            (found.lists.len(), "list", "lists"),
+            (summary.actions.len(), "action", "actions"),
+        ] {
+            if total == 0 {
+                continue;
+            }
+            if !count.is_empty() {
+                count.push_str(", ");
+            }
+            let _ = write!(count, "{total} {}", if total == 1 { one } else { many });
+        }
+        if count.is_empty() && !self.empty {
+            summary.closest = self.closest(catalog, cancelled).into();
+            count.push_str("Nothing found");
+        }
+        summary.result_count = count;
+        check_browse(cancelled)?;
+        Ok(Found { rows, summary })
+    }
+
+    fn closest(
+        &self,
+        catalog: &Catalog,
+        cancelled: &impl Fn() -> bool,
+    ) -> Vec<lw_ui::catalog::SearchSuggestion> {
+        use lw_ui::{
+            browse::Query,
+            catalog::{SearchSuggestion, songs},
+        };
+        let mut out = Vec::new();
+        let mut try_query = |query: Query, what: &str| {
+            if out.len() >= 2 || query.as_str().trim().is_empty() {
+                return;
+            }
+            let Some(found) = catalog.discovery_search_cancellable(query.as_str(), cancelled)
+            else {
+                return;
+            };
+            let count = found.all_song_ids.len();
+            if count > 0 {
+                out.push(SearchSuggestion {
+                    query,
+                    title: format!("Without {what}"),
+                    count: songs(count),
+                });
+            }
+        };
+        let raw = self.raw.trim();
+        if let Some(query) = Query::new(raw) {
+            for (token, label) in [
+                ("offline", "On this device"),
+                ("unplayed", "Not played"),
+                ("is:remix", "Remixes"),
+                ("is:lyrics", "With lyrics"),
+                ("flac", "FLAC"),
+            ] {
+                if query.has_token(token)
+                    && let Some(without) = query.toggle_token(token)
+                {
+                    try_query(without, label);
+                }
+            }
+        }
+        if !raw.contains('"')
+            && let Some((rest, word)) = raw.rsplit_once(char::is_whitespace)
+            && let Some(without) = Query::new(rest.trim_end())
+        {
+            try_query(without, &format!("“{word}”"));
+        }
+        out
+    }
+}
+
+pub(super) fn check_browse(cancelled: &impl Fn() -> bool) -> io::Result<()> {
+    if cancelled() {
+        Err(io::ErrorKind::Interrupted.into())
+    } else {
+        Ok(())
     }
 }
 
@@ -344,13 +490,14 @@ pub(super) fn availability(
     sources: &HashMap<i64, Option<Source>>,
     grants: &mut HashMap<i64, Option<Access>>,
 ) -> FileAvailability {
-    let is_server = song
+    let source = song
         .source_id
         .and_then(|id| sources.get(&id))
-        .and_then(Option::as_ref)
-        .is_some_and(|source| source.source_type.as_deref() == Some("subsonic"));
+        .and_then(Option::as_ref);
+    let is_server = source.is_some_and(|source| source.source_type.as_deref() == Some("subsonic"));
     if library.trust_stored_availability
-        && !is_server
+        && (!is_server
+            || cfg!(debug_assertions) && source.is_some_and(|source| source.dir_path.is_empty()))
         && let Some(state) = song.source_availability
     {
         return state;
@@ -624,7 +771,7 @@ mod tests {
         let query = Find::new(&worker, "cafe fav year:2019").unwrap();
         let candidates = worker
             .repository
-            .read_snapshot(|repository| query.prepare(repository, &catalog))
+            .read_snapshot(|repository| query.prepare(repository, &catalog, &|| false))
             .unwrap();
         assert!(
             candidates.files.is_empty() && candidates.sources.is_empty(),
@@ -844,8 +991,8 @@ mod tests {
                 assert!(
                     ui.a11y_nodes()
                         .iter()
-                        .any(|node| ui.a11y_name_of(node) == expected),
-                    "Find displays the worker's matching album/folder summary"
+                        .any(|node| ui.a11y_name_of(node) == "Top result"),
+                    "Find displays the worker's top answer"
                 );
             }
         }

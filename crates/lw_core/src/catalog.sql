@@ -28,3 +28,29 @@ CREATE TABLE IF NOT EXISTS remote_songs (
     PRIMARY KEY (sourceId,remoteId)
 );
 CREATE INDEX IF NOT EXISTS lw_remote_songs_key ON remote_songs(songKey);
+
+CREATE TABLE IF NOT EXISTS lw_discovery_song (
+    songId INTEGER PRIMARY KEY, displayArtist TEXT NOT NULL, releaseTypes TEXT NOT NULL,
+    releaseTrackCount INTEGER
+);
+CREATE TABLE IF NOT EXISTS lw_discovery_credit (
+    songId INTEGER NOT NULL, role INTEGER NOT NULL, position INTEGER NOT NULL,
+    artistId TEXT, name TEXT NOT NULL, PRIMARY KEY (songId,role,position)
+);
+CREATE TABLE IF NOT EXISTS lw_discovery_lyrics (
+    songId INTEGER NOT NULL, position INTEGER NOT NULL, startMs INTEGER, text TEXT NOT NULL,
+    PRIMARY KEY (songId,position)
+);
+CREATE TRIGGER IF NOT EXISTS lw_discovery_delete AFTER DELETE ON songs BEGIN
+    DELETE FROM lw_discovery_song WHERE songId=old.id;
+    DELETE FROM lw_discovery_credit WHERE songId=old.id;
+    DELETE FROM lw_discovery_lyrics WHERE songId=old.id;
+END;
+
+CREATE TABLE IF NOT EXISTS lw_resume (
+    songId INTEGER PRIMARY KEY, position REAL NOT NULL, duration REAL NOT NULL, updatedAt REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS lw_resume_recency ON lw_resume(updatedAt DESC, songId DESC);
+CREATE TRIGGER IF NOT EXISTS lw_resume_delete AFTER DELETE ON songs BEGIN
+    DELETE FROM lw_resume WHERE songId=old.id;
+END;

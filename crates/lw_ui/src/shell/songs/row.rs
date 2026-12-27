@@ -106,6 +106,16 @@ pub(in crate::shell) fn glyph(
     step: Option<u8>,
     visible: bool,
 ) {
+    glyph_sized(ui, (state, available, pinned), step, visible, 10.0);
+}
+
+pub(in crate::shell) fn glyph_sized(
+    ui: &mut Ui,
+    (state, available, pinned): (lw_core::FileState, Option<lw_core::FileAvailability>, bool),
+    step: Option<u8>,
+    visible: bool,
+    size: f32,
+) {
     use lw_core::{FileAvailability, FileState};
     let root = ui.node(
         "availability",
@@ -118,30 +128,37 @@ pub(in crate::shell) fn glyph(
         _ => match available {
             Some(FileAvailability::OnDevice) if pinned => "Kept offline",
             Some(FileAvailability::OnDevice) => "On this device",
-            Some(FileAvailability::InCloud) => "In cloud — downloads when played",
+            Some(FileAvailability::InCloud) => "On the server, downloads when played",
             Some(FileAvailability::Unknown) => "Availability unknown",
             None => "Checking availability",
         },
     };
     ui.a11y_name(&root, label);
+    if ui.view_size().width >= compact::BREAKPOINT {
+        ui.tooltip(&root, label);
+    }
     let accent = Rgba::token(ColorToken::ACCENT);
     ui.canvas(&root, move |paint, rect| {
-        let (x, y) = (rect.x, rect.y);
+        let scale = size / 10.0;
+        let inset = 10.0 - size;
+        let (x, y) = (rect.x + inset, rect.y + inset * 0.5);
+        let box_at =
+            |left, top, w, h| Rect::new(x + left * scale, y + top * scale, w * scale, h * scale);
         if available == Some(FileAvailability::OnDevice)
             && !matches!(state, FileState::CopyPending | FileState::Failed)
         {
             if pinned {
                 paint.fill(
-                    Rect::new(x - 3.5, y - 3.5, 17.0, 17.0),
+                    box_at(-3.5, -3.5, 17.0, 17.0),
                     Fill::new(Rgba::token(INK)).fractional(),
                 );
                 paint.fill(
-                    Rect::new(x - 2.0, y - 2.0, 14.0, 14.0),
+                    box_at(-2.0, -2.0, 14.0, 14.0),
                     Fill::new(Rgba::token(PAPER)).fractional(),
                 );
             }
             paint.fill(
-                Rect::new(x, y, 10.0, 10.0),
+                box_at(0.0, 0.0, 10.0, 10.0),
                 Fill::new(Rgba::token(INK)).fractional(),
             );
         } else {
@@ -156,45 +173,43 @@ pub(in crate::shell) fn glyph(
                 for start in [0.75, 4.75, 8.75] {
                     let length = 2.0f32.min(9.25 - start);
                     paint.fill(
-                        Rect::new(x + start, y + 0.25, length, 1.0),
+                        box_at(start, 0.25, length, 1.0),
                         Fill::new(Rgba::token(TERTIARY)).fractional(),
                     );
                     paint.fill(
-                        Rect::new(x + start, y + 8.75, length, 1.0),
+                        box_at(start, 8.75, length, 1.0),
                         Fill::new(Rgba::token(TERTIARY)).fractional(),
                     );
                     paint.fill(
-                        Rect::new(x + 0.25, y + start, 1.0, length),
+                        box_at(0.25, start, 1.0, length),
                         Fill::new(Rgba::token(TERTIARY)).fractional(),
                     );
                     paint.fill(
-                        Rect::new(x + 8.75, y + start, 1.0, length),
+                        box_at(8.75, start, 1.0, length),
                         Fill::new(Rgba::token(TERTIARY)).fractional(),
                     );
                 }
             } else {
-                paint.fill(Rect::new(x, y, 10.0, 1.5), Fill::new(ink).fractional());
-                paint.fill(
-                    Rect::new(x, y + 8.5, 10.0, 1.5),
-                    Fill::new(ink).fractional(),
-                );
-                paint.fill(Rect::new(x, y + 1.5, 1.5, 7.0), Fill::new(ink).fractional());
-                paint.fill(
-                    Rect::new(x + 8.5, y + 1.5, 1.5, 7.0),
-                    Fill::new(ink).fractional(),
-                );
+                paint.fill(box_at(0.0, 0.0, 10.0, 1.5), Fill::new(ink).fractional());
+                paint.fill(box_at(0.0, 8.5, 10.0, 1.5), Fill::new(ink).fractional());
+                paint.fill(box_at(0.0, 1.5, 1.5, 7.0), Fill::new(ink).fractional());
+                paint.fill(box_at(8.5, 1.5, 1.5, 7.0), Fill::new(ink).fractional());
             }
             if state == FileState::CopyPending
                 && let Some(step) = step
             {
                 let filled = 10.0 * f32::from(step) / f32::from(crate::Downloads::STEPS);
                 paint.fill(
-                    Rect::new(x, y + 10.0 - filled, 10.0, filled),
+                    box_at(0.0, 10.0 - filled, 10.0, filled),
                     Fill::new(accent).fractional(),
                 );
             }
             if state == FileState::Failed {
-                paint.line((x + 1.0, y + 9.0), (x + 9.0, y + 1.0), Stroke::new(accent));
+                paint.line(
+                    (x + scale, y + 9.0 * scale),
+                    (x + 9.0 * scale, y + scale),
+                    Stroke::new(accent),
+                );
             }
         }
     });
@@ -239,17 +254,44 @@ pub(super) struct Rows<'a> {
     pub(super) table: &'a SongTable,
     pub(super) state: &'a ShellState,
     pub(super) player: &'a PlayerView<'a>,
-    pub(super) widths: [f32; 7],
+    pub(super) widths: [f32; 8],
+    pub(super) column_slide: Option<ColumnSlide>,
     pub(super) density: f32,
     pub(super) revision: u64,
+    pub(super) ink_revision: u64,
     pub(super) numbered: bool,
     pub(super) entry: &'a crate::motion::Page,
+    pub(super) deal: &'a crate::shell::library_rows::Motion,
     pub(super) viewport: Viewport,
 }
 /// A song row's actions key: 32 points, the secondary ink, no wash.
 const ROW_MORE: pxui::IconButton = pxui::IconButton::sized(32.0, 32.0);
 /// Carry kind of a row drag; the target resolves the selection from the song id.
 pub(crate) const SONG_DRAG: &str = "localwave.song:";
+
+pub(in crate::shell) fn carry_song(
+    ui: &mut Ui,
+    state: &ShellState,
+    handle: &Handle,
+    id: i64,
+    title: &str,
+) {
+    let song = id;
+    let mut digits = [0u8; 24];
+    let id = stack_fmt(&mut digits, format_args!("{}", id)).as_bytes();
+    let mut kind = [0u8; 48];
+    kind[..SONG_DRAG.len()].copy_from_slice(SONG_DRAG.as_bytes());
+    let len = SONG_DRAG.len() + id.len();
+    kind[SONG_DRAG.len()..len].copy_from_slice(id);
+    ui.carry(
+        Some(handle),
+        std::str::from_utf8(&kind[..len]).expect("song drag kind is ASCII"),
+        title,
+    );
+    if ui.carrying().is_some() {
+        drag_song::begin(ui, state, handle, song);
+    }
+}
 
 impl Rows<'_> {
     /// Rows of a list in saved order can be dragged to reorder (not while sorted).
@@ -279,13 +321,17 @@ impl Rows<'_> {
             state,
             player,
             widths,
+            column_slide,
             density,
             revision,
+            ink_revision,
             numbered,
             entry,
+            deal,
             viewport,
         } = *self;
-        let row = catalog.row(collection.rows[index]);
+        let catalog_index = collection.rows[index];
+        let row = catalog.row(catalog_index);
         let reorder = self.reorderable() && widths[Column::Number as usize] >= 32.0;
         let current = player.current_id == Some(row.id);
         let revision = crate::hash((revision, current));
@@ -294,7 +340,7 @@ impl Rows<'_> {
             row_layout(
                 ui,
                 catalog,
-                (collection.rows[index], &row),
+                (catalog_index, &row),
                 (index + 1, number),
                 numbered,
                 (widths, density),
@@ -319,24 +365,20 @@ impl Rows<'_> {
         };
         ui.a11y_name(&cell.handle, row.title);
         if cell.held {
-            let mut digits = [0u8; 24];
-            let id = stack_fmt(&mut digits, format_args!("{}", row.id)).as_bytes();
-            let mut kind = [0u8; 48];
-            kind[..SONG_DRAG.len()].copy_from_slice(SONG_DRAG.as_bytes());
-            let len = SONG_DRAG.len() + id.len();
-            kind[SONG_DRAG.len()..len].copy_from_slice(id);
-            ui.carry(
-                Some(&cell.handle),
-                std::str::from_utf8(&kind[..len]).expect("song drag kind is ASCII"),
-                row.title,
-            );
+            carry_song(ui, state, &cell.handle, row.id, row.title);
         }
+        let slide = |ui: &mut Ui, handle: &Handle, column| {
+            if let Some(scene) = column_slide {
+                scene.apply(ui, handle, column);
+            }
+        };
         let visual = ui.view_of("song-visual", &visual_revision, |ui| {
+            ui.retain_view_on_resize();
             if visual_revision == revision {
                 ui.retain_palette_paint();
             }
             let layout = laid_out.unwrap_or_else(|| measure(ui));
-            let copy = |ui: &mut Ui| {
+            let mut copy = |ui: &mut Ui| {
                 let mut x = 0.0;
                 for column in Column::ALL {
                     let w = widths[column as usize];
@@ -350,28 +392,147 @@ impl Rows<'_> {
                         let (fit, h) = layout.sizes[column as usize];
                         let y = layout.y(baseline(column));
                         let left = if column == Column::Number { 32.0 } else { 8.0 };
-                        ui.label_at(
-                            ["#", "title", "artist", "album", "state", "time", "actions"]
-                                [column as usize]
-                                .into(),
-                            Rect {
-                                x: x + if column == Column::Time {
-                                    w - 8.0 - fit
-                                } else {
-                                    left
+                        let cell = Rect::new(x + left, y, fit.max(0.0), h);
+                        if column == Column::Artist
+                            && let Some(line) = catalog.song_credit_lines.get(catalog_index)
+                            && line.runs().next().is_some()
+                        {
+                            let width = if line.credit() == row.artist
+                                && line.runs().nth(1).is_none()
+                            {
+                                cell.w.min(
+                                    catalog
+                                        .song_body_width(catalog_index, column, index + 1, numbered)
+                                        .ceil(),
+                                )
+                            } else {
+                                cell.w
+                            };
+                            let credit = ui.view_of(
+                                "artist-credit",
+                                &(ink_revision, current, width.to_bits()),
+                                |ui| {
+                                    ui.retain_palette_paint();
+                                    ui.retain_view_on_resize();
+                                    super::super::byline::song_credits(
+                                        ui,
+                                        catalog,
+                                        catalog_index,
+                                        width,
+                                        body_label(column, current).color(SECONDARY),
+                                        None,
+                                        &state.library_tow,
+                                        intent,
+                                    );
                                 },
-                                y,
-                                w: fit.max(0.0),
-                                h,
-                            },
-                            value,
-                            body_label(column, current).color(if column == Column::Title {
+                            );
+                            ui.set_node_layout(
+                                &credit,
+                                &Node::row().w_px(width).h_px(h).at(cell.x, cell.y),
+                            );
+                            slide(ui, &credit, column);
+                            x += w;
+                            continue;
+                        }
+                        if column == Column::Album
+                            && let Some([_, route @ Route::Album(_)]) =
+                                catalog.byline_routes_at(catalog_index)
+                        {
+                            let width = cell.w.min(
+                                catalog
+                                    .song_body_width(catalog_index, column, index + 1, numbered)
+                                    .ceil(),
+                            );
+                            let label = body_label(column, current)
+                                .color(SECONDARY)
+                                .w_px(width)
+                                .h_px(cell.h);
+                            let credit = ui.view_of(
+                                "album-cell",
+                                &(ink_revision, current, width.to_bits(), cell.h.to_bits()),
+                                |ui| {
+                                    ui.retain_palette_paint();
+                                    ui.retain_view_on_resize();
+                                    let link = ui.button_content(
+                                        "album-credit",
+                                        &pxui::Button::DEFAULT
+                                            .size(Size::Px(width), Size::Px(cell.h))
+                                            .pad(Edges::ZERO)
+                                            .variant(variant::ROW)
+                                            .look(&BARE)
+                                            .name(value),
+                                        |ui, hovered| {
+                                            ui.label_at(
+                                                "ink".into(),
+                                                Rect::new(0.0, 0.0, width, cell.h),
+                                                value,
+                                                if hovered.hovered {
+                                                    label.color(INK)
+                                                } else {
+                                                    label
+                                                },
+                                            )
+                                            .unwrap();
+                                        },
+                                    );
+                                    ui.set_role(&link.handle, Role::Link, pxui::A11yStates::NONE);
+                                    if link.clicked {
+                                        *intent = Some(Intent::Navigate(route));
+                                    }
+                                },
+                            );
+                            ui.set_node_layout(
+                                &credit,
+                                &Node::stack().w_px(width).h_px(cell.h).at(cell.x, cell.y),
+                            );
+                            slide(ui, &credit, column);
+                            x += w;
+                            continue;
+                        }
+                        let style = body_label(column, current).color(
+                            if column == Column::Title && current {
+                                ColorToken::ACCENT
+                            } else if column == Column::Title {
                                 INK
                             } else {
                                 SECONDARY
-                            }),
-                        )
-                        .unwrap();
+                            },
+                        );
+                        let key = [
+                            "#", "title", "artist", "album", "format", "state", "time", "actions",
+                        ][column as usize];
+                        let left = x + if column == Column::Time {
+                            w - 8.0 - fit
+                        } else {
+                            left
+                        };
+                        if matches!(column, Column::Number | Column::Title) {
+                            ui.label_at(
+                                key.into(),
+                                Rect::new(left, y, cell.w, cell.h),
+                                value,
+                                style,
+                            )
+                            .unwrap();
+                        } else {
+                            let ink = (ink_revision, current, cell.w.to_bits(), cell.h.to_bits());
+                            let view = ui.view_of(key, &ink, |ui| {
+                                ui.retain_view_on_resize();
+                                ui.label_at(
+                                    "ink".into(),
+                                    Rect::new(0.0, 0.0, cell.w, cell.h),
+                                    value,
+                                    style,
+                                )
+                                .unwrap();
+                                ui.retain_palette_labels();
+                            });
+                            ui.set_node_layout(
+                                &view,
+                                &Node::column().w_px(cell.w).h_px(cell.h).at(left, y),
+                            );
+                            slide(ui, &view, column);
+                        }
                     }
                     x += w;
                 }
@@ -420,18 +581,18 @@ impl Rows<'_> {
                     &mark,
                     &Node::column().w_px(10.0).h_px(10.0).at(x, layout.y(10.0)),
                 );
+                slide(ui, &mark, Column::State);
                 let previous = ui.state(&mark, -1);
                 let next = row.state as i64;
                 if previous != next {
                     ui.set_state(&mark, next);
                     if previous >= 0 && !ui.tokens().reduced_motion {
+                        let curve = crate::motion::Timing::new(crate::motion::BASE, 6.0).curve();
                         ui.animate_keys(
                             &mark,
                             &[
-                                Keyframe::scale(0.0, 0.3, 0.3)
-                                    .curve(crate::motion::spring(crate::motion::BASE)),
-                                Keyframe::scale(crate::motion::BASE, 1.0, 1.0)
-                                    .curve(crate::motion::spring(crate::motion::BASE)),
+                                Keyframe::scale(0.0, 0.3, 0.3),
+                                Keyframe::scale(crate::motion::BASE, 1.0, 1.0).curve(curve),
                             ],
                             &Keyframes::DEFAULT,
                         );
@@ -439,29 +600,44 @@ impl Rows<'_> {
                 }
             }
             let x = widths[..Column::Actions as usize].iter().sum::<f32>();
-            {
-                // placed itself: a positioning column per row is a node per fresh row
-                let more = ui.icon_button(
-                    "actions",
-                    icon_drawing(Icon::RowMore),
-                    row.actions_label,
-                    &ROW_MORE,
-                );
-                ui.set_at(&more.handle, (x, (layout.height - 32.0) * 0.5));
-                if more.clicked {
-                    let at = ui.rect(&more.handle);
-                    *intent = Some(Intent::SongMenu(
-                        index,
-                        row.id,
-                        collection.key,
-                        (at.x, at.y + at.h),
-                    ));
-                }
-            }
+            let actions = ui.view_of(
+                "row-actions",
+                &(ink_revision, collection.key, index),
+                |ui| {
+                    ui.retain_palette_paint();
+                    ui.retain_view_on_resize();
+                    let more = ui.icon_button(
+                        "actions",
+                        icon_drawing(Icon::RowMore),
+                        row.actions_label,
+                        &ROW_MORE,
+                    );
+                    if more.clicked {
+                        let at = ui.rect(&more.handle);
+                        state.popup_pressed.set(Some(at));
+                        *intent = Some(Intent::SongMenu(
+                            index,
+                            row.id,
+                            collection.key,
+                            action_menu::key_anchor(ui, at, super::MENU),
+                        ));
+                    }
+                },
+            );
+            ui.set_node_layout(
+                &actions,
+                &Node::stack()
+                    .w_px(32.0)
+                    .h_px(32.0)
+                    .at(x + 8.0, (layout.height - 32.0) * 0.5),
+            );
+            slide(ui, &actions, Column::Actions);
             // The placed cells stay out of flow. The separator also gives the measured row its height.
             let separator = ui.node(
                 "separator",
-                Node::column().w(Size::Grow).h_px(layout.height),
+                Node::column()
+                    .w_px(x + widths[Column::Actions as usize])
+                    .h_px(layout.height),
             );
             let last = index + 1 == collection.rows.len();
             ui.canvas(&separator, move |paint, rect| {
@@ -477,6 +653,10 @@ impl Rows<'_> {
                 }
             });
         });
+        ui.set_node_layout(
+            &visual,
+            &Node::column().w_px(widths.iter().sum()).h(Size::Fit),
+        );
         if reorder {
             // the list's handle over the number column: a press lifts the row at once (touch too) and the list reports the move;
             // Swift's desktop rows draw no grip
@@ -491,6 +671,26 @@ impl Rows<'_> {
                 ui.a11y_name(&grip, "Reorder track");
             });
         }
-        entry.row(ui, &visual, index);
+        if deal.dealing() {
+            let first =
+                ((viewport.offset - viewport.leading - viewport.heading) / 38.0).max(0.0) as usize;
+            deal.play(
+                ui,
+                &visual,
+                revision,
+                deal.incoming_before(&collection.rows[first.min(index)..index]),
+                (catalog_index, cell.y - viewport.offset),
+                0.0,
+            );
+        } else if !(state.route == Route::Songs && state.restoring_library_page())
+            && (!numbered
+                || !state.library_tow.follow(
+                    state.route,
+                    crate::shell::library_tow::Follower::Row(index),
+                    &visual,
+                ))
+        {
+            entry.row(ui, &visual, index.min(15));
+        }
     }
 }

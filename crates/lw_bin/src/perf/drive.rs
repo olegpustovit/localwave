@@ -27,6 +27,8 @@ pub(crate) struct Frame {
     requests: usize,
     pub(crate) artwork_updated: bool,
     carry_frames: usize,
+    motion_observed: bool,
+    songs_sorted: Option<bool>,
     from: usize,
 }
 
@@ -61,6 +63,8 @@ impl Frame {
             requests: 0,
             artwork_updated: false,
             carry_frames: 0,
+            motion_observed: false,
+            songs_sorted: None,
             from: WARMUP_FRAMES,
         }
     }
@@ -124,7 +128,9 @@ impl Frame {
             && self.index >= 2
             && !matches!(workload, Some(Workload::Drop | Workload::Clock120))
         {
-            if let Some(measured) = workload.filter(|workload| workload.scripted()) {
+            if let Some(Workload::Motion(case)) = workload {
+                case.events(self.index, ui, events)?;
+            } else if let Some(measured) = workload.filter(|workload| workload.scripted()) {
                 super::measured::events(measured, self.index - 2, self.from, ui, &mut *events)?;
             } else if matches!(workload, Some(Workload::Settings)) {
                 expected_settings_intent = settings_events(self.index - 2, ui, &mut *events)?;
@@ -226,9 +232,24 @@ impl Frame {
             _ => {}
         }
     }
+    pub(crate) fn motion_action(&self) -> Option<lw_ui::Intent> {
+        if let Some(Workload::Motion(case)) = self.workload {
+            case.action(self.index)
+        } else {
+            None
+        }
+    }
+
     pub(crate) fn require_extent(&self, extent: Extent) -> Result<(), String> {
-        if self.workload.is_some() && extent.logical != (1440, 872) {
-            return Err("Performance qualification requires a 1440x872 logical window".into());
+        if let Some(workload) = self.workload
+            && extent.logical != workload.extent()
+        {
+            return Err(format!(
+                "{} requires a {:?} logical window; got {:?}",
+                workload.name(),
+                workload.extent(),
+                extent.logical
+            ));
         }
         Ok(())
     }
@@ -252,7 +273,23 @@ impl Frame {
             Some(Workload::Resize) => {
                 (input.wire.width, input.wire.height) = super::measured::resize_extent(self.index);
             }
+            Some(Workload::Settings) => input.wire.time = settings_time(self.index),
             Some(Workload::Clock120) => input.wire.time = super::measured::clock_120(self.index),
+            Some(Workload::Motion(case)) => {
+                use super::motion::Case;
+                input.wire.time = case.time(self.index);
+                input.wire.reduced_motion = 0;
+                if case.extent().0 == 390 {
+                    *input = input.environment(pxui::Environment::new([59.0, 0.0, 34.0, 0.0]));
+                }
+                if case == Case::Sidebar {
+                    view.settings.sidebar_hidden = case.sidebar_hidden(self.index);
+                }
+                if case == Case::Lyrics {
+                    *position = Case::position(self.index);
+                    view.playing = true;
+                }
+            }
             _ => {}
         }
         if matches!(self.workload, Some(Workload::SongIndicators)) {
@@ -373,7 +410,17 @@ impl Frame {
         ui: &Ui,
         artwork: &lw_bin::library::ArtworkWorker,
         player: &lw_bin::controller::Controller,
-    ) {
+        state: &lw_ui::ShellState,
+    ) -> Result<(), String> {
+        if let Some(Workload::Motion(case)) = self.workload {
+            self.motion_observed = case.check(self.index, ui, state, player.catalog())?;
+            if case == super::motion::Case::SongsSort {
+                self.songs_sorted = player.catalog().view.as_ref().and_then(|view| {
+                    (view.request.sort == lw_ui::browse::Sort::Title)
+                        .then_some(view.request.ascending)
+                });
+            }
+        }
         if self.workload.is_some() && self.index + 1 == WARMUP_FRAMES {
             self.warmup = Some(super::Warmup {
                 artwork: artwork.has_pending_work(),
@@ -398,6 +445,7 @@ impl Frame {
                 .filter_map(|id| player.catalog().row_index(id))
                 .min();
         }
+        Ok(())
     }
     pub(crate) fn check_capture(
         &mut self,
@@ -648,6 +696,18 @@ pub fn drop_events(frame: usize, events: &mut Vec<input::Event>) {
     }
 }
 
+const SETTINGS_CYCLE: usize = 39;
+
+// A fresh popup takes one frame to lay out and one to start from measured bounds. Sample
+// its printing pose on the third frame before replaying the click. CPU and wall use real clocks.
+fn settings_time(index: usize) -> f64 {
+    const PRINT_FRAMES: [usize; 7] = [3, 8, 13, 19, 24, 29, 37];
+    let action = index.saturating_sub(2);
+    let settled = action / SETTINGS_CYCLE * PRINT_FRAMES.len()
+        + PRINT_FRAMES.partition_point(|&phase| phase <= action % SETTINGS_CYCLE);
+    1.0 + index as f64 / 120.0 + settled as f64 * 0.12
+}
+
 /// Exercise real Settings hit targets, all eight themes and both advanced menus in two cycles.
 /// Targets are found in the a11y tree each frame so the workload follows the layout.
 pub fn settings_events(
@@ -659,82 +719,83 @@ pub fn settings_events(
     use lw_core::preferences::{Appearance, Change, Signal};
     use lw_ui::{Intent, SettingsMenu};
     use pxui::ui::Role;
-    let phase = frame % 40;
-    let dark = (frame / 40).is_multiple_of(2);
-    let (role, name, button, action): (_, &str, _, _) = match phase & !1 {
-        0 | 8 | 14 | 22 | 30 => (
+    let phase = frame % SETTINGS_CYCLE;
+    let dark = (frame / SETTINGS_CYCLE).is_multiple_of(2);
+    let (role, name, button, action): (_, &str, _, _) = match phase {
+        0 | 1 | 10 | 11 | 16 | 17 | 26 | 27 | 34 | 35 => (
             Role::Group,
             "Appearance",
             MouseButton::RightButton,
             Intent::SettingsMenu(SettingsMenu::Appearance, (0.0, 0.0)),
         ),
-        4 | 18 => (
+        5 | 6 | 21 | 22 => (
             Role::Group,
             "Offline space",
             MouseButton::RightButton,
             Intent::SettingsMenu(SettingsMenu::Cache, (0.0, 0.0)),
         ),
-        2 => (
+        4 => (
             Role::Toggle,
             "Use red signal",
             MouseButton::LeftButton,
             Intent::Setting(Change::Signal(Signal::Red)),
         ),
-        6 => (
+        9 => (
             Role::Toggle,
             "Use 32 GB",
             MouseButton::LeftButton,
             Intent::Setting(Change::CacheGB(32)),
         ),
-        10 => (
+        14 => (
             Role::Toggle,
             "Use green signal",
             MouseButton::LeftButton,
             Intent::Setting(Change::Signal(Signal::Green)),
         ),
-        12 if dark => (
+        15 if dark => (
             Role::Radio,
             "Use dark appearance",
             MouseButton::LeftButton,
             Intent::Setting(Change::Appearance(Appearance::Dark)),
         ),
-        12 => (
+        15 => (
             Role::Radio,
             "Use light appearance",
             MouseButton::LeftButton,
             Intent::Setting(Change::Appearance(Appearance::Light)),
         ),
-        16 => (
+        20 => (
             Role::Toggle,
             "Use monochrome signal",
             MouseButton::LeftButton,
             Intent::Setting(Change::Signal(Signal::Mono)),
         ),
-        20 => (
+        25 => (
             Role::Toggle,
             "Use 2 GB",
             MouseButton::LeftButton,
             Intent::Setting(Change::CacheGB(2)),
         ),
-        24 => (
+        30 => (
             Role::Toggle,
             "Use blue signal",
             MouseButton::LeftButton,
             Intent::Setting(Change::Signal(Signal::Blue)),
         ),
-        26 => (
-            Role::Toggle,
-            "Download ahead",
-            MouseButton::LeftButton,
-            Intent::Setting(Change::ToggleDownloadAhead),
-        ),
-        28 => (
+        33 if cfg!(debug_assertions) => (
             Role::Toggle,
             "Simulate no network",
             MouseButton::LeftButton,
             Intent::Setting(Change::ToggleNoNetwork),
         ),
-        32 => (
+        // The signed build has no debug-only network switch. Reverse the previous real toggle.
+        31..=33 => (
+            Role::Toggle,
+            "Download ahead",
+            MouseButton::LeftButton,
+            Intent::Setting(Change::ToggleDownloadAhead),
+        ),
+        38 => (
             Role::Toggle,
             "Reduce motion",
             MouseButton::LeftButton,
@@ -747,14 +808,18 @@ pub fn settings_events(
         Intent::SettingsMenu(menu, _) => Intent::SettingsMenu(menu, (at.0 as f32, at.1 as f32)),
         other => other,
     };
-    let pressed = phase.is_multiple_of(2);
+    // A real click can start and end between display frames. Keep the two events together
+    // for the moving targets, and a separate press and release for the secondary clicks.
+    let click = matches!(phase, 4 | 9 | 14 | 15 | 20 | 25 | 30 | 33 | 38);
+    let pressed = matches!(phase, 0 | 5 | 10 | 16 | 21 | 26 | 31 | 34);
     events.push(Event::PointerMoved(at));
-    events.push(if pressed {
-        Event::PointerPressed(button, at)
-    } else {
-        Event::PointerReleased(button, at)
-    });
-    Ok(((button == MouseButton::RightButton) == pressed).then_some(action))
+    if pressed || click {
+        events.push(Event::PointerPressed(button, at));
+    }
+    if !pressed || click {
+        events.push(Event::PointerReleased(button, at));
+    }
+    Ok((click || (button == MouseButton::RightButton) == pressed).then_some(action))
 }
 
 /// Repeat one pointer carry across 30 rows and cancel before returning to its source page.
@@ -913,6 +978,8 @@ impl Perf {
             max_files_rows,
             ..
         } = self;
+        let sort_landed = frame.songs_sorted.is_some() && self.songs_sorted != frame.songs_sorted;
+        self.songs_sorted = frame.songs_sorted;
         if frame.warmup.is_some() {
             self.warmup = frame.warmup;
         }
@@ -972,17 +1039,25 @@ impl Perf {
             };
             match workload {
                 Some(Workload::AlbumDetail | Workload::ArtistDetail) => {
-                    let marker = if workload == Some(Workload::AlbumDetail) {
-                        "Album artwork"
+                    use pxui::ui::Role;
+                    let artist = workload == Some(Workload::ArtistDetail);
+                    let header = if artist {
+                        ui.a11y_nodes().iter().any(|node| {
+                            node.is_role(Role::Heading)
+                                && node.states & pxui::A11yStates::VISIBLE.bits() != 0
+                                && node.rect.y < 400.0
+                                && ui.a11y_name_of(node).starts_with("Artist ")
+                        })
                     } else {
-                        "Shuffle"
+                        visible("Album artwork", 400.0)
                     };
-                    self.marker_frames += usize::from(visible(marker, 400.0));
+                    self.marker_frames += usize::from(header);
+                    let row_role = if artist { Role::Button } else { Role::ListItem };
                     let first = ui
                         .a11y_nodes()
                         .iter()
                         .filter(|node| {
-                            node.is_role(pxui::ui::Role::ListItem)
+                            node.is_role(row_role)
                                 && node.states & pxui::A11yStates::VISIBLE.bits() != 0
                         })
                         .find(|node| ui.a11y_name_of(node).starts_with("Track "))
@@ -993,7 +1068,11 @@ impl Perf {
                     }
                 }
                 Some(Workload::ListDialogs) => {
-                    self.menu_frames += usize::from(visible("List actions", f32::MAX));
+                    self.menu_frames += usize::from(ui.a11y_nodes().iter().any(|node| {
+                        node.is_role(pxui::ui::Role::MenuItem)
+                            && node.states & pxui::A11yStates::VISIBLE.bits() != 0
+                            && ui.a11y_name_of(node) == "Rename…"
+                    }));
                     self.marker_frames += usize::from(visible("List name", f32::MAX));
                 }
                 Some(Workload::MetadataEditor) => {
@@ -1145,6 +1224,16 @@ impl Perf {
             (*min_waveform_bars) = (*min_waveform_bars).min(bars);
             (*warm_allocations) = (*warm_allocations).max(mem_sys::local_alloc_count());
             self.warm_layouts = self.warm_layouts.max(frame.layouts);
+            self.observed_motion += usize::from(frame.motion_observed);
+            if let Some(Workload::Motion(case)) = workload {
+                let slot = frame.index - from;
+                self.first_motion[slot] = if sort_landed {
+                    Some("sort")
+                } else {
+                    case.first(frame.index)
+                };
+                self.first_allocations[slot] = mem_sys::local_alloc_count();
+            }
             (*warm_build_us) = (*warm_build_us).max(build_us);
             (*timings)[(*frames) - from - 1] = super::report::FrameTiming {
                 wall: build_us,

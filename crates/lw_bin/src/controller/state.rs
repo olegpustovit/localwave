@@ -43,8 +43,37 @@ impl Worker {
         }
         Ok(())
     }
+    pub(super) fn save_resume(&mut self, snapshot: Snapshot, final_sample: bool) {
+        if snapshot.status != 1 || snapshot.token == 0 || !snapshot.position.is_finite()
+            || !snapshot.duration.is_finite() || snapshot.duration <= 0.0 {
+            return;
+        }
+        let Some(ticket) = self.leases.iter().flatten().find(|ticket| {
+            ticket.token == snapshot.token && ticket.generation == snapshot.generation
+        }) else { return };
+        if self.saved_resume.is_some_and(|(token, seconds)| {
+            token == snapshot.token && (seconds == snapshot.position || (!final_sample && (seconds - snapshot.position).abs() < 5.0))
+        }) || self.saved_resume.is_none_or(|(token, _)| token != snapshot.token) && snapshot.position <= 0.0 {
+            return;
+        }
+        let resume = lw_core::discovery::ResumePosition {
+            song: ticket.entry.song_id,
+            position: snapshot.position,
+            duration: snapshot.duration,
+            ..Default::default()
+        };
+        match self.library.repository.save_resume(resume, now()) {
+            Ok(()) => self.saved_resume = Some((snapshot.token, snapshot.position)),
+            Err(error) => eprintln!("LocalWave listening position: {error}"),
+        }
+    }
+
     pub(super) fn observe(&mut self, snapshot: Snapshot) {
         let previous = self.native;
+        if previous.token != snapshot.token {
+            self.save_resume(previous, true);
+        }
+        self.save_resume(snapshot, previous.playing() && !snapshot.playing());
         self.native = snapshot;
         // A gapless advance, a repeat of the same entry included, leaves the seek's item behind.
         if previous.token != 0 && snapshot.token != 0 && previous.token != snapshot.token {
@@ -154,6 +183,17 @@ impl Worker {
                 }
             }
             Kind::Finished => {
+                if let Some(ticket) = self.leases.iter().flatten().find(|ticket| {
+                    ticket.token == event.token() && ticket.generation == event.generation()
+                }) {
+                    let resume = lw_core::discovery::ResumePosition {
+                        song: ticket.entry.song_id, position: 0.0, duration: event.duration(),
+                        ..Default::default()
+                    };
+                    if let Err(error) = self.library.repository.save_resume(resume, now()) {
+                        eprintln!("LocalWave completed listening position: {error}");
+                    }
+                }
                 self.session
                     .finished(event.generation(), event.token(), event.duration())
             }
@@ -322,6 +362,7 @@ impl Worker {
             artist: self.artist.clone(),
             album: self.album.clone(),
             message: self.message.clone(),
+            toast: self.toast.clone(),
         };
         // Readings taken before the player applied a seek must not replace its target.
         if let Some(seconds) = self.queued_seek().or(match self.pending {

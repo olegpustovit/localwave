@@ -35,6 +35,17 @@ pub enum Command {
     /// Shortcut-only: toggles the playing song, so the palette does not list it.
     Favorite,
 }
+pub const SEARCH_COMMANDS: [Command; 8] = [
+    Command::PlayPause,
+    Command::Shuffle,
+    Command::Repeat,
+    Command::AddMusic,
+    Command::Theme,
+    Command::Panel,
+    Command::Shortcuts,
+    Command::Settings,
+];
+
 impl Command {
     pub fn label(self) -> &'static str {
         match self {
@@ -61,7 +72,7 @@ impl Command {
             Self::Panel => (KeyCode::Char('i'), Mods::ANY),
             Self::Shortcuts => (KeyCode::Char('?'), Mods::ANY),
             Self::Settings => (KeyCode::Char(','), Mods::META),
-            Self::Favorite => (KeyCode::Char('l'), Mods::ANY),
+            Self::Favorite => (KeyCode::Char('f'), Mods::NONE),
             _ => return None,
         })
     }
@@ -74,7 +85,7 @@ impl Command {
             (KeyCode::Char('s'), Mods::ANY) => "S",
             (KeyCode::Char('r'), Mods::ANY) => "R",
             (KeyCode::Char('i'), Mods::ANY) => "I",
-            (KeyCode::Char('l'), Mods::ANY) => "L",
+            (KeyCode::Char('f'), Mods::NONE) => "F",
             (KeyCode::Char('?'), Mods::ANY) => "?",
             (KeyCode::Char('o'), Mods::META) => label("⌘O", "Ctrl+O"),
             (KeyCode::Char(','), Mods::META) => label("⌘,", "Ctrl+,"),
@@ -183,6 +194,9 @@ impl Item {
     }
 }
 pub struct Results {
+    pub discovery: crate::catalog::DiscoverySearch,
+    pub closest: Arc<[crate::catalog::SearchSuggestion]>,
+    pub result_count: String,
     pub query: Query,
     pub items: Vec<Item>,
     pub songs: Arc<[i64]>,
@@ -193,21 +207,19 @@ pub struct Results {
 pub fn static_items() -> &'static [Item] {
     static ITEMS: std::sync::OnceLock<Vec<Item>> = std::sync::OnceLock::new();
     ITEMS.get_or_init(|| {
-        use Command::*;
-        [
-            PlayPause, Shuffle, Repeat, AddMusic, Theme, Panel, Shortcuts,
-        ]
-        .into_iter()
-        .map(|c| {
-            Item::new(
-                "Commands",
-                c.label(),
-                c.hint(),
-                Icon::Chevron,
-                None,
-                Action::Command(c),
-            )
-        })
-        .collect()
+        SEARCH_COMMANDS
+            .into_iter()
+            .filter(|command| *command != Command::Settings)
+            .map(|c| {
+                Item::new(
+                    "Commands",
+                    c.label(),
+                    c.hint(),
+                    Icon::Chevron,
+                    None,
+                    Action::Command(c),
+                )
+            })
+            .collect()
     })
 }

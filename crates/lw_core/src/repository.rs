@@ -10,7 +10,7 @@ use lw_sqlite::{Connection, Error, Result, Row, Value};
 use std::collections::HashMap;
 use std::sync::Mutex;
 
-pub(crate) const SONG_COLUMNS: &str = "s.id,s.songKey,s.artist,s.title,s.album,s.albumArtist,s.releaseYear,s.discNumber,s.trackNumber,s.coverArtPath,s.bookmark,s.pathHash,s.createdAt,s.updatedAt,s.localFilePath,s.fileState,s.isFavorite,s.sourceId,s.relativePath,s.duration,s.fileSize,s.fileExtension,s.sampleRate,s.bitDepth,s.sourceAvailability";
+pub(crate) const SONG_COLUMNS: &str = "s.id,s.songKey,s.artist,s.title,s.album,s.albumArtist,s.releaseYear,s.discNumber,s.trackNumber,s.coverArtPath,s.bookmark,s.pathHash,s.createdAt,s.updatedAt,s.localFilePath,s.fileState,s.isFavorite,s.sourceId,s.relativePath,s.duration,s.fileSize,s.fileExtension,s.sampleRate,s.bitDepth,s.sourceAvailability,s.bitrateKbps";
 const ALBUM_QUERY: &str = "SELECT album,artist,coverArtPath,MIN(LENGTH(artist)) FROM songs WHERE album<>'' GROUP BY album ORDER BY album";
 
 pub struct LibraryRepository {
@@ -130,6 +130,7 @@ impl LibraryRepository {
                 ("sampleRate", "REAL"),
                 ("bitDepth", "INTEGER"),
                 ("sourceAvailability", "TEXT"),
+                ("bitrateKbps", "INTEGER"),
             ] {
                 if !columns.iter().any(|column| column == name) {
                     db.execute_batch(&format!("ALTER TABLE songs ADD COLUMN {name} {definition}"))?;
@@ -216,6 +217,36 @@ impl LibraryRepository {
         let result = self
             .db
             .transaction(|db| store_song(db, song, now, &mut self.song_fts, true));
+        if result.is_err() {
+            self.song_fts.invalidate();
+        }
+        result
+    }
+
+    /// Store the reference library with its search rows, credits and lyrics in one transaction.
+    pub fn upsert_fixture_songs(
+        &mut self,
+        rows: &[(
+            Song,
+            Option<crate::discovery::Credits>,
+            Option<crate::discovery::Lyrics>,
+        )],
+        now: f64,
+    ) -> Result<Vec<i64>> {
+        let result = self.db.transaction(|db| {
+            rows.iter()
+                .map(|(song, credits, lyrics)| {
+                    let id = required(store_song(db, song, now, &mut self.song_fts, true)?.id)?;
+                    if let Some(credits) = credits {
+                        crate::discovery::store_credits(db, id, credits)?;
+                    }
+                    if let Some(lyrics) = lyrics {
+                        crate::discovery::store_lyrics(db, id, lyrics, None)?;
+                    }
+                    Ok(id)
+                })
+                .collect()
+        });
         if result.is_err() {
             self.song_fts.invalidate();
         }
@@ -622,13 +653,13 @@ pub(crate) fn store_song(
     }
     let values = song_values(song);
     let id = if let Some(id) = id {
-        let mut parameters = [Null; 26];
-        parameters[..24].copy_from_slice(&values);
-        parameters[24..].copy_from_slice(&[Real(now), Integer(id)]);
-        db.execute("UPDATE songs SET songKey=?1,artist=?2,title=?3,album=?4,albumArtist=?5,releaseYear=?6,discNumber=?7,trackNumber=?8,coverArtPath=?9,bookmark=?10,pathHash=?11,localFilePath=?14,fileState=?15,sourceId=COALESCE(?17,sourceId),relativePath=COALESCE(?18,relativePath),duration=COALESCE(?19,duration),fileSize=COALESCE(?20,fileSize),fileExtension=COALESCE(?21,fileExtension),sampleRate=COALESCE(?22,sampleRate),bitDepth=COALESCE(?23,bitDepth),sourceAvailability=COALESCE(?24,sourceAvailability),updatedAt=?25 WHERE id=?26", &parameters)?;
+        let mut parameters = [Null; 27];
+        parameters[..25].copy_from_slice(&values);
+        parameters[25..].copy_from_slice(&[Real(now), Integer(id)]);
+        db.execute("UPDATE songs SET songKey=?1,artist=?2,title=?3,album=?4,albumArtist=?5,releaseYear=?6,discNumber=?7,trackNumber=?8,coverArtPath=?9,bookmark=?10,pathHash=?11,localFilePath=?14,fileState=?15,sourceId=COALESCE(?17,sourceId),relativePath=COALESCE(?18,relativePath),duration=COALESCE(?19,duration),fileSize=COALESCE(?20,fileSize),fileExtension=COALESCE(?21,fileExtension),sampleRate=COALESCE(?22,sampleRate),bitDepth=COALESCE(?23,bitDepth),sourceAvailability=COALESCE(?24,sourceAvailability),bitrateKbps=COALESCE(?25,bitrateKbps),updatedAt=?26 WHERE id=?27", &parameters)?;
         id
     } else {
-        db.execute("INSERT INTO songs (songKey,artist,title,album,albumArtist,releaseYear,discNumber,trackNumber,coverArtPath,bookmark,pathHash,createdAt,updatedAt,localFilePath,fileState,isFavorite,sourceId,relativePath,duration,fileSize,fileExtension,sampleRate,bitDepth,sourceAvailability) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", &values)?;
+        db.execute("INSERT INTO songs (songKey,artist,title,album,albumArtist,releaseYear,discNumber,trackNumber,coverArtPath,bookmark,pathHash,createdAt,updatedAt,localFilePath,fileState,isFavorite,sourceId,relativePath,duration,fileSize,fileExtension,sampleRate,bitDepth,sourceAvailability,bitrateKbps) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", &values)?;
         db.last_insert_id()
     };
     store_fts(
@@ -704,7 +735,7 @@ pub(crate) fn get_song(db: &Connection, id: i64) -> Result<Option<Song>> {
     Ok(song)
 }
 
-fn song_values(song: &Song) -> [Value<'_>; 24] {
+fn song_values(song: &Song) -> [Value<'_>; 25] {
     [
         Integer(song.song_key),
         Text(&song.artist),
@@ -731,6 +762,9 @@ fn song_values(song: &Song) -> [Value<'_>; 24] {
         song.bit_depth.map_or(Null, Integer),
         song.source_availability
             .map_or(Null, |value| Text(value.as_str())),
+        song.bitrate_kbps
+            .filter(|&value| value > 0)
+            .map_or(Null, Integer),
     ]
 }
 
@@ -761,6 +795,7 @@ pub(crate) fn read_song(row: &Row<'_>) -> Result<Song> {
         sample_rate: row.real(22)?,
         bit_depth: row.integer(23)?,
         source_availability: row.text(24)?.and_then(FileAvailability::from_raw),
+        bitrate_kbps: row.integer(25)?,
     })
 }
 
@@ -775,6 +810,43 @@ pub(crate) fn prefix_query(query: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn fixture_batch_rolls_back_songs_credits_lyrics_and_search_on_error() {
+        use crate::discovery::{Credits, Lyrics};
+        let mut repo = LibraryRepository::open(":memory:").unwrap();
+        let song = Song {
+            song_key: 1,
+            title: "First fixture song".into(),
+            ..Song::default()
+        };
+        let bad = Song {
+            song_key: 2,
+            source_id: Some(999),
+            ..Song::default()
+        };
+        let credits = Credits {
+            display_artist: "First artist".into(),
+            ..Credits::default()
+        };
+        let lyrics = Lyrics::Plain("Fixture words".into());
+        let first = (song, Some(credits.clone()), Some(lyrics.clone()));
+        let bad = (bad, None, None);
+        assert!(
+            repo.upsert_fixture_songs(&[first.clone(), bad], 1.0)
+                .is_err()
+        );
+        assert_eq!(repo.song_count("").unwrap(), 0);
+        assert!(repo.discovery_credits().unwrap().is_empty());
+        assert!(repo.discovery_lyrics().unwrap().is_empty());
+        let ids = repo.upsert_fixture_songs(&[first], 1.0).unwrap();
+        assert_eq!(repo.matching_song_ids("fixture").unwrap(), ids);
+        assert_eq!(
+            repo.discovery_credits().unwrap().get(&ids[0]),
+            Some(&credits)
+        );
+        assert_eq!(repo.discovery_lyrics().unwrap().get(&ids[0]), Some(&lyrics));
+    }
+
     #[test]
     fn playback_file_state_changes_preserve_metadata_favorites_membership_and_fts() {
         let mut repo = LibraryRepository::open(":memory:").unwrap();
@@ -897,6 +969,7 @@ mod tests {
             file_extension: Some("flac".into()),
             sample_rate: Some(48000.0),
             bit_depth: Some(24),
+            bitrate_kbps: Some(320),
             source_availability: Some(FileAvailability::OnDevice),
             ..Song::default()
         }

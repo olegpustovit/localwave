@@ -34,6 +34,146 @@ fn catalog(count: usize) -> Catalog {
 }
 
 #[test]
+fn back_to_desktop_songs_animates_the_page_without_reprinting_rows() {
+    let catalog = catalog(16);
+    let player = PlayerView::default();
+    let mut state = ShellState::default();
+    let mut ui = crate::test_ui(Platform::Apple, Some(15), &[crate::FONT, crate::MONO]);
+    ui.set_a11y(true);
+    let draw = |ui: &mut Ui, state: &ShellState, t| {
+        crate::testing::frame(ui, &FrameIn::new(1440.0, 900.0).time(t), &mut |ui| {
+            shell(ui, &player, 0.0, &catalog, state, &mut None);
+        })
+        .unwrap();
+    };
+    let spacing = |ui: &Ui| {
+        let titles: Vec<_> = ui
+            .a11y_nodes()
+            .iter()
+            .filter(|n| {
+                n.is_role(Role::Label)
+                    && matches!(
+                        ui.a11y_name_of(n),
+                        "Quiet lights" | "An exceptionally long song title"
+                    )
+            })
+            .map(|n| n.rect.y)
+            .collect();
+        assert!(titles.len() > 5);
+        titles[5] - titles[0]
+    };
+    draw(&mut ui, &state, 0.0);
+    draw(&mut ui, &state, 1.0);
+    let at_rest = spacing(&ui);
+    state.apply(Intent::Navigate(Route::Artist(0)));
+    draw(&mut ui, &state, 1.1);
+    draw(&mut ui, &state, 2.0);
+    state.apply(Intent::Back);
+    draw(&mut ui, &state, 2.1);
+    draw(&mut ui, &state, 2.22);
+    assert!((spacing(&ui) - at_rest).abs() < 0.2);
+}
+
+#[test]
+fn resting_song_rows_recolor_without_building_in_both_directions() {
+    use lw_core::discovery::{ArtistCredit, Credits};
+    let mut second = song(1);
+    second.artist = "Second artist & Third artist".into();
+    let mut catalog = Catalog::with_library(crate::catalog::Library::with_discovery(
+        vec![song(0), second],
+        &[],
+        [(
+            1,
+            Credits {
+                display_artist: "Second artist & Third artist".into(),
+                artists: ["Second artist", "Third artist"]
+                    .map(|name| ArtistCredit {
+                        name: name.into(),
+                        ..Default::default()
+                    })
+                    .into(),
+                ..Default::default()
+            },
+        )]
+        .into(),
+        Default::default(),
+        None,
+        |_| (0, None),
+    ));
+    catalog.prepare_tables(&crate::test_table_styles()).unwrap();
+    let state = ShellState::default();
+    let player = PlayerView::default();
+    let mut ui = crate::test_ui(Platform::Apple, Some(15), &[crate::FONT, crate::MONO]);
+    ui.set_a11y(true);
+    let artist_links = |ui: &Ui| {
+        for name in ["The National", "Second artist", "Third artist"] {
+            let mut matching = ui
+                .a11y_nodes()
+                .iter()
+                .filter(|n| ui.a11y_name_of(n) == name);
+            assert!(
+                matching.next().is_some_and(|node| node.is_role(Role::Link)),
+                "{name}"
+            );
+            assert!(
+                matching.next().is_none(),
+                "duplicate accessibility name: {name}"
+            );
+        }
+    };
+    let theme = |dark| {
+        let mut theme =
+            pxui::ThemeHandle::parse(if dark { crate::DARK } else { crate::LIGHT }).unwrap();
+        crate::apply_palette(&mut theme, dark);
+        theme.animate_swap(false);
+        theme
+    };
+    let (light, dark) = (theme(false), theme(true));
+    let mut build = |ui: &mut Ui| shell(ui, &player, 0.0, &catalog, &state, &mut None);
+    let snapshot = |ui: &Ui| {
+        ui.layers()
+            .flat_map(|layer| layer.instances.iter())
+            .filter(|instance| **instance != pxui::draw::Instance::DEFAULT)
+            .copied()
+            .collect::<Vec<_>>()
+    };
+    ui.verify_views(false);
+    ui.set_theme(&light).unwrap();
+    let input = |appearance| FrameIn::new(1660.0, 872.0).appearance(appearance);
+    for _ in 0..3 {
+        crate::testing::frame(&mut ui, &input(pxui::Appearance::Light), &mut build).unwrap();
+    }
+    artist_links(&ui);
+    let mut before = snapshot(&ui);
+    for (theme, appearance) in [
+        (&dark, pxui::Appearance::Dark),
+        (&light, pxui::Appearance::Light),
+    ] {
+        ui.set_theme(theme).unwrap();
+        crate::testing::frame(&mut ui, &input(appearance), &mut build).unwrap();
+        assert_eq!(ui.rebuilt_named("song-visual"), 0, "{appearance:?}");
+        assert_eq!(ui.rebuilt_named("song-heading"), 0, "{appearance:?}");
+        let title = ui
+            .a11y_nodes()
+            .iter()
+            .filter(|n| matches!(ui.a11y_name_of(n), "Sort by Title" | "Title"))
+            .collect::<Vec<_>>();
+        assert!(title.len() == 1 && title[0].is_role(Role::ColumnHeader));
+        artist_links(&ui);
+        let retained = snapshot(&ui);
+        assert_ne!(retained, before);
+        ui.verify_views(true);
+        crate::testing::frame(&mut ui, &input(appearance), &mut build).unwrap();
+        assert!(
+            snapshot(&ui) == retained,
+            "recolor must match a fresh build"
+        );
+        ui.verify_views(false);
+        before = retained;
+    }
+}
+
+#[test]
 fn song_availability_moves_on_resize_without_rebuilding_the_mark() {
     let mut first = song(0);
     first.file_state = lw_core::FileState::Failed;
@@ -147,17 +287,27 @@ fn song_table_matches_native_columns_baselines_and_fitted_durations_at_both_dens
                     "native trailing Text rounds its intrinsic width: {:?}",
                     time.rect
                 );
-                for (name, visible) in [
-                    ("The National", width >= 400.0),
-                    ("A midnight album", width >= 520.0),
-                    ("flac", false),
+                for (name, role, visible) in [
+                    ("The National", Role::Link, width >= 400.0),
+                    ("A midnight album", Role::Link, width >= 520.0),
+                    ("FLAC", Role::Label, width >= 680.0),
                 ] {
                     assert_eq!(
                         ui.a11y_nodes()
                             .iter()
-                            .any(|node| node.is_role(Role::Label) && ui.a11y_name_of(node) == name),
+                            .any(|node| node.is_role(role) && ui.a11y_name_of(node) == name),
                         visible
                     );
+                }
+                if width >= 520.0 {
+                    let album = ui
+                        .a11y_nodes()
+                        .iter()
+                        .find(|node| {
+                            node.is_role(Role::Link) && ui.a11y_name_of(node) == "A midnight album"
+                        })
+                        .unwrap();
+                    assert!(album.rect.w > 40.0, "album link has room for its text");
                 }
                 let action = ui
                     .a11y_nodes()
@@ -168,7 +318,7 @@ fn song_table_matches_native_columns_baselines_and_fitted_durations_at_both_dens
                     })
                     .unwrap();
                 assert!(
-                    (action.rect.x - (232.0 + width - 52.0)).abs() < 0.001 && action.rect.w == 32.0
+                    (action.rect.x - (232.0 + width - 44.0)).abs() < 0.001 && action.rect.w == 32.0
                 );
                 if width == 888.0 {
                     let title = ui
@@ -250,6 +400,71 @@ fn trailing_time_heading_matches_native_rounding_and_fractional_overflow() {
                     && (rect.y - 10.0).abs() < 0.001,
                 "native Time heading {width}/{scale}: {rect:?} (ends at {end})"
             );
+        }
+    }
+}
+
+#[test]
+fn desktop_song_rows_stay_kept_when_only_viewport_height_changes() {
+    let catalog = crate::tests::prepared(
+        (1..=64)
+            .map(|id| lw_core::Song {
+                id: Some(id),
+                title: format!("Song {id}"),
+                artist: "Artist".into(),
+                album: "Album".into(),
+                ..Default::default()
+            })
+            .collect(),
+    );
+    let player = PlayerView::default();
+    let state = ShellState::default();
+    let mut ui = crate::test_ui(Platform::Apple, Some(15), &[crate::FONT, crate::MONO]);
+    ui.set_a11y(true);
+    ui.verify_views(false);
+    let mut first_rect = None;
+    for (i, height) in [920.0, 920.0, 880.0, 840.0].into_iter().enumerate() {
+        let frame = FrameIn::new(1440.0, height)
+            .time(i as f64)
+            .reduced_motion(true);
+        crate::testing::frame(&mut ui, &frame, &mut |ui| {
+            shell(ui, &player, 0.0, &catalog, &state, &mut None)
+        })
+        .unwrap();
+        let row = ui
+            .a11y_nodes()
+            .iter()
+            .find(|node| node.is_role(Role::ListItem) && ui.a11y_name_of(node) == "Song 1")
+            .expect("the first song stays visible");
+        assert_eq!(row.rect, *first_rect.get_or_insert(row.rect));
+        if i >= 2 {
+            assert_eq!(ui.rebuilt_named("song-visual"), 0);
+        }
+    }
+}
+
+#[test]
+fn resizing_a_song_title_that_fits_preserves_its_layout() {
+    let mut ui = crate::test_ui(Platform::Apple, Some(15), &[crate::FONT, crate::MONO]);
+    ui.set_a11y(true);
+    ui.verify_views(false);
+    let text = "Quiet lights";
+    for (i, width) in [240.0, 240.0, 160.0, 280.0].into_iter().enumerate() {
+        let layouts = ui.text_layout_count();
+        crate::testing::frame(&mut ui, &FrameIn::new(480.0, 120.0), &mut |ui| {
+            ui.label_at(
+                "title".into(),
+                Rect::new(8.0, 8.0, width, body_line_height(Column::Title)),
+                text,
+                body_label(Column::Title, false).color(INK),
+            )
+            .unwrap();
+        })
+        .unwrap();
+        let label = pxui::testing::find(&ui, Role::Label, text).unwrap();
+        assert_eq!(label.w, width);
+        if i >= 2 {
+            assert_eq!(ui.text_layout_count(), layouts);
         }
     }
 }
@@ -860,11 +1075,12 @@ fn availability_state_pop_matches_native_scale_and_preserves_song_identity_witho
                 let expected = 10.0
                     * (0.3
                         + 0.7
-                            * crate::motion::spring(crate::motion::BASE)
+                            * crate::motion::Timing::new(crate::motion::BASE, 6.0)
+                                .curve()
                                 .at(crate::motion::BASE * progress));
                 assert!(
                     (glyph(&ui).w - expected).abs() < 0.002,
-                    "native state pop at {progress}: {:?}, expected {expected}",
+                    "availability glide at {progress}: {:?}, expected {expected}",
                     glyph(&ui)
                 );
             }
@@ -1109,7 +1325,7 @@ fn prewarmed_song_cells_match_normal_wrapping_density_current_weight_and_album_n
     }
     assert!(overflowing > 0, "the narrow table overflows numeric cells");
     let window =
-        crate::song_text::Window::new(&catalog, Route::Songs, [100.0; 7], 1.0, None, 0, usize::MAX)
+        crate::song_text::Window::new(&catalog, Route::Songs, [100.0; 8], 1.0, None, 0, usize::MAX)
             .unwrap();
     assert!(window.rows().len() <= crate::song_text::MAX_ROWS);
     assert!(window.matches(&catalog.clone(), Route::Songs));
@@ -1118,7 +1334,7 @@ fn prewarmed_song_cells_match_normal_wrapping_density_current_weight_and_album_n
 }
 
 #[test]
-fn track_menu_follows_swift_order_enablement_submenu_and_right_click_without_allocations() {
+fn track_menu_follows_prototype_order_enablement_submenu_and_right_click_without_allocations() {
     use lw_core::context::PlaybackContext;
     mem_sys::set_peer(pxui::library_counter);
     let mut catalog = crate::tests::prepared(vec![
@@ -1207,16 +1423,19 @@ fn track_menu_follows_swift_order_enablement_submenu_and_right_click_without_all
         ("Add to queue", true),
         ("Add to list", true),
         ("Go to album", true),
-        ("Go to artist", true),
-        (reveal, false),
+        ("Go to The National", true),
         ("Favorite", true),
         ("Keep offline", true),
+        (reveal, false),
         ("Share…", false),
         ("Edit info…", true),
         ("Delete…", true),
     ];
     if cfg!(target_os = "linux") {
         expected.retain(|item| item.0 != "Share…");
+    }
+    if cfg!(target_os = "ios") {
+        expected.retain(|item| item.0 != reveal);
     }
     let names = |items: &[(String, bool)]| {
         items
@@ -1227,17 +1446,9 @@ fn track_menu_follows_swift_order_enablement_submenu_and_right_click_without_all
     let got = names(&items(&ui));
     let want: Vec<_> = expected
         .iter()
-        .map(|(name, on)| (name.to_string(), *on && !cfg!(target_os = "ios")))
+        .map(|(name, on)| (name.to_string(), *on))
         .collect();
-    assert_eq!(
-        got.iter().map(|item| item.0.as_str()).collect::<Vec<_>>(),
-        expected.iter().map(|item| item.0).collect::<Vec<_>>()
-    );
-    assert_eq!(got.iter().map(|item| item.1).collect::<Vec<_>>(), {
-        let mut on = want.iter().map(|item| item.1).collect::<Vec<_>>();
-        on[6] = false;
-        on
-    });
+    assert_eq!(got, want);
     // The labels sit 12 points inside the panel and the first row clears its top edge.
     let play = ui
         .a11y_nodes()
@@ -1315,7 +1526,7 @@ fn track_menu_follows_swift_order_enablement_submenu_and_right_click_without_all
         ("Play next", Intent::PlayNext(1)),
         ("Add to queue", Intent::AppendSong(1)),
         ("Go to album", Intent::Navigate(routes[1])),
-        ("Go to artist", Intent::Navigate(routes[0])),
+        ("Go to The National", Intent::Navigate(routes[0])),
         ("Keep offline", Intent::KeepOffline(1)),
     ] {
         activate(&mut ui, label);
@@ -1387,7 +1598,12 @@ fn track_menu_follows_swift_order_enablement_submenu_and_right_click_without_all
     state.apply(Intent::Navigate(Route::Collection(slot)));
     state.apply(Intent::SongMenu(0, 1, morning, (500.0, 200.0)));
     run(&mut ui, &state, &mut frame, &mut intent);
-    assert_eq!(items(&ui).last().unwrap().0, "Remove from list");
+    let order = items(&ui);
+    let offline = order
+        .iter()
+        .position(|item| item.0 == "Keep offline")
+        .unwrap();
+    assert_eq!(order[offline + 1].0, "Remove from list");
     activate(&mut ui, "Remove from list");
     run(&mut ui, &state, &mut frame, &mut intent);
     assert_eq!(intent, Some(Intent::RemoveFromList { song: 1, list: 7 }));
@@ -1446,6 +1662,91 @@ fn track_menu_follows_swift_order_enablement_submenu_and_right_click_without_all
             assert_eq!(mem_sys::local_alloc_count(), 0, "warm track menu");
         }
     }
+}
+
+#[test]
+fn desktop_add_to_list_prints_new_rows_on_the_same_menu() {
+    let mut catalog = titled(4);
+    catalog.add_collection(
+        "Mix",
+        vec![0],
+        lw_core::context::PlaybackContext::Playlist {
+            id: 7,
+            name: "Mix".into(),
+        },
+    );
+    let all = catalog.all.as_ref().unwrap().key;
+    let song = catalog.all.as_ref().unwrap().ids[0];
+    let mut state = ShellState::default();
+    state.apply(Intent::Navigate(Route::Songs));
+    let mut ui = crate::test_ui(Platform::Apple, Some(15), &[crate::FONT, crate::MONO]);
+    ui.set_a11y(true);
+    ui.verify_views(false);
+    let draw = |ui: &mut Ui, state: &ShellState, time, events: &[pxui::Event]| {
+        let mut intent = None;
+        crate::testing::frame(
+            ui,
+            &FrameIn::new(1440.0, 900.0).time(time).events(events),
+            &mut |ui| {
+                shell(
+                    ui,
+                    &PlayerView::default(),
+                    0.0,
+                    &catalog,
+                    state,
+                    &mut intent,
+                )
+            },
+        )
+        .unwrap();
+        intent
+    };
+    let find = |ui: &Ui, role: Role, name: &str| {
+        *ui.a11y_nodes()
+            .iter()
+            .find(|node| node.is_role(role) && ui.a11y_name_of(node) == name)
+            .unwrap()
+    };
+    draw(&mut ui, &state, 0.0, &[]);
+    let trigger = Rect::new(682.0, 100.0, 18.0, 18.0);
+    state.popup_pressed.set(Some(trigger));
+    state.apply(Intent::SongMenu(0, song, all, (500.0, 120.0)));
+    draw(&mut ui, &state, 0.01, &[]);
+    draw(&mut ui, &state, 0.02, &[]);
+    draw(&mut ui, &state, 0.8, &[]);
+    let before = find(&ui, Role::Menu, "Song actions").rect;
+    let row = find(&ui, Role::MenuItem, "Add to list");
+    let (x, y) = (f64::from(row.rect.x + 10.0), f64::from(row.rect.y + 10.0));
+    let event = |kind| pxui::Event::pointer(kind, 0, x, y);
+    let step = draw(
+        &mut ui,
+        &state,
+        0.81,
+        &[
+            event(input::wire::POINTER_MOVED),
+            event(input::wire::POINTER_PRESSED),
+            event(input::wire::POINTER_RELEASED),
+        ],
+    );
+    assert_eq!(step, Some(Intent::SongMenuLists));
+    state.apply(step.unwrap());
+    assert_eq!(state.popup_origin, Some(trigger));
+    assert!((state.song_menu_step_y - row.rect.y).abs() <= 1.0);
+    draw(&mut ui, &state, 0.82, &[]);
+    draw(&mut ui, &state, 0.85, &[]);
+    let moving = find(&ui, Role::MenuItem, "New list…").rect;
+    draw(&mut ui, &state, 1.4, &[]);
+    let resting = find(&ui, Role::MenuItem, "New list…").rect;
+    let after = find(&ui, Role::Menu, "Add to list").rect;
+    assert_eq!(
+        (before.x + before.w, before.y),
+        (after.x + after.w, after.y)
+    );
+    assert!(after.h < before.h);
+    assert!(
+        moving.y > resting.y && (moving.x - resting.x).abs() < 0.1,
+        "{moving:?} → {resting:?}"
+    );
 }
 
 #[test]
@@ -1520,6 +1821,10 @@ fn list_management_dialogs_menu_confirmation_reorder_and_scrolling_panel() {
     run(&mut ui, &state, &[]);
     activate(&mut ui, Role::Button, "Create");
     assert_eq!(run(&mut ui, &state, &[]), None, "blank name");
+    assert!(
+        ui.text_input_focused(),
+        "a blank Create keeps focus in the name field"
+    );
     let name = Query::new("  Road trip  ").unwrap();
     state.apply(Intent::EditPlaylistName(name));
     run(&mut ui, &state, &[]);
@@ -1536,8 +1841,18 @@ fn list_management_dialogs_menu_confirmation_reorder_and_scrolling_panel() {
 
     // Track menu: New list… carries the song; every list is reachable by scrolling the panel.
     state.apply(Intent::SongMenu(1, 1, all, (500.0, 200.0)));
+    run(&mut ui, &state, &[]);
+    let (_, original) = find(&ui, Role::Menu, "Song actions").unwrap();
+    activate(&mut ui, Role::MenuItem, "Add to list");
+    assert_eq!(run(&mut ui, &state, &[]), Some(Intent::SongMenuLists));
     state.apply(Intent::SongMenuLists);
     run(&mut ui, &state, &[]);
+    let (_, stepped) = find(&ui, Role::Menu, "Add to list").unwrap();
+    assert_eq!(
+        (original.x + original.w, original.y),
+        (stepped.x + stepped.w, stepped.y)
+    );
+    assert!(find(&ui, Role::Menu, "Song actions").is_none());
     let (_, first) = find(&ui, Role::MenuItem, "New list…").unwrap();
     let bottom = first.y + 8.0 * 36.0 + 2.0;
     let last = |ui: &Ui| find(ui, Role::MenuItem, "List 19").map(|item| item.1);
@@ -1640,6 +1955,15 @@ fn list_management_dialogs_menu_confirmation_reorder_and_scrolling_panel() {
     run(&mut ui, &state, &secondary[..1]);
     let opened = run(&mut ui, &state, &secondary[1..]);
     assert!(matches!(opened, Some(Intent::ListMenu(7, _))), "{opened:?}");
+    state.apply(opened.unwrap());
+    run(&mut ui, &state, &[]);
+    let route = state.route;
+    activate(&mut ui, Role::MenuItem, "Add to queue");
+    let queue = Intent::ListAction(7, crate::PageAction::AddToQueue);
+    assert_eq!(run(&mut ui, &state, &[]), Some(queue));
+    assert!(!state.apply(queue));
+    assert!(state.list_menu.is_none());
+    assert_eq!(state.route, route);
     state.apply(opened.unwrap());
     run(&mut ui, &state, &[]);
     activate(&mut ui, Role::MenuItem, "Rename…");
@@ -2144,7 +2468,7 @@ fn onboarding_and_route_empty_states_show_their_text_without_warm_allocations() 
         "0 songs so far",
         "Google Drive not in the list?",
         "Point it at a folder.",
-        "Choose a folder in Files",
+        "Add a server",
         "Your files stay where they are. Nothing is uploaded.",
     ] {
         assert!(has(&names, text), "onboarding: {text}");
@@ -2213,6 +2537,10 @@ fn onboarding_and_route_empty_states_show_their_text_without_warm_allocations() 
         press(&mut ui, "Explore the library", 11.0),
         Some(Intent::Navigate(Route::Albums))
     );
+    assert_eq!(
+        press(&mut ui, "Add a server", 11.5),
+        Some(Intent::ShowAddServer)
+    );
     let help = super::super::onboarding::DRIVE_HELP;
     assert!(!has(&show(&mut ui, &empty, &state, &player), help));
     assert_eq!(press(&mut ui, "Google Drive not in the list?", 12.0), None);
@@ -2253,14 +2581,14 @@ fn onboarding_and_route_empty_states_show_their_text_without_warm_allocations() 
         let names = show(&mut ui, &sourced, &state, &player);
         assert!(has(&names, onboarding::LIBRARY_EMPTY), "{route:?}");
     }
-    // Find without a query hints; a list without songs has its own text.
+    // Find without a query offers its listening or shuffle suggestions.
     let find = &mut state;
     find.apply(Intent::Navigate(Route::Find));
     let request = find.request(&filled).unwrap();
     filled.project(request, Vec::new());
     assert!(has(
         &show(&mut ui, &filled, &*find, &player),
-        onboarding::FIND_HINT
+        "Shuffle everything"
     ));
     let lists = &mut state;
     lists.apply(Intent::Navigate(Route::Collection(list)));
@@ -2376,10 +2704,10 @@ fn song_drag_carries_row_or_selection_and_drops_on_lists_and_up_next() {
             && damage[1] + damage[3] > rect.y
     };
     let centre = |rect: Rect| (rect.x + rect.w * 0.5, rect.y + rect.h * 0.5);
-    // Press `row`, drag onto `target` and hover there, then release or cancel with Esc.
+    // Drag from the title, leaving the independent artist and album links clickable.
     macro_rules! drag {
         ($row:expr, $target:expr, $end:expr) => {{
-            let (x, y) = centre(find(&ui, Role::ListItem, $row));
+            let (x, y) = centre(find(&ui, Role::Label, $row));
             let (tx, ty) = centre($target);
             run(&mut ui, &[pointer(input::wire::POINTER_MOVED, x, y)]);
             run(&mut ui, &[pointer(input::wire::POINTER_PRESSED, x, y)]);
@@ -2439,7 +2767,7 @@ fn song_drag_carries_row_or_selection_and_drops_on_lists_and_up_next() {
         })
     };
     let favorites = find(&ui, Role::ListItem, "Favorites");
-    let (x, y) = centre(find(&ui, Role::ListItem, "T2"));
+    let (x, y) = centre(find(&ui, Role::Label, "T2"));
     run(&mut ui, &[pointer(input::wire::POINTER_MOVED, x, y)]);
     run(&mut ui, &[pointer(input::wire::POINTER_PRESSED, x, y)]);
     run(&mut ui, &[pointer(input::wire::POINTER_MOVED, x, y + 8.0)]);
@@ -2469,7 +2797,7 @@ fn song_drag_carries_row_or_selection_and_drops_on_lists_and_up_next() {
     run(&mut ui, &[pointer(input::wire::POINTER_RELEASED, x, y)]);
     run(&mut ui, &[]);
     // Warm frames during a drag allocate nothing.
-    let (x, y) = centre(find(&ui, Role::ListItem, "T2"));
+    let (x, y) = centre(find(&ui, Role::Label, "T2"));
     run(&mut ui, &[pointer(input::wire::POINTER_PRESSED, x, y)]);
     run(&mut ui, &[pointer(input::wire::POINTER_MOVED, x, y + 8.0)]);
     let (mx, my) = centre(up_next);
@@ -2481,7 +2809,7 @@ fn song_drag_carries_row_or_selection_and_drops_on_lists_and_up_next() {
     ui.verify_views(false);
     run(&mut ui, &[]);
     assert_eq!(
-        ui.rebuilt_named("up-next"),
+        ui.rebuilt_named("now-bottom"),
         0,
         "a stationary song carry keeps the queue rows"
     );
@@ -2832,7 +3160,8 @@ fn scrolled_song_rows_keep_their_cells_and_are_all_repainted() {
 }
 
 #[test]
-fn onboarding_keeps_its_keys_at_the_bottom_in_portrait_and_scrolls_clear_of_landscape_safe_areas() {
+fn onboarding_places_the_folder_key_below_the_steps_in_portrait_and_scrolls_clear_of_landscape_safe_areas()
+ {
     let mut empty = titled(0);
     std::sync::Arc::make_mut(&mut empty.library).set_source_count(0);
     let mut ui = crate::test_ui(Platform::Apple, Some(15), &[crate::FONT, crate::MONO]);
@@ -2858,17 +3187,20 @@ fn onboarding_keeps_its_keys_at_the_bottom_in_portrait_and_scrolls_clear_of_land
     let rect = |ui: &Ui, name: &str| {
         ui.a11y_nodes()
             .iter()
-            .find(|node| ui.a11y_name_of(node) == name)
+            .find(|node| {
+                ui.a11y_name_of(node) == name
+                    && (name != "Choose a folder" || node.is_role(Role::Button))
+            })
             .unwrap_or_else(|| panic!("{name}"))
             .rect
     };
-    // iPhone 16 Pro portrait: the page fits, so its flex keeps the keys where they were.
+    // iPhone 16 Pro portrait: the key follows the folder examples.
     frame(&mut ui, (402.0, 874.0), [59.0, 0.0, 34.0, 0.0], &[]);
     let choose = rect(&ui, "Choose a folder");
     assert_eq!(
         (choose.x, choose.y, choose.w, choose.h),
-        (16.0, 626.50006, 370.0, 52.0),
-        "the portrait page is unchanged"
+        (16.0, 567.0, 370.0, 52.0),
+        "the folder key spans the padded column"
     );
     // Landscape with the sensor housing on the left: clear of it and of the home indicator, and scrollable.
     frame(&mut ui, (874.0, 402.0), [0.0, 62.0, 21.0, 62.0], &[]);
@@ -2932,4 +3264,140 @@ fn onboarding_keeps_its_keys_at_the_bottom_in_portrait_and_scrolls_clear_of_land
     mem_sys::local_reset();
     frame(&mut ui, (874.0, 402.0), [0.0, 62.0, 21.0, 62.0], &[]);
     assert_eq!(mem_sys::local_alloc_count(), 0, "warm landscape onboarding");
+}
+
+#[test]
+fn panel_moves_retained_song_ink_without_rebuilding_at_settle() {
+    let catalog = catalog(32);
+    let player = PlayerView::default();
+    for verify in [false, true] {
+        let mut state = ShellState::default();
+        let mut ui = crate::test_ui(Platform::Apple, Some(15), &[crate::FONT, crate::MONO]);
+        ui.verify_views(verify);
+        let draw = |ui: &mut Ui, state: &ShellState, time: f64| {
+            crate::testing::frame(ui, &FrameIn::new(1440.0, 872.0).time(time), &mut |ui| {
+                shell(ui, &player, 0.0, &catalog, state, &mut None)
+            })
+            .unwrap();
+            let key = TIME_HEADING.with(|h| h.get()).unwrap().box_key;
+            ui.box_of_key(Key::Resolved(key))
+                .map(|view| ui.rect(&view).x)
+                .unwrap()
+        };
+        draw(&mut ui, &state, 0.0);
+        let mut before = draw(&mut ui, &state, 1.0);
+        for (start, direction) in [(2.0, 1.0), (3.0, -1.0)] {
+            state.apply(Intent::TogglePanel);
+            let start_x = draw(&mut ui, &state, start);
+            assert!((start_x - before).abs() < 1.0, "{before} vs {start_x}");
+            let middle = draw(&mut ui, &state, start + 0.12);
+            assert!((middle - start_x) * direction > 40.0);
+            if !verify {
+                assert_eq!(ui.rebuilt_named("song-visual"), 0);
+                assert_eq!(ui.rebuilt_named("column-ink"), 0);
+            }
+            let settled = draw(&mut ui, &state, start + 0.8);
+            assert!((settled - middle) * direction > 20.0);
+            if !verify {
+                assert_eq!(ui.rebuilt_named("song-visual"), 0, "same widths at settle");
+                assert_eq!(ui.rebuilt_named("column-ink"), 0);
+            }
+            before = settled;
+        }
+    }
+}
+
+#[test]
+fn a_title_sort_moves_an_existing_song_to_its_new_row() {
+    let mut catalog = catalog(2);
+    let mut state = ShellState::default();
+    let mut ui = crate::test_ui(Platform::Apple, Some(15), &[crate::FONT, crate::MONO]);
+    ui.set_a11y(true);
+    ui.verify_views(true);
+    let build = |ui: &mut Ui, catalog: &Catalog, state: &ShellState, time: f64| {
+        let frame = FrameIn::new(1440.0, 872.0).time(time);
+        crate::testing::frame(ui, &frame, &mut |ui| {
+            shell(ui, &PlayerView::default(), 0.0, catalog, state, &mut None)
+        })
+        .unwrap();
+        ui.a11y_nodes()
+            .iter()
+            .find(|node| node.is_role(Role::Label) && ui.a11y_name_of(node) == "Quiet lights")
+            .unwrap()
+            .rect
+            .y
+    };
+    build(&mut ui, &catalog, &state, 0.0);
+    let before = build(&mut ui, &catalog, &state, 1.0);
+    let heading = ui
+        .a11y_nodes()
+        .iter()
+        .find(|node| node.is_role(Role::ColumnHeader) && ui.a11y_name_of(node) == "Sort by Title")
+        .expect("title sort heading")
+        .rect;
+    let (x, y) = (
+        f64::from(heading.x + heading.w * 0.5),
+        f64::from(heading.y + 12.0),
+    );
+    let events = [
+        pxui::Event::pointer(input::wire::POINTER_MOVED, 0, x, y),
+        pxui::Event::pointer(input::wire::POINTER_PRESSED, 0, x, y),
+        pxui::Event::pointer(input::wire::POINTER_RELEASED, 0, x, y),
+    ];
+    let mut intent = None;
+    crate::testing::frame(
+        &mut ui,
+        &FrameIn::new(1440.0, 872.0).time(1.9).events(&events),
+        &mut |ui| {
+            shell(
+                ui,
+                &PlayerView::default(),
+                0.0,
+                &catalog,
+                &state,
+                &mut intent,
+            )
+        },
+    )
+    .unwrap();
+    assert_eq!(intent, Some(Intent::SortBy(Some((Sort::Title, true)))));
+    state.apply(intent.unwrap());
+    catalog.project(state.request(&catalog).unwrap(), vec![1, 0]);
+    let start = build(&mut ui, &catalog, &state, 2.0);
+    let middle = build(&mut ui, &catalog, &state, 2.12);
+    let end = build(&mut ui, &catalog, &state, 2.8);
+    assert!((start - before).abs() < 1.0, "{before}, {start}");
+    assert!(start < middle && middle < end, "{start}, {middle}, {end}");
+    assert!((end - before - 38.0).abs() < 1.0, "{before}, {end}");
+}
+
+#[test]
+fn song_duration_tracks_heading_across_panel_toggle() {
+    let catalog = catalog(4);
+    let mut state = ShellState::default();
+    let mut ui = crate::test_ui(Platform::Apple, Some(15), &[crate::FONT, crate::MONO]);
+    ui.set_a11y(true);
+    let frame = |ui: &mut Ui, state: &ShellState, t| {
+        crate::testing::frame(ui, &FrameIn::new(1440.0, 900.0).time(t), &mut |ui| {
+            shell(ui, &PlayerView::default(), 0.0, &catalog, state, &mut None)
+        })
+        .unwrap();
+        let d = pxui::testing::find(ui, Role::Label, "4:00").unwrap();
+        let key = TIME_HEADING.with(|h| h.get()).unwrap().box_key;
+        let heading = ui.rect(&ui.box_of_key(Key::Resolved(key)).unwrap());
+        (d.x + d.w, heading.x + heading.w)
+    };
+    frame(&mut ui, &state, 0.0);
+    let (a, b) = frame(&mut ui, &state, 1.0);
+    for t in [2.0, 3.0] {
+        state.apply(Intent::TogglePanel);
+        for dt in [0.0, 0.04, 0.12, 0.25, 0.7] {
+            let (x, y) = frame(&mut ui, &state, t + dt);
+            assert!(
+                (x - y - (a - b)).abs() <= 1.0,
+                "{t}+{dt}: duration edge {x}, heading edge {y}, expected difference {}",
+                a - b
+            );
+        }
+    }
 }

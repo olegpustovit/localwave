@@ -17,7 +17,8 @@
 //!
 //! Preserve logical queue selection while native advance awaits acknowledgement. Coalesce
 //! volume/seek without cancelling preparation; queue changes fence operations/preparation. Browse
-//! has its own coalesced fixed-capacity slot, independent of playback capacity, and never fences
+//! has its own coalesced fixed-capacity slot. A newer request cancels an in-progress search.
+//! Browse runs independently of playback capacity and never fences
 //! preparation. Drive acknowledgements/preparation before sorting; revisions and preparation
 //! identities never decrease when a reserved control follows a newer ordinary control. Alternate
 //! continuous volume/seek with ready current/upcoming preparation and alternate both control kinds.
@@ -57,7 +58,7 @@ use lw_apple_sys::session::Event as AudioEvent;
 use lw_core::context::PlaybackContext;
 use lw_core::playback::{Phase, Reading};
 use lw_core::player::{Action, Ticket};
-use lw_ui::browse::Request;
+use lw_ui::browse::{RecentSearches, Request};
 use std::collections::VecDeque;
 use std::io;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -75,6 +76,7 @@ pub struct Controller {
     status: Status,
     /// The latest seek (command revision, target) the worker's status does not include yet.
     seek: Option<(u64, f64)>,
+    shuffle: Option<(u64, bool)>,
     faulted: bool,
     feedback: Feedback,
     media: Option<crate::media::Media>,
@@ -99,6 +101,9 @@ impl Controller {
                 commands: VecDeque::with_capacity(32),
                 priority: None,
                 browse: None,
+                startup_searches: None,
+                pending_searches: None,
+                cleared_searches: false,
                 events: VecDeque::with_capacity(128),
                 native: native.snapshot(),
                 dirty: false,
@@ -106,6 +111,9 @@ impl Controller {
                 output: None,
                 fault: None,
                 transfers: Vec::new(),
+                lyrics_request: None,
+                lyrics_import: None,
+                lyrics_completion: None,
                 transfer_progress: false,
                 status: status.clone(),
                 closed: false,
@@ -115,7 +123,10 @@ impl Controller {
             changed: Condvar::new(),
             cancelled: AtomicBool::new(false),
             waveform_cancelled: AtomicBool::new(false),
+            #[cfg(debug_assertions)]
+            reference_hold_preparation: AtomicBool::new(false),
             preparation: AtomicU64::new(0),
+            browse_revision: AtomicU64::new(0),
             wake,
         });
         let worker_shared = shared.clone();
@@ -131,6 +142,7 @@ impl Controller {
             preparation: 0,
             status,
             seek: None,
+            shuffle: None,
             faulted: false,
             feedback: Feedback::default(),
             media: None,
@@ -158,6 +170,10 @@ impl Controller {
     pub fn status(&self) -> &Status {
         &self.status
     }
+    #[cfg(debug_assertions)]
+    pub fn hold_reference_preparation(&self) {
+        self.shared.reference_hold_preparation.store(true, Ordering::SeqCst);
+    }
     pub fn catalog(&self) -> &lw_ui::catalog::Catalog {
         &self.catalog
     }
@@ -165,6 +181,15 @@ impl Controller {
     pub fn catalog_pending(&self) -> bool {
         self.shared.inbox.lock().unwrap().has_pending_catalog()
     }
+    pub fn take_startup_searches(&mut self) -> Option<RecentSearches> {
+        self.shared.inbox.lock().unwrap().startup_searches.take()
+    }
+
+    pub fn save_recent_searches(&mut self, searches: RecentSearches, clear: bool) {
+        self.shared.inbox.lock().unwrap().record_searches(searches, clear);
+        self.shared.changed.notify_one();
+    }
+
     pub fn native_snapshot(&self) -> Snapshot {
         self.native.snapshot()
     }
@@ -186,6 +211,10 @@ impl Controller {
         let changes_item = command.changes_item();
         let seek = match command {
             Command::Seek(seconds) => Some((revision, seconds)),
+            _ => None,
+        };
+        let shuffle = match command {
+            Command::Shuffle { enabled, .. } => Some((revision, enabled)),
             _ => None,
         };
         let fences_preparation = command.fences_preparation();
@@ -249,6 +278,10 @@ impl Controller {
             self.seek = seek;
             self.status.hold_seek(&mut self.seek);
         }
+        if shuffle.is_some() {
+            self.shuffle = shuffle;
+            self.status.hold_shuffle(&mut self.shuffle);
+        }
         self.shared.changed.notify_one();
         Ok(revision)
     }
@@ -265,6 +298,9 @@ impl Controller {
                 return Err(io::ErrorKind::BrokenPipe.into());
             }
             inbox.browse = Some((revision, request));
+            self.shared
+                .browse_revision
+                .store(revision, Ordering::Relaxed);
             self.shared.waveform_cancelled.store(true, Ordering::SeqCst);
             self.revision = revision;
         }
@@ -397,7 +433,8 @@ impl Controller {
         let mut status_changed = false;
         if let Some(mut status) = poll.status {
             status.hold_seek(&mut self.seek);
-            status_changed = status.shown() != self.status.shown();
+            status.hold_shuffle(&mut self.shuffle);
+            status_changed = status.shown() != self.status.shown() || status.shuffled != self.status.shuffled;
             self.status = status;
         }
         if self.feedback.pending() {
@@ -476,12 +513,14 @@ impl Controller {
 impl Drop for Controller {
     fn drop(&mut self) {
         self.media.take();
+        let last = self.native.snapshot();
         self.native.stop();
         self.shared.cancelled.store(true, Ordering::SeqCst);
         self.shared.waveform_cancelled.store(true, Ordering::SeqCst);
         let output = {
             let mut inbox = self.shared.inbox.lock().unwrap();
             self.feedback.flush(&mut inbox);
+            inbox.native = last;
             inbox.closed = true;
             inbox.output.take()
         };
@@ -502,6 +541,7 @@ use worker::*;
 
 mod background;
 mod commands;
+mod lyrics;
 mod state;
 
 #[cfg(test)]

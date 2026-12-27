@@ -3,6 +3,7 @@ pub mod cache;
 mod catalog;
 pub mod context;
 mod decimal;
+pub mod discovery;
 pub mod file_access;
 pub mod flac;
 pub mod import;
@@ -16,6 +17,7 @@ pub mod remote;
 pub mod repository;
 pub mod waveform;
 
+pub use catalog::DeletedPlaylist;
 pub use models::{
     AUDIO_EXTENSIONS, Album, FileAvailability, FileState, Playlist, Song, Source, SourcePath, User,
     hash_string, song_key,

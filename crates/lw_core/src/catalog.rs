@@ -11,12 +11,33 @@ const PATH_COLUMNS: &str = "id,sourceId,pathId,parentPathId,name,relativePath,is
 const MISSING: &str = "s.relativePath IS NOT NULL AND s.localFilePath IS NULL AND NOT EXISTS(SELECT 1 FROM source_paths p WHERE p.sourceId=s.sourceId AND p.relativePath=s.relativePath)";
 const LIST_COLUMNS: &str = "id,name,CAST(strftime('%s',createdAt) AS REAL)+CAST(substr(createdAt,20) AS REAL),CAST(strftime('%s',updatedAt) AS REAL)+CAST(substr(updatedAt,20) AS REAL)";
 
+/// A deleted list's database values. Kept only in memory while Undo is offered.
+pub struct DeletedPlaylist {
+    id: i64,
+    pub name: String,
+    created: String,
+    updated: Option<String>,
+    songs: Vec<i64>,
+}
+
 pub(crate) fn migrate(db: &Connection) -> Result<()> {
     db.execute_batch(include_str!("catalog.sql"))?;
     for (table, column, definition) in [
         ("sources", "bookmark", "BLOB"),
         ("sources", "remoteSyncFormat", "INTEGER NOT NULL DEFAULT 0"),
         ("source_paths", "fileSize", "INTEGER"),
+        ("lw_discovery_lyrics", "source", "TEXT"),
+        (
+            "lw_discovery_lyrics",
+            "stanzaStart",
+            "INTEGER NOT NULL DEFAULT 0",
+        ),
+        ("lw_discovery_song", "genres", "TEXT NOT NULL DEFAULT ''"),
+        (
+            "lw_discovery_song",
+            "remixersComplete",
+            "INTEGER NOT NULL DEFAULT 0",
+        ),
     ] {
         let mut exists = false;
         db.query(&format!("PRAGMA table_info({table})"), &[], &mut |row| {
@@ -135,13 +156,58 @@ impl LibraryRepository {
     }
 
     pub fn delete_playlist(&mut self, id: i64) -> Result<()> {
+        self.db.transaction(|db| delete_playlist(db, id))
+    }
+
+    pub fn delete_playlist_with_undo(&mut self, id: i64) -> Result<DeletedPlaylist> {
+        self.db.transaction(|db| {
+            let songs = playlist_order(db, id)?;
+            let mut list = None;
+            db.query(
+                "SELECT name,createdAt,updatedAt FROM playlists WHERE id=?",
+                &[Integer(id)],
+                &mut |row| {
+                    list = Some((
+                        required(row.text(0)?)?.to_owned(),
+                        required(row.text(1)?)?.to_owned(),
+                        row.text(2)?.map(str::to_owned),
+                    ));
+                    Ok(())
+                },
+            )?;
+            let (name, created, updated) = required(list)?;
+            delete_playlist(db, id)?;
+            Ok(DeletedPlaylist {
+                id,
+                name,
+                created,
+                updated,
+                songs,
+            })
+        })
+    }
+
+    /// Restores the list and returns how many of its songs no longer exist.
+    pub fn restore_deleted_playlist(&mut self, list: DeletedPlaylist) -> Result<usize> {
         self.db.transaction(|db| {
             db.execute(
-                "DELETE FROM playlist_songs WHERE playlistId=?",
-                &[Integer(id)],
+                "INSERT INTO playlists(id,name,createdAt,updatedAt) VALUES (?,?,?,?)",
+                &[
+                    Integer(list.id),
+                    Text(&list.name),
+                    Text(&list.created),
+                    list.updated.as_deref().map_or(Null, Text),
+                ],
             )?;
-            db.execute("DELETE FROM playlists WHERE id=?", &[Integer(id)])?;
-            Ok(())
+            let mut missing = 0;
+            for (position, song) in list.songs.into_iter().enumerate() {
+                let inserted = db.execute(
+                    "INSERT INTO playlist_songs (playlistId,songId,position) SELECT ?,id,? FROM songs WHERE id=?",
+                    &[Integer(list.id), Integer(position as i64), Integer(song)],
+                )?;
+                missing += usize::from(inserted == 0);
+            }
+            Ok(missing)
         })
     }
 
@@ -164,14 +230,45 @@ impl LibraryRepository {
     }
 
     pub fn remove_playlist_songs(&mut self, list_id: i64, song_ids: &[i64]) -> Result<()> {
+        self.db
+            .transaction(|db| remove_playlist_songs(db, list_id, song_ids))
+    }
+
+    /// Gets both orders in the same transaction as the edit, including when a source is removed on another connection.
+    pub fn edit_playlist_membership(
+        &mut self,
+        list_id: i64,
+        song_ids: &[i64],
+        add: bool,
+    ) -> Result<(String, Vec<i64>, Vec<i64>)> {
         self.db.transaction(|db| {
-            for id in song_ids {
-                db.execute(
-                    "DELETE FROM playlist_songs WHERE playlistId=? AND songId=?",
-                    &[Integer(list_id), Integer(*id)],
-                )?;
+            let name = required(playlist(db, list_id)?)?.name;
+            let before = playlist_order(db, list_id)?;
+            if add {
+                add_playlist_songs(db, list_id, song_ids)?;
+            } else {
+                remove_playlist_songs(db, list_id, song_ids)?;
             }
-            Ok(())
+            Ok((name, before, playlist_order(db, list_id)?))
+        })
+    }
+
+    /// Restores membership and order only while the edited list still has the order the user saw.
+    pub fn undo_playlist_membership(
+        &mut self,
+        list_id: i64,
+        expected: &[i64],
+        previous: &[i64],
+    ) -> Result<()> {
+        self.db.transaction(|db| {
+            if playlist_order(db, list_id)? != expected {
+                return Err(Error::invalid("Playlist membership changed"));
+            }
+            db.execute(
+                "DELETE FROM playlist_songs WHERE playlistId=?",
+                &[Integer(list_id)],
+            )?;
+            add_playlist_songs(db, list_id, previous)
         })
     }
 
@@ -355,8 +452,11 @@ impl LibraryRepository {
     }
 
     /// Points a saved server at another address or username; the next sync reads its whole catalog.
-    pub fn move_remote_source(&mut self, source: &Source, directory: &str) -> Result<Source> {
+    pub fn move_remote_source(&mut self, source: &Source, directory: &str, now: f64) -> Result<Source> {
         let id = required(source.id)?;
+        if !now.is_finite() {
+            return Err(Error::invalid("Invalid server edit time"));
+        }
         self.db.transaction(|db| {
             let mut taken = false;
             db.query("SELECT 1 FROM sources WHERE userId=? AND dirPath=? AND type='subsonic' AND id!=?", &[Integer(source.user_id), Text(directory), Integer(id)], &mut |_| {
@@ -366,8 +466,10 @@ impl LibraryRepository {
             if taken {
                 return Err(Error::invalid("This server is already in your library"));
             }
-            if source.dir_path != directory {
-                db.execute("UPDATE sources SET dirPath=?,pathId=?,syncError=NULL,lastSyncedAt=NULL WHERE id=? AND type='subsonic'", &[Text(directory), Integer(crate::hash_string(directory)), Integer(id)])?;
+            let current = required(crate::catalog::source(db, id)?)?;
+            if current.dir_path != directory {
+                let stamp = now.max(current.updated_at.unwrap_or(current.created_at) + 0.001);
+                db.execute("UPDATE sources SET dirPath=?,pathId=?,syncError=NULL,lastSyncedAt=NULL,updatedAt=strftime('%Y-%m-%dT%H:%M:%f',?,'unixepoch') WHERE id=? AND type='subsonic'", &[Text(directory), Integer(crate::hash_string(directory)), Real(stamp), Integer(id)])?;
             }
             required(crate::catalog::source(db, id)?)
         })
@@ -559,6 +661,8 @@ impl LibraryRepository {
         song: &Song,
         digest: &[u8; 32],
         now: f64,
+        credits: &crate::discovery::Credits,
+        lyrics: Option<&(crate::discovery::Lyrics, &str)>,
     ) -> Result<Song> {
         if !path.is_audio()
             || song.source_id != Some(path.source_id)
@@ -570,6 +674,11 @@ impl LibraryRepository {
         }
         let result = self.db.transaction(|db| {
             let saved = crate::repository::store_song(db, song, now, &mut self.song_fts, true)?;
+            let id = required(saved.id)?;
+            crate::discovery::store_credits(db, id, credits)?;
+            if let Some((lyrics, source)) = lyrics {
+                crate::discovery::store_imported_lyrics(db, id, lyrics, source)?;
+            }
             if db.execute("UPDATE source_paths SET fileHashSHA256=? WHERE sourceId=? AND pathId=? AND relativePath=? AND isDirectory=0", &[Blob(digest), Integer(path.source_id), Integer(path.path_id), Text(&path.relative_path)])? != 1 {
                 return Err(Error::invalid("This source path changed during import; scan again"));
             }
@@ -640,6 +749,10 @@ impl LibraryRepository {
             let saved = crate::repository::store_song(db, &song, now, &mut self.song_fts, true)?;
             if saved.id != Some(id) {
                 return Err(Error::invalid("Deferred song identity changed"));
+            }
+            crate::discovery::store_credits(db, id, &audio.credits)?;
+            if let Some((lyrics, source)) = &audio.lyrics {
+                crate::discovery::store_imported_lyrics(db, id, lyrics, source)?;
             }
             let updated = db.execute(
                 "UPDATE source_paths SET fileHashSHA256=? WHERE id=?",
@@ -925,6 +1038,15 @@ fn create_playlist(db: &Connection, name: &str, now: f64) -> Result<Playlist> {
     required(playlist(db, db.last_insert_id())?)
 }
 
+fn delete_playlist(db: &Connection, id: i64) -> Result<()> {
+    db.execute(
+        "DELETE FROM playlist_songs WHERE playlistId=?",
+        &[Integer(id)],
+    )?;
+    db.execute("DELETE FROM playlists WHERE id=?", &[Integer(id)])?;
+    Ok(())
+}
+
 fn add_playlist_songs(db: &Connection, list_id: i64, song_ids: &[i64]) -> Result<()> {
     for id in song_ids {
         require_row(
@@ -936,6 +1058,35 @@ fn add_playlist_songs(db: &Connection, list_id: i64, song_ids: &[i64]) -> Result
         db.execute("INSERT INTO playlist_songs (playlistId,songId,position) SELECT ?,?,COALESCE(MAX(position),-1)+1 FROM playlist_songs WHERE playlistId=? ON CONFLICT(playlistId,songId) DO NOTHING", &[Integer(list_id), Integer(*id), Integer(list_id)])?;
     }
     Ok(())
+}
+
+fn remove_playlist_songs(db: &Connection, list_id: i64, song_ids: &[i64]) -> Result<()> {
+    for id in song_ids {
+        db.execute(
+            "DELETE FROM playlist_songs WHERE playlistId=? AND songId=?",
+            &[Integer(list_id), Integer(*id)],
+        )?;
+    }
+    Ok(())
+}
+
+fn playlist_order(db: &Connection, list_id: i64) -> Result<Vec<i64>> {
+    require_row(
+        db,
+        "SELECT 1 FROM playlists WHERE id=?",
+        list_id,
+        "This playlist was removed",
+    )?;
+    let mut order = Vec::new();
+    db.query(
+        "SELECT songId FROM playlist_songs WHERE playlistId=? ORDER BY position,id",
+        &[Integer(list_id)],
+        &mut |row| {
+            order.push(required(row.integer(0)?)?);
+            Ok(())
+        },
+    )?;
+    Ok(order)
 }
 
 fn playlist(db: &Connection, id: i64) -> Result<Option<Playlist>> {
@@ -1042,7 +1193,7 @@ fn migrate_locations(db: &Connection, id: i64, hashes: &HashMap<i64, &str>) -> R
     Ok(())
 }
 
-fn source(db: &Connection, id: i64) -> Result<Option<Source>> {
+pub(crate) fn source(db: &Connection, id: i64) -> Result<Option<Source>> {
     let mut found = None;
     db.query(
         &format!("SELECT {SOURCE_COLUMNS} FROM sources WHERE id=?"),

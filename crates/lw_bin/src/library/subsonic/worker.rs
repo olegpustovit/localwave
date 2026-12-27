@@ -14,6 +14,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 const SERVICE: &str = "app.localwave.subsonic";
 const MAX_JSON: usize = 32 * 1024 * 1024;
 const MAX_COVER: usize = 4 * 1024 * 1024;
+const COVERS_PER_BATCH: usize = 4;
 
 struct HttpRemote<'a> {
     cancelled: &'a AtomicBool,
@@ -37,6 +38,32 @@ impl Remote for HttpRemote<'_> {
             Some(deadline) => http::get_until(url, MAX_JSON, self.cancelled, deadline),
             None => http::get(url, MAX_JSON, self.cancelled),
         }
+    }
+    fn covers(&mut self, urls: &[String]) -> Vec<io::Result<Vec<u8>>> {
+        std::thread::scope(|scope| {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            let cancelled = self.cancelled;
+            let handles: Vec<_> = urls
+                .iter()
+                .map(|url| {
+                    std::thread::Builder::new()
+                        .name("localwave-cover".into())
+                        .spawn_scoped(scope, move || {
+                            http::get_until(url, MAX_COVER, cancelled, deadline)
+                        })
+                })
+                .collect();
+            handles
+                .into_iter()
+                .map(|handle| {
+                    handle.and_then(|thread| {
+                        thread
+                            .join()
+                            .unwrap_or_else(|_| Err(io::Error::other("Cover download failed")))
+                    })
+                })
+                .collect()
+        })
     }
 }
 
@@ -96,14 +123,33 @@ fn open_playback_with(
 
 fn load_server(source: &Source, allow_prompt: bool) -> io::Result<Server> {
     let id = server_id(source)?;
-    let password =
+    let mut server = Server::from_source(&source.dir_path, String::new())?;
+    server.password =
         keychain::load_with_prompt(SERVICE, &id.to_string(), allow_prompt)?.ok_or_else(|| {
             io::Error::new(
                 io::ErrorKind::NotFound,
                 "Server password is missing; add the server again",
             )
         })?;
-    Server::from_source(&source.dir_path, password)
+    Ok(server)
+}
+
+pub(in crate::library) fn fetch_lyrics(
+    source: &Source,
+    id: &str,
+    title: &str,
+    artist: &str,
+    cancelled: &AtomicBool,
+) -> io::Result<lw_core::discovery::Lyrics> {
+    let server = load_server(source, false)?;
+    struct LyricsRemote<'a>(&'a AtomicBool, Instant);
+    impl Remote for LyricsRemote<'_> {
+        fn get(&mut self, url: &str) -> io::Result<Vec<u8>> {
+            http::get_until(url, 1024 * 1024, self.0, self.1)
+        }
+    }
+    let mut remote = LyricsRemote(cancelled, Instant::now() + Duration::from_secs(5));
+    super::discovery::remote_lyrics(&server, &mut remote, id, title, artist)
 }
 
 fn server_id(source: &Source) -> io::Result<i64> {
@@ -131,6 +177,7 @@ fn fill_server_covers(
     source: i64,
     server: &Server,
     remote: &mut dyn Remote,
+    mut priority: impl FnMut() -> lw_ui::catalog::CoverPriority,
     mut permitted: impl FnMut() -> io::Result<()>,
     mut changed: impl FnMut(bool),
 ) -> io::Result<()> {
@@ -138,36 +185,71 @@ fn fill_server_covers(
     let mut restored = false;
     let mut last_publish = None;
     let result = (|| {
-        for album in repository.remote_album_covers(source).map_err(db)? {
+        let mut pending = repository
+            .remote_album_covers(source)
+            .map_err(db)?
+            .into_iter()
+            .map(|album| (album.first_song, album))
+            .collect::<std::collections::BTreeMap<_, _>>();
+        while !pending.is_empty() {
             permitted()?;
-            let stored = album.stored_path.as_deref().filter(|path| {
-                lw_core::file_access::source_file(documents, path).is_ok_and(|file| file.is_file())
-            });
-            let path = match stored {
-                Some(_) if album.complete => continue,
-                Some(path) => path.to_owned(),
-                None => {
-                    let url = server.url(
-                        "getCoverArt",
-                        &[("id", &album.remote_id), ("size", "600")],
-                        &Server::salt()?,
-                    );
-                    let result = remote.get(&url);
-                    permitted()?;
-                    let Some(path) = result
-                        .and_then(|bytes| artwork::store(documents, &bytes))
-                        .ok()
-                        .flatten()
-                    else {
-                        continue;
-                    };
-                    restored |= album.stored_path.as_deref() == Some(path.as_str());
-                    path
+            let visible = priority();
+            let mut albums = Vec::with_capacity(COVERS_PER_BATCH);
+            for id in visible
+                .into_iter()
+                .flatten()
+                .filter_map(|(id, owner)| (owner == source).then_some(id))
+            {
+                if let Some(album) = pending.remove(&id) {
+                    albums.push(album);
                 }
-            };
-            dirty |= repository
-                .save_remote_album_cover(source, &album, &path)
-                .map_err(db)?;
+                if albums.len() == COVERS_PER_BATCH {
+                    break;
+                }
+            }
+            while albums.len() < COVERS_PER_BATCH {
+                let Some((_, album)) = pending.pop_first() else {
+                    break;
+                };
+                albums.push(album);
+            }
+            let mut urls = Vec::with_capacity(COVERS_PER_BATCH);
+            let mut fetch = Vec::with_capacity(COVERS_PER_BATCH);
+            for album in albums {
+                let stored = album.stored_path.as_deref().filter(|path| {
+                    lw_core::file_access::source_file(documents, path)
+                        .is_ok_and(|file| file.is_file())
+                });
+                if let Some(path) = stored {
+                    if !album.complete {
+                        dirty |= repository
+                            .save_remote_album_cover(source, &album, path)
+                            .map_err(db)?;
+                    }
+                    continue;
+                }
+                urls.push(server.url(
+                    "getCoverArt",
+                    &[("id", &album.remote_id), ("size", "600")],
+                    &Server::salt()?,
+                ));
+                fetch.push(album);
+            }
+            let replies = remote.covers(&urls);
+            permitted()?;
+            for (album, result) in fetch.into_iter().zip(replies) {
+                let Some(path) = result
+                    .and_then(|bytes| artwork::store(documents, &bytes))
+                    .ok()
+                    .flatten()
+                else {
+                    continue;
+                };
+                restored |= album.stored_path.as_deref() == Some(path.as_str());
+                dirty |= repository
+                    .save_remote_album_cover(source, &album, &path)
+                    .map_err(db)?;
+            }
             if (dirty || restored)
                 && last_publish.is_none_or(|last: Instant| last.elapsed() >= Duration::from_secs(1))
             {
@@ -196,6 +278,7 @@ impl LibraryWorker {
         &self,
         cancelled: Arc<AtomicBool>,
         mut next_source: impl FnMut() -> Option<i64> + Send + 'static,
+        mut priority: impl FnMut() -> lw_ui::catalog::CoverPriority + Send + 'static,
         mut changed: impl FnMut(bool) + Send + 'static,
     ) -> io::Result<JoinHandle<()>> {
         let database = self.database.clone();
@@ -236,6 +319,7 @@ impl LibraryWorker {
                             id,
                             &server,
                             &mut remote,
+                            &mut priority,
                             permitted,
                             &mut changed,
                         );
@@ -303,7 +387,7 @@ impl LibraryWorker {
         let directory = server.source_dir();
         let (source, created) = match &edit {
             Some(source) => (
-                self.repository.move_remote_source(source, &directory),
+                self.repository.move_remote_source(source, &directory, now()),
                 false,
             ),
             None => self
@@ -323,7 +407,7 @@ impl LibraryWorker {
                     .map_err(db)?;
             } else if let Some(edit) = &edit {
                 self.repository
-                    .move_remote_source(&source, &edit.dir_path)
+                    .move_remote_source(&source, &edit.dir_path, now())
                     .map_err(db)?;
             }
             return Err(error);
@@ -727,6 +811,7 @@ mod tests {
                 source.id.unwrap(),
                 &server,
                 &mut CoverStub(&mut covers),
+                Default::default,
                 || Ok(()),
                 |restored| {
                     assert!(!restored);
@@ -872,6 +957,7 @@ mod tests {
             source.id.unwrap(),
             &server,
             &mut CoverStub(&mut covers),
+            Default::default,
             || Ok(()),
             |restored| {
                 assert!(restored);
@@ -969,7 +1055,10 @@ mod tests {
                 &mut |_, _| {},
             )
             .unwrap_err();
-        assert_eq!(error.to_string(), "Subsonic error 40: Wrong password");
+        assert_eq!(
+            error.to_string(),
+            "Subsonic error 40: Wrong username or password"
+        );
         assert!(worker.repository.sources(user).unwrap().is_empty());
         let error = worker
             .add_server_with(
@@ -1019,6 +1108,7 @@ mod tests {
         struct LargeCatalog {
             next: usize,
             covers: usize,
+            batches: usize,
         }
         impl Remote for LargeCatalog {
             fn get(&mut self, url: &str) -> io::Result<Vec<u8>> {
@@ -1052,6 +1142,15 @@ mod tests {
                 };
                 Ok(body.into_bytes())
             }
+            fn covers(&mut self, urls: &[String]) -> Vec<io::Result<Vec<u8>>> {
+                assert!(urls.len() <= COVERS_PER_BATCH);
+                if self.batches == 0 {
+                    assert_eq!(urls.len(), COVERS_PER_BATCH);
+                    assert!(urls[0].contains("&id=cover999"));
+                }
+                self.batches += 1;
+                urls.iter().map(|url| self.get(url)).collect()
+            }
         }
 
         let mut fixture = fixture("measure-covers");
@@ -1062,7 +1161,11 @@ mod tests {
             .repository
             .register_remote_source(user, &server.source_dir(), 1.0)
             .unwrap();
-        let mut remote = LargeCatalog { next: 0, covers: 0 };
+        let mut remote = LargeCatalog {
+            next: 0,
+            covers: 0,
+            batches: 0,
+        };
         let start = Instant::now();
         let summary = worker
             .sync_server_with(
@@ -1075,6 +1178,14 @@ mod tests {
             .unwrap();
         let sync_time = start.elapsed();
         assert_eq!((summary.songs, remote.covers), (10_000, 0));
+        let owner = source.id.unwrap();
+        let last = worker
+            .repository
+            .remote_album_covers(owner)
+            .unwrap()
+            .last()
+            .unwrap()
+            .first_song;
         let start = Instant::now();
         fill_server_covers(
             &worker.repository,
@@ -1082,12 +1193,18 @@ mod tests {
             source.id.unwrap(),
             &server,
             &mut remote,
+            || {
+                let mut visible = lw_ui::catalog::CoverPriority::default();
+                visible[0] = Some((last, owner));
+                visible
+            },
             || Ok(()),
             |_| {},
         )
         .unwrap();
         let cover_time = start.elapsed();
         assert_eq!(remote.covers, 1_000);
+        assert_eq!(remote.batches, 250);
         assert_eq!(
             worker
                 .repository

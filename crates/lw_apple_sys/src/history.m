@@ -38,17 +38,20 @@ void lw_history_get(void *raw, int64_t song, int64_t *plays, double *lastPlayed)
         *lastPlayed = [date isKindOfClass:NSNumber.class] ? [date doubleValue] : NAN;
     }
 }
-void lw_preferences_record_playback(void *raw, int64_t song, double now) {
+void lw_preferences_record_playbacks(void *raw, const LWPlaybackRecord *records, size_t length) {
     @autoreleasepool {
         [historyLock() lock];
         NSUserDefaults *defaults = (__bridge NSUserDefaults *)raw;
         NSMutableDictionary *counts = [[defaults dictionaryForKey:@"lwPlayCounts"] mutableCopy] ?: [NSMutableDictionary new];
         NSMutableDictionary *dates = [[defaults dictionaryForKey:@"lwLastPlayed"] mutableCopy] ?: [NSMutableDictionary new];
-        NSString *key = [NSString stringWithFormat:@"%lld", (long long)song];
-        id value = counts[key];
-        int64_t count = [value isKindOfClass:NSNumber.class] ? MAX(0, [value longLongValue]) : 0;
-        counts[key] = @(count == INT64_MAX ? count : count + 1);
-        dates[key] = @(now);
+        for (size_t i = 0; i < length; ++i) {
+            const LWPlaybackRecord *record = &records[i];
+            NSString *key = [NSString stringWithFormat:@"%lld", (long long)record->song];
+            id value = counts[key];
+            int64_t count = [value isKindOfClass:NSNumber.class] ? MAX(0, [value longLongValue]) : 0;
+            counts[key] = @(count > INT64_MAX - record->plays ? INT64_MAX : count + record->plays);
+            dates[key] = @(record->at);
+        }
         [defaults setObject:counts forKey:@"lwPlayCounts"];
         [defaults setObject:dates forKey:@"lwLastPlayed"];
         [historyLock() unlock];

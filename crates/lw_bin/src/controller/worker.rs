@@ -6,18 +6,19 @@ use lw_core::playback::{Fault, Phase};
 use lw_core::player::{Session, Ticket};
 use lw_core::preferences::{PlayerState, Settings};
 use lw_core::queue::Entry;
-use lw_ui::browse::Request;
+use lw_ui::browse::{RecentSearches, Request};
 use lw_ui::catalog::Catalog;
 use std::io;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 pub(super) struct Worker {
     pub(super) catalog: Catalog,
     pub(super) queue: Option<Arc<lw_ui::queue::Snapshot>>,
     pub(super) queue_dirty: bool,
     pub(super) browse: Option<Request>,
+    pub(super) browse_revision: u64,
     pub(super) browse_dirty: bool,
     pub(super) catalog_dirty: bool,
     pub(super) catalog_error: Option<Arc<str>>,
@@ -35,6 +36,7 @@ pub(super) struct Worker {
     pub(super) revision: u64,
     pub(super) preparation: u64,
     pub(super) native: Snapshot,
+    pub(super) saved_resume: Option<(u64, f64)>,
     pub(super) pending: Option<Pending>,
     pub(super) leases: [Option<Ticket>; 6],
     pub(super) intent: bool,
@@ -45,6 +47,8 @@ pub(super) struct Worker {
     pub(super) volume_last: bool,
     pub(super) advance: Option<(u64, u64)>,
     pub(super) undo: Option<Vec<Entry>>,
+    pub(super) list_undo: Option<ListUndo>,
+    pub(super) toast: Option<(u64, Arc<str>, bool)>,
     pub(super) metadata_id: Option<i64>,
     /// The song whose title/artist/album are currently published.
     pub(super) labels_id: Option<i64>,
@@ -63,6 +67,69 @@ pub(super) struct Worker {
     pub(super) deferred: [Option<Ticket>; 3],
     pub(super) stream_fallbacks: [Option<(Ticket, Ticket)>; 3],
     pub(super) transfers: super::background::Transfers,
+    pub(super) lyrics_jobs: super::lyrics::Jobs,
+}
+
+pub(super) struct ListUndo {
+    pub(super) revision: u64,
+    pub(super) edit: ListEdit,
+    pub(super) created: Instant,
+}
+
+const LIST_UNDO_WINDOW: Duration = Duration::from_secs(5);
+
+fn list_undo_wake_at(
+    undo: &mut Option<ListUndo>,
+    toast: &mut Option<(u64, Arc<str>, bool)>,
+    now: Instant,
+) -> Option<Instant> {
+    if let Some((id, _, true)) = toast {
+        if let Some(undo) = undo.as_ref().filter(|undo| undo.revision == *id) {
+            let deadline = undo.created + LIST_UNDO_WINDOW;
+            if now < deadline {
+                return Some(deadline);
+            }
+        }
+        *toast = None;
+    }
+    *undo = None;
+    None
+}
+
+#[cfg(test)]
+#[test]
+fn expired_list_undo_is_unpublished_with_its_token() {
+    let created = Instant::now();
+    let mut undo = Some(ListUndo {
+        revision: 1,
+        created,
+        edit: ListEdit::Membership {
+            list: 9,
+            before: vec![3],
+            after: vec![],
+        },
+    });
+    let mut toast = Some((1, Arc::from("Removed 1 song"), true));
+    let deadline = created + LIST_UNDO_WINDOW;
+    assert_eq!(
+        list_undo_wake_at(&mut undo, &mut toast, created),
+        Some(deadline)
+    );
+    assert!(undo.is_some() && toast.is_some());
+    assert_eq!(list_undo_wake_at(&mut undo, &mut toast, deadline), None);
+    assert!(undo.is_none() && toast.is_none());
+    let mut toast = Some((2, Arc::from("Kept offline"), false));
+    assert_eq!(list_undo_wake_at(&mut undo, &mut toast, deadline), None);
+    assert_eq!(toast.unwrap().0, 2);
+}
+
+pub(super) enum ListEdit {
+    Membership {
+        list: i64,
+        before: Vec<i64>,
+        after: Vec<i64>,
+    },
+    Delete(lw_core::DeletedPlaylist),
 }
 pub(super) fn now() -> f64 {
     SystemTime::now()
@@ -75,11 +142,23 @@ impl Worker {
         let setup = || -> io::Result<Self> {
             let mut library = factory()?;
             let settings = library.load_settings();
+            let saved_searches = library.load_recent_searches();
+            {
+                let mut inbox = shared.inbox.lock().unwrap();
+                let cleared = inbox.cleared_searches;
+                inbox.startup_searches = Some(match &mut inbox.pending_searches {
+                    Some(recent) => {
+                        if !cleared {
+                            merge_searches(recent, &saved_searches);
+                        }
+                        *recent
+                    }
+                    None => saved_searches,
+                });
+            }
             // Before the first catalog, so an upgraded library's folders are listed without opening Files.
             library.adopt_upgraded_sources()?;
-            let catalog = library.catalog()?;
-            // with its remap from the presented (empty) catalog, like every later delivery
-            shared.publish_catalog(&catalog);
+            let mut catalog = library.catalog()?;
             library.release_all_playback()?;
             let mut saved = library.load_player_state()?;
             let context = Arc::new(library.playback_context(saved.context_data.as_deref()));
@@ -90,6 +169,14 @@ impl Worker {
             let ids: Vec<_> = restored.songs.iter().filter_map(|song| song.id).collect();
             let mut session = Session::default();
             session.configure(&ids, restored.current_index.unwrap_or(0));
+            let current = restored.current_index.and_then(|index| ids.get(index).copied());
+            catalog.resumed = library.repository.recent_resume(current, now()).map_err(io::Error::other)?;
+            shared.publish_catalog(&catalog);
+            let seek = if let Some(entry) = session.queue().current() {
+                library.repository.resume_position(entry.song_id).map_err(io::Error::other)?.map(|position| (entry.id, position))
+            } else {
+                None
+            };
             let index = restored.current_index.unwrap_or(0) as i64;
             if saved.song_ids != ids || saved.current_index != index {
                 saved.song_ids = ids;
@@ -110,6 +197,7 @@ impl Worker {
                 queue: None,
                 queue_dirty: true,
                 browse: None,
+                browse_revision: 0,
                 browse_dirty: false,
                 catalog_dirty: false,
                 catalog_error: None,
@@ -127,15 +215,18 @@ impl Worker {
                 revision: 0,
                 preparation: 0,
                 native,
+                saved_resume: None,
                 pending: None,
                 leases: [None; 6],
                 intent: false,
                 reset: false,
-                seek: None,
+                seek,
                 yield_controls: false,
                 volume_last: false,
                 advance: None,
                 undo: None,
+                list_undo: None,
+                toast: None,
                 metadata_id: None,
                 labels_id: None,
                 waveform_key: None,
@@ -152,6 +243,7 @@ impl Worker {
                 deferred: [None; 3],
                 stream_fallbacks: [None; 3],
                 transfers: super::background::Transfers::new(copies_pending),
+                lyrics_jobs: super::lyrics::Jobs::default(),
             })
         };
         let mut worker = match setup() {
@@ -187,6 +279,13 @@ impl Worker {
                 inbox = shared.changed.wait(inbox).unwrap();
             }
         }
+        let (last, searches) = {
+            let mut inbox = shared.inbox.lock().unwrap();
+            (inbox.native, inbox.pending_searches.take())
+        };
+        worker.save_recent_searches(searches);
+        worker.save_resume(last, true);
+        worker.stop_lyrics();
         worker.stop_transfers();
         let _ = worker.library.release_all_playback();
         let retired = {
@@ -197,12 +296,20 @@ impl Worker {
         drop(retired);
         (shared.wake)();
     }
+    fn save_recent_searches(&self, searches: Option<RecentSearches>) {
+        if let Some(searches) = searches
+            && let Err(error) = self.library.save_recent_searches(&searches)
+        {
+            eprintln!("LocalWave could not save recent searches: {error}");
+        }
+    }
+
     pub(super) fn work(&mut self) -> io::Result<()> {
         self.publish();
         loop {
             let mut controls: [Option<Envelope>; 32] = std::array::from_fn(|_| None);
             let mut events = [None; 128];
-            let (ack, fault, dirty, snapshot, priority, browse, retired_catalog, catalog_waiting) = {
+            let (ack, fault, dirty, snapshot, priority, browse, searches, retired_catalog, catalog_waiting) = {
                 let mut inbox = self.shared.inbox.lock().unwrap();
                 if inbox.closed {
                     return Ok(());
@@ -228,10 +335,12 @@ impl Worker {
                     inbox.native,
                     inbox.priority.take(),
                     inbox.browse.take(),
+                    inbox.pending_searches.take(),
                     inbox.retired_catalog.take(),
                     inbox.catalog.is_some(),
                 )
             };
+            self.save_recent_searches(searches);
             let retired = retired_catalog.is_some();
             drop(retired_catalog);
             if retired && catalog_waiting {
@@ -274,6 +383,7 @@ impl Worker {
             if let Some((revision, request)) = browse {
                 self.revision = self.revision.max(revision);
                 self.browse = Some(request);
+                self.browse_revision = revision;
                 self.browse_dirty = true;
             }
             let index = self.session.queue().current_index().unwrap_or(0) as i64;
@@ -282,7 +392,9 @@ impl Worker {
                 self.saved.current_index = index;
             }
             self.retire()?;
-            let wake_at = self.update_transfers();
+            let undo_until =
+                list_undo_wake_at(&mut self.list_undo, &mut self.toast, Instant::now());
+            let wake_at = self.update_transfers().into_iter().chain(undo_until).min();
             if self.library.take_playback_file_changes() {
                 self.dirty_catalog();
             }
@@ -313,17 +425,30 @@ impl Worker {
             {
                 continue;
             }
+            self.step_lyrics();
             if self.pending.is_none() {
                 self.load_storage();
                 self.load_share();
                 let reload = std::mem::take(&mut self.catalog_dirty);
                 if std::mem::take(&mut self.browse_dirty) || reload {
                     self.shared.inbox.lock().unwrap().catalog_pending = true;
-                    match self
-                        .library
-                        .catalog_view(if reload { None } else { Some(&self.catalog) }, self.browse)
-                    {
+                    let revision = self.browse_revision;
+                    let cancelled =
+                        || self.shared.browse_revision.load(Ordering::Relaxed) != revision;
+                    match self.library.catalog_view_cancellable(
+                        if reload { None } else { Some(&self.catalog) },
+                        self.browse,
+                        cancelled,
+                    ) {
                         Ok(mut catalog) => {
+                            catalog.queue = self.queue.clone();
+                            if !self
+                                .shared
+                                .publish_catalog_for_browse(&catalog, Some(revision))
+                            {
+                                self.catalog_dirty |= reload;
+                                continue;
+                            }
                             if !Arc::ptr_eq(&self.catalog.library, &catalog.library) {
                                 self.metadata_id = None;
                             }
@@ -334,12 +459,14 @@ impl Worker {
                             {
                                 self.message = self.empty.clone();
                             }
-                            catalog.queue = self.queue.clone();
                             self.catalog = catalog;
                             if reload {
                                 self.transfers.shown();
                             }
-                            self.publish_catalog();
+                        }
+                        Err(_) if cancelled() => {
+                            self.catalog_dirty |= reload;
+                            continue;
                         }
                         Err(error) => {
                             eprintln!("LocalWave catalog refresh: {error}");
@@ -362,10 +489,12 @@ impl Worker {
                 && inbox.commands.is_empty()
                 && inbox.priority.is_none()
                 && inbox.browse.is_none()
+                && inbox.pending_searches.is_none()
                 && inbox.events.is_empty()
                 && inbox.ack.is_none()
                 && inbox.fault.is_none()
                 && inbox.transfers.is_empty()
+                && !self.lyrics_pending(&inbox)
                 && !inbox.transfer_progress
                 && !inbox.dirty
                 && inbox.retired_catalog.is_none()
@@ -560,6 +689,10 @@ impl Worker {
         // Give a ready preparation a turn after a control, keeping both streams progressing.
         if !self.yield_controls && self.controls() {
             return Ok(true);
+        }
+        #[cfg(debug_assertions)]
+        if self.shared.reference_hold_preparation.load(Ordering::SeqCst) {
+            return Ok(self.controls());
         }
         let mut request = None;
         for ticket in self.session.requests().into_iter().flatten() {

@@ -10,9 +10,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 const SQLITE_INTERRUPT: i32 = 9;
 // Bump when unchanged server data needs to be interpreted again.
-const REMOTE_SYNC_FORMAT: i64 = 2;
+const REMOTE_SYNC_FORMAT: i64 = 3;
 
 pub struct RemoteSong {
+    pub credits: crate::discovery::Credits,
     pub id: String,
     pub title: String,
     pub artist: String,
@@ -26,17 +27,22 @@ pub struct RemoteSong {
     pub suffix: String,
     pub sampling_rate: Option<f64>,
     pub bit_depth: Option<i64>,
+    pub bitrate_kbps: Option<i64>,
     pub cover_art: Option<String>,
     pub path: Option<String>,
 }
 
 impl RemoteSong {
-    pub fn is_supported(&self) -> bool {
-        valid_relative_path(&self.id)
-            && self
-                .id
+    pub fn valid_id(id: &str) -> bool {
+        id.len() <= 4096
+            && valid_relative_path(id)
+            && id
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
+    }
+
+    pub fn is_supported(&self) -> bool {
+        Self::valid_id(&self.id)
             && self.suffix.bytes().all(|b| b.is_ascii_alphanumeric())
             && supports_audio(&format!("x.{}", self.suffix))
             && self.size.is_none_or(|size| size >= 0)
@@ -96,7 +102,7 @@ impl LibraryRepository {
         let mut albums = Vec::new();
         self.db.query(
             "SELECT COALESCE(NULLIF(s.albumArtist,''),s.artist),s.album,MAX(r.coverArt),
-                    MAX(NULLIF(s.coverArtPath,'')),MAX(r.runId),COUNT(*)=COUNT(NULLIF(s.coverArtPath,''))
+                    MAX(NULLIF(s.coverArtPath,'')),MAX(r.runId),COUNT(*)=COUNT(NULLIF(s.coverArtPath,'')),MIN(s.id)
              FROM songs s JOIN remote_songs r ON r.sourceId=s.sourceId AND r.remoteId=s.relativePath
              WHERE s.sourceId=? AND s.album<>''
              GROUP BY 1,2 HAVING MAX(r.coverArt) IS NOT NULL ORDER BY MIN(s.id)",
@@ -109,6 +115,7 @@ impl LibraryRepository {
                     stored_path: row.text(3)?.map(str::to_owned),
                     run: required(row.integer(4)?)?,
                     complete: required(row.integer(5)?)? != 0,
+                    first_song: required(row.integer(6)?)?,
                 });
                 Ok(())
             },
@@ -169,7 +176,7 @@ impl LibraryRepository {
         })
     }
 
-    /// Publish the batches atomically. Without a verified scan stamp, merge without pruning.
+    /// Publish the batches atomically. First refreshes and unverified scans only merge.
     /// A None result means cancelled.
     pub fn publish_remote_scan(
         &mut self,
@@ -190,6 +197,10 @@ impl LibraryRepository {
                 return Err(Error::invalid("Duplicate remote song ID"));
             }
         }
+        let prune = match (expected.id, last_scan) {
+            (Some(id), Some(_)) => self.remote_sync_format_is_current(id)?,
+            _ => false,
+        };
         let result = self.db.transaction(|db| {
             let id = remote_source_id(db, expected)?;
             let mut last_run = 0;
@@ -210,7 +221,7 @@ impl LibraryRepository {
                     ])?;
                     let saved = query_songs(db, "WHERE s.sourceId=? AND s.relativePath=? LIMIT 1", &[Integer(id), Text(&song.id)])?.pop();
                     // Refresh existing rows in place even when their new key matches another song.
-                    if saved.is_none() && same_key_present(db, id, song.id.as_str(), key, &keys, last_scan.is_some())? {
+                    if saved.is_none() && same_key_present(db, id, song.id.as_str(), key, &keys, prune)? {
                         continue;
                     }
                     let mut saved = saved.unwrap_or_else(|| Song {
@@ -234,12 +245,14 @@ impl LibraryRepository {
                     saved.file_extension = Some(song.suffix.clone());
                     saved.sample_rate = song.sampling_rate;
                     saved.bit_depth = song.bit_depth;
-                    store_song(db, &saved, now, &mut self.song_fts, false)?;
+                    saved.bitrate_kbps = song.bitrate_kbps;
+                    let saved = store_song(db, &saved, now, &mut self.song_fts, false)?;
+                    crate::discovery::store_credits(db, required(saved.id)?, &song.credits)?;
                 }
                 db.execute_batch("RELEASE remote_page")?;
             }
             check_cancelled(cancelled)?;
-            let removed = if last_scan.is_some() {
+            let removed = if prune {
                 db.execute("DELETE FROM remote_songs WHERE sourceId=? AND runId<>?", &[Integer(id), Integer(run)])?;
                 prune_remote_songs(db, id)?
             } else {
@@ -266,6 +279,7 @@ pub struct RemoteAlbumCover {
     pub stored_path: Option<String>,
     run: i64,
     pub complete: bool,
+    pub first_song: i64,
 }
 
 fn check_cancelled(cancelled: &AtomicBool) -> Result<()> {

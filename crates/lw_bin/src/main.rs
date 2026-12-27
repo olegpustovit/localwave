@@ -34,7 +34,14 @@ fn run() -> Result<(), String> {
         && std::env::var_os("LOCALWAVE_QUALIFICATION_1X").is_some_and(|value| value == "1");
     let trace_frames = args.iter().any(|arg| arg == "--trace-frames");
     let mut app: Option<Box<App>> = None;
-    let (width, height) = if cfg!(target_os = "ios") {
+    let canvas = if reference.is_some() {
+        reference::parity_canvas()?
+    } else {
+        None
+    };
+    let (width, height) = if let Some((width, height, _)) = canvas {
+        (width, height)
+    } else if cfg!(target_os = "ios") {
         (390, 778)
     } else {
         (1440, 872)
@@ -43,7 +50,10 @@ fn run() -> Result<(), String> {
         "LocalWave",
         width,
         height,
-        reference_capture.is_none() && !qualification_1x,
+        canvas.map_or(
+            reference_capture.is_none() && !qualification_1x,
+            |(_, _, scale)| scale == 2,
+        ),
         Box::new(move |window, signal| {
             if signal == Signal::Initialize {
                 if qualification_1x && window.extent().drawable != (width, height) {
@@ -57,6 +67,7 @@ fn run() -> Result<(), String> {
                     trace_frames,
                     reference.clone(),
                     reference_capture.take(),
+                    canvas,
                 )?);
                 return Ok(Schedule::NextFrame);
             }

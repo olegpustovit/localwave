@@ -16,6 +16,7 @@
 mod drive;
 pub(crate) mod energy;
 mod measured;
+mod motion;
 mod report;
 pub(crate) mod setup;
 pub(crate) mod soak;
@@ -66,6 +67,7 @@ pub enum Workload {
     ThemeSwitch,
     Idle600,
     Clock120,
+    Motion(motion::Case),
 }
 
 impl Workload {
@@ -146,6 +148,14 @@ impl Workload {
             Self::ThemeSwitch => "theme-switch",
             Self::Idle600 => "idle-600-return",
             Self::Clock120 => "clock-120",
+            Self::Motion(case) => case.name(),
+        }
+    }
+
+    pub fn extent(self) -> (i64, i64) {
+        match self {
+            Self::Motion(case) => case.extent(),
+            _ => (1440, 872),
         }
     }
 
@@ -187,6 +197,15 @@ impl Workload {
                 "--performance-theme-switch" => Self::ThemeSwitch,
                 "--performance-idle-600" => Self::Idle600,
                 "--performance-clock-120" => Self::Clock120,
+                _ if arg.starts_with("--performance-motion-") => {
+                    match motion::Case::ALL
+                        .into_iter()
+                        .find(|case| case.name() == &arg[14..])
+                    {
+                        Some(case) => Self::Motion(case),
+                        None => return Err(format!("Unknown performance option: {arg}")),
+                    }
+                }
                 _ if arg.starts_with("--performance-") => {
                     return Err(format!("Unknown performance option: {arg}"));
                 }
@@ -259,6 +278,10 @@ pub(crate) struct Perf {
     detail_first_max: usize,
     marker_frames: usize,
     menu_frames: usize,
+    observed_motion: usize,
+    first_motion: [Option<&'static str>; MEASURED_FRAMES],
+    songs_sorted: Option<bool>,
+    first_allocations: [u64; MEASURED_FRAMES],
 }
 impl Perf {
     /// First measured frame index: warm-up, plus the silent stretch of the idle-600 workload.
@@ -325,6 +348,10 @@ impl Perf {
             detail_first_max: 0,
             marker_frames: 0,
             menu_frames: 0,
+            observed_motion: 0,
+            first_motion: [None; MEASURED_FRAMES],
+            songs_sorted: None,
+            first_allocations: [0; MEASURED_FRAMES],
         }
     }
 }
@@ -439,6 +466,14 @@ mod tests {
                     );
                 }
             }
+        }
+        for case in motion::Case::ALL {
+            let flag = format!("--performance-{}", case.name());
+            assert_eq!(
+                Workload::from_args(&args(&["--performance-check", &flag])),
+                Ok(Some(Workload::Motion(case)))
+            );
+            assert!(Workload::from_args(&args(&[&flag])).is_err());
         }
         assert!(
             Workload::from_args(&args(&["--performance-check", "--performance-typo"])).is_err()

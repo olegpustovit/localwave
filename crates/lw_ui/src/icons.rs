@@ -113,6 +113,14 @@ pub(crate) fn queue(paint: &mut Paint<'_>, rect: Rect, color: Rgba) {
 }
 /// LW-side.imageset: `M4 5h16v14H4zM15 5v14`, 1.6-unit round strokes (the now panel's toggle).
 pub(crate) fn side(paint: &mut Paint<'_>, rect: Rect, color: Rgba) {
+    side_icon(paint, rect, color, 15.0);
+}
+
+pub(crate) fn sidebar(paint: &mut Paint<'_>, rect: Rect, color: Rgba) {
+    side_icon(paint, rect, color, 9.0);
+}
+
+fn side_icon(paint: &mut Paint<'_>, rect: Rect, color: Rgba, divider: f32) {
     let scale = rect.w.min(rect.h) / 24.0;
     let at = |(x, y): (f32, f32)| (rect.x + x * scale, rect.y + y * scale);
     let stroke = Stroke::new(color).width(1.6 * scale);
@@ -121,7 +129,7 @@ pub(crate) fn side(paint: &mut Paint<'_>, rect: Rect, color: Rgba) {
         ((20.0, 5.0), (20.0, 19.0)),
         ((20.0, 19.0), (4.0, 19.0)),
         ((4.0, 19.0), (4.0, 5.0)),
-        ((15.0, 5.0), (15.0, 19.0)),
+        ((divider, 5.0), (divider, 19.0)),
     ] {
         paint.curve(
             at(a),

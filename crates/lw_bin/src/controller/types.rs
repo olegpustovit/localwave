@@ -15,6 +15,12 @@ pub enum Command {
         autoplay: bool,
         context: Option<Arc<PlaybackContext>>,
     },
+    ConfigureAt {
+        songs: Arc<[i64]>,
+        start: usize,
+        context: Arc<PlaybackContext>,
+        seconds: f64,
+    },
     ShuffleAll {
         songs: Arc<[i64]>,
         seed: u64,
@@ -33,6 +39,10 @@ pub enum Command {
     Previous,
     Volume(f32),
     Seek(f64),
+    PlayLyric {
+        occurrence: u64,
+        seconds: f64,
+    },
     Repeat(RepeatMode),
     Shuffle {
         enabled: bool,
@@ -68,6 +78,7 @@ pub enum Command {
     InsertNext(Arc<[i64]>),
     AddToList(i64, Arc<[i64]>),
     RemoveFromList(i64, Arc<[i64]>),
+    UndoListEdit(u64),
     /// A new list, holding `songs` when given (the track menu's New list...).
     CreateList(lw_ui::browse::Query, Arc<[i64]>),
     RenameList(i64, lw_ui::browse::Query),
@@ -94,6 +105,7 @@ impl Command {
                 | Self::SetFavorite { .. }
                 | Self::AddToList(..)
                 | Self::RemoveFromList(..)
+                | Self::UndoListEdit(_)
                 | Self::CreateList(..)
                 | Self::RenameList(..)
                 | Self::DeleteList(_)
@@ -118,9 +130,25 @@ impl Command {
                         .as_ref()
                         .is_some_and(|context| context.text_len() > (64 * 1024 * 1024 - 1024) / 6)
             }
+            Self::ConfigureAt {
+                songs,
+                start,
+                context,
+                seconds,
+            } => {
+                songs.len() > 1_000_000
+                    || *start >= songs.len()
+                    || !seconds.is_finite()
+                    || *seconds < 0.0
+                    || context.text_len() > (64 * 1024 * 1024 - 1024) / 6
+            }
             Self::ShuffleAll { songs, .. } => songs.is_empty() || songs.len() > 1_000_000,
             Self::Volume(volume) => !volume.is_finite() || !(0.0..=1.0).contains(volume),
             Self::Seek(seconds) => !seconds.is_finite(),
+            Self::PlayLyric {
+                occurrence,
+                seconds,
+            } => *occurrence == 0 || !seconds.is_finite() || *seconds < 0.0,
             Self::Reorder { indices, .. } => indices.len() > 1_000_000,
             Self::TogglePins(songs) => songs.is_empty() || songs.len() > 1_000_000,
             Self::SetFavorite { song, .. } => *song <= 0,
@@ -162,6 +190,7 @@ impl Command {
                 | Self::SetFavorite { .. }
                 | Self::AddToList(..)
                 | Self::RemoveFromList(..)
+                | Self::UndoListEdit(_)
                 | Self::CreateList(..)
                 | Self::RenameList(..)
                 | Self::DeleteList(_)
@@ -177,6 +206,7 @@ impl Command {
                         | SettingChange::ToggleReduceMotion
                         | SettingChange::ToggleShowNonAudio
                         | SettingChange::DidStart
+                        | SettingChange::ToggleSidebar
                         | SettingChange::CacheGB(_)
                 )
         )
@@ -186,6 +216,7 @@ impl Command {
         matches!(
             self,
             Self::Configure { .. }
+                | Self::ConfigureAt { .. }
                 | Self::ShuffleAll { .. }
                 | Self::Select { .. }
                 | Self::Stop
@@ -197,6 +228,7 @@ impl Command {
         matches!(
             self,
             Self::Configure { .. }
+                | Self::ConfigureAt { .. }
                 | Self::ShuffleAll { .. }
                 | Self::Select { .. }
                 | Self::Pause
@@ -250,6 +282,7 @@ pub struct Status {
     /// The queue sheet's "From <context>[ · shuffled]" line, formatted here when the context or shuffle changes.
     pub queue_from: Arc<str>,
     pub message: Arc<str>,
+    pub toast: Option<(u64, Arc<str>, bool)>,
 }
 impl Status {
     /// What the UI shows of this status: the stable data and the position's clock seconds and playhead step
@@ -273,6 +306,13 @@ impl Status {
                 self.show_seek(seconds)
             }
             _ => *seek = None,
+        }
+    }
+    /// Keep the Shuffle key's released state until the worker has processed the command.
+    pub(super) fn hold_shuffle(&mut self, pending: &mut Option<(u64, bool)>) {
+        match *pending {
+            Some((revision, enabled)) if self.processed_command < revision => self.shuffled = enabled,
+            _ => *pending = None,
         }
     }
     /// Position ticks publish to the controller without invalidating stable UI data.
@@ -324,6 +364,7 @@ impl Default for Status {
             artist: Arc::from(""),
             album: Arc::from(""),
             message: Arc::from(""),
+            toast: None,
         }
     }
 }

@@ -5,10 +5,12 @@ set -eu
 command -v weston >/dev/null || { echo 'headless.sh: install weston to run the window tests' >&2; exit 1; }
 XDG_RUNTIME_DIR=$(mktemp -d)
 export XDG_RUNTIME_DIR
-weston --backend=headless --renderer=gl --width=1600 --height=1000 --idle-time=0 --no-config \
+weston --backend=headless --renderer=gl --width=1600 --height=1000 --scale="${LOCALWAVE_HEADLESS_SCALE:-1}" --idle-time=0 --no-config \
   --socket=localwave-test >"$XDG_RUNTIME_DIR/weston.log" 2>&1 &
 weston=$!
-trap 'kill $weston 2>/dev/null; wait $weston 2>/dev/null; rm -rf "$XDG_RUNTIME_DIR"' EXIT
+trap 'kill "$weston" 2>/dev/null || :; wait "$weston" 2>/dev/null || :; rm -rf "$XDG_RUNTIME_DIR"' EXIT
+trap 'exit 143' TERM
+trap 'exit 130' INT
 tries=0
 until [ -S "$XDG_RUNTIME_DIR/localwave-test" ]; do
   tries=$((tries + 1))

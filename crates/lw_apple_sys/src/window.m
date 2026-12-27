@@ -67,8 +67,8 @@ int lw_window_share_files(const char *const *paths, size_t count, double x, doub
 #endif
 }
 
-// Swift's WaveAudioRoute: the system audio route picker from a 44-point key at (x, y) in window points (top-left origin). iOS only:
-// a transient AVRoutePickerView presents its sheet from its own button and is removed once it is shown. macOS has no route key.
+// Present the native audio route picker from the top left of the 44-point key in window coordinates.
+// iOS presents a sheet from a transient picker. macOS keeps the picker in the window to anchor its menu.
 int lw_window_route_picker(double x, double y) {
 #if TARGET_OS_IOS
     if (!NSThread.isMainThread) return 0;

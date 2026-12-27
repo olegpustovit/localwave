@@ -46,12 +46,12 @@ pub(in crate::shell) fn menu(
         return lists(ui, catalog, at, intent);
     }
     let candidates = [
+        (!album).then_some(MenuItem::new("Play").id(PLAY).disabled(!filled)),
+        (!album).then_some(MenuItem::new("Shuffle").id(SHUFFLE).disabled(!filled)),
         album.then_some(MenuItem::new("Play next").id(PLAY_NEXT).disabled(!filled)),
         Some(MenuItem::new("Add to queue").id(QUEUE).disabled(!filled)),
         album.then_some(MenuItem::new("Add to list").id(LISTS).disabled(!filled)),
         artist.map(|_| MenuItem::new("Go to artist").id(ARTIST)),
-        list.map(|_| MenuItem::new("Rename…").id(RENAME)),
-        list.map(|_| MenuItem::new("Duplicate").id(DUPLICATE)),
         album.then_some(MenuItem::new("Show in folder").id(FOLDER).disabled(!filled)),
         // an album's page has its own key
         (!album).then_some(
@@ -63,24 +63,32 @@ pub(in crate::shell) fn menu(
             .id(OFFLINE)
             .disabled(!filled),
         ),
+        list.map(|_| MenuItem::new("")),
+        list.map(|_| MenuItem::new("Rename…").id(RENAME)),
+        list.map(|_| MenuItem::new("Duplicate").id(DUPLICATE)),
         list.map(|_| MenuItem::new("Delete list").id(DELETE).danger()),
     ];
-    let mut rows = [MenuItem::new(""); 9];
+    let mut rows = [MenuItem::new(""); 12];
     let mut count = 0;
     for item in candidates.into_iter().flatten() {
         rows[count] = item;
         count += 1;
     }
     // The menu opens leftward from the "…" key.
-    let menu = ui.menu(
+    let (menu, pressed) = action_menu::show_from_press(
+        ui,
         "page-menu",
-        pxui::Point::new(at.0 - 200.0, at.1),
+        (at.0 - 200.0, at.1),
         &rows[..count],
-        &crate::shell::songs::fitted(ui, MENU.name("Page actions")),
+        &MENU.name(collection.map_or("Page actions", |list| &list.title)),
+        state.popup_origin,
     );
     // "Add to list" closes this menu and opens the list panel.
     if let Some(id) = menu.chosen_id {
+        state.popup_pressed.set(pressed);
         *intent = match id {
+            PLAY => Some(Intent::PlayRow(0)),
+            SHUFFLE => Some(Intent::ShuffleCollection),
             PLAY_NEXT => Some(Intent::Page(PageAction::PlayNext)),
             QUEUE => Some(Intent::Page(PageAction::AddToQueue)),
             LISTS => Some(Intent::PageLists),
@@ -101,6 +109,8 @@ pub(in crate::shell) fn menu(
 }
 
 // The page menu's row ids.
+const PLAY: i64 = 0;
+const SHUFFLE: i64 = 1;
 const PLAY_NEXT: i64 = 2;
 const QUEUE: i64 = 3;
 const LISTS: i64 = 4;
@@ -115,11 +125,12 @@ const DELETE: i64 = 10;
 fn lists(ui: &mut Ui, catalog: &Catalog, at: (f32, f32), intent: &mut Option<Intent>) {
     let mut rows = [MenuItem::new(""); LIST_ROWS];
     let count = list_rows(&mut rows, catalog, None);
-    let menu = ui.menu(
-        "page-lists",
-        pxui::Point::new(at.0 - 200.0, at.1),
+    let menu = action_menu::show(
+        ui,
+        "page-menu",
+        (at.0 - 200.0, at.1),
         &rows[..count],
-        &crate::shell::songs::fitted(ui, LISTS_MENU),
+        &LISTS_MENU,
     );
     match menu.chosen_id {
         Some(NEW_LIST) => *intent = Some(Intent::NewPageList),

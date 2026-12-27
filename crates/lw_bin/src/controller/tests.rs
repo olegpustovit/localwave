@@ -54,6 +54,24 @@ fn a_sent_seek_shows_its_target_until_the_worker_has_processed_it() {
 }
 
 #[test]
+fn shuffle_shows_the_released_state_before_the_worker_acknowledges_it() {
+    let mut pending = Some((9, true));
+    let mut stale = Status { processed_command: 8, ..Status::default() };
+    mem_sys::local_reset();
+    stale.hold_shuffle(&mut pending);
+    assert!(stale.shuffled);
+    assert_eq!(pending, Some((9, true)));
+    let mut confirmed = Status { processed_command: 9, shuffled: true, ..stale };
+    confirmed.hold_shuffle(&mut pending);
+    assert!(confirmed.shuffled && pending.is_none());
+    let mut returned = Status { processed_command: 10, shuffled: true, ..confirmed };
+    let mut cancelled = Some((10, false));
+    returned.hold_shuffle(&mut cancelled);
+    assert!(returned.shuffled && cancelled.is_none());
+    assert_eq!(mem_sys::local_alloc_count(), 0);
+}
+
+#[test]
 fn a_position_shows_only_when_a_clock_second_or_playhead_step_changes() {
     let mut status = Status {
         duration: 180.5,
@@ -168,7 +186,7 @@ fn saving_queue_names_is_bounded_and_does_not_fence_or_interrupt_preparation() {
     assert!(!command.fences_preparation());
     assert!(!command.interrupts());
 }
-fn shared() -> Arc<Shared> {
+pub(super) fn shared() -> Arc<Shared> {
     Arc::new(Shared {
         #[cfg(target_os = "ios")]
         audio_session: lw_apple_sys::session::Session::open(wake).unwrap(),
@@ -180,6 +198,9 @@ fn shared() -> Arc<Shared> {
             commands: VecDeque::new(),
             priority: None,
             browse: None,
+            startup_searches: None,
+            pending_searches: None,
+            cleared_searches: false,
             events: VecDeque::with_capacity(128),
             native: Snapshot::default(),
             dirty: false,
@@ -187,6 +208,9 @@ fn shared() -> Arc<Shared> {
             output: None,
             fault: None,
             transfers: Vec::new(),
+            lyrics_request: None,
+            lyrics_import: None,
+            lyrics_completion: None,
             transfer_progress: false,
             status: Status::default(),
             closed: false,
@@ -196,9 +220,23 @@ fn shared() -> Arc<Shared> {
         changed: Condvar::new(),
         cancelled: AtomicBool::new(false),
         waveform_cancelled: AtomicBool::new(false),
+        #[cfg(debug_assertions)]
+        reference_hold_preparation: AtomicBool::new(false),
         preparation: AtomicU64::new(0),
+            browse_revision: AtomicU64::new(0),
         wake,
     })
+}
+#[test]
+fn a_superseded_browse_cannot_deliver_its_catalog() {
+    let shared = shared();
+    shared.browse_revision.store(2, Ordering::Relaxed);
+    let stale = Catalog { source_version: Some(1), ..Catalog::default() };
+    assert!(!shared.publish_catalog_for_browse(&stale, Some(1)));
+    assert!(shared.inbox.lock().unwrap().catalog.is_none());
+    let latest = Catalog { source_version: Some(2), ..Catalog::default() };
+    assert!(shared.publish_catalog_for_browse(&latest, Some(2)));
+    assert_eq!(shared.inbox.lock().unwrap().catalog.as_ref().unwrap().source_version, Some(2));
 }
 #[test]
 fn catalog_readiness_covers_queued_active_and_undelivered_work_without_blocking_controls() {
@@ -374,6 +412,18 @@ fn a_pending_seek_publishes_its_target_through_stale_native_readings() {
     assert_eq!(read(4, 10.5, false), 60.0, "a reading from before the seek");
     assert_eq!(read(5, 60.0, true), 60.0);
     assert_eq!(read(6, 61.0, false), 61.0, "the player reports again");
+    send(
+        7,
+        Command::PlayLyric {
+            occurrence: ticket.entry.id + 1,
+            seconds: 4.0,
+        },
+    );
+    assert_eq!(
+        position(7),
+        61.0,
+        "a line for a replaced occurrence cannot seek"
+    );
 }
 #[test]
 fn a_pending_seek_does_not_carry_over_to_the_next_item() {
@@ -1663,7 +1713,7 @@ fn list_commands_validate_persist_and_deleting_the_playing_list_falls_back_to_li
         Worker::run(
             move || {
                 let mut library = open(&worker_base, &worker_suite)?;
-                for id in 1..=3 {
+                for id in 1..=4 {
                     library
                         .repository
                         .upsert_song(
@@ -1766,6 +1816,41 @@ fn list_commands_validate_persist_and_deleting_the_playing_list_falls_back_to_li
             "deleting the list keeps the queue and cursor"
         );
     }
+    let revision = {
+        let inbox = shared.inbox.lock().unwrap();
+        let (revision, text, undo) = inbox.status.toast.as_ref().unwrap();
+        assert_eq!(&**text, "Deleted “Night”");
+        assert!(*undo);
+        *revision
+    };
+    send(8, Command::UndoListEdit(revision));
+    wait(&|shared| titles(shared) == [("Empty".into(), 0), ("Night".into(), 3)]);
+
+    send(9, Command::AddToList(2, ids(&[4])));
+    wait(&|shared| titles(shared) == [("Empty".into(), 0), ("Night".into(), 4)]);
+    send(10, Command::DeleteList(2));
+    wait(&|shared| titles(shared) == [("Empty".into(), 0)]);
+    lw_core::LibraryRepository::open(base.join("library.sqlite").to_str().unwrap())
+        .unwrap()
+        .delete_song(4)
+        .unwrap();
+    let revision = shared
+        .inbox
+        .lock()
+        .unwrap()
+        .status
+        .toast
+        .as_ref()
+        .unwrap()
+        .0;
+    send(11, Command::UndoListEdit(revision));
+    wait(&|shared| titles(shared) == [("Empty".into(), 0), ("Night".into(), 3)]);
+    {
+        let inbox = shared.inbox.lock().unwrap();
+        let (_, text, undo) = inbox.status.toast.as_ref().unwrap();
+        assert_eq!(&**text, "List restored. 1 song is no longer available.");
+        assert!(!undo);
+    }
     shared.inbox.lock().unwrap().closed = true;
     shared.changed.notify_one();
     thread.join().unwrap();
@@ -1779,7 +1864,7 @@ fn list_commands_validate_persist_and_deleting_the_playing_list_falls_back_to_li
     let lists = library.repository.playlists().unwrap();
     assert_eq!(
         lists.iter().map(|l| l.name.as_str()).collect::<Vec<_>>(),
-        ["Empty"]
+        ["Empty", "Night"]
     );
 }
 
@@ -2015,3 +2100,5 @@ fn metadata_edit_is_atomic_with_search_and_song_delete_keeps_files_and_the_curre
         "Quasar"
     );
 }
+
+mod recent_searches;

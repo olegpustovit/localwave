@@ -475,6 +475,7 @@ fn native_recursive_flac_and_m4a_import_follow_renamed_bookmark_and_reject_mid_r
                 sha256: metadata.sha256,
                 file_size: size,
                 cover_art_path: None,
+                ..Audio::default()
             };
             if let Some(flac) = flac {
                 audio.apply_flac_tags(&flac.comments);

@@ -53,7 +53,6 @@ pub(super) const TEXT_18: Label = line_style(18.0);
 pub(super) const TEXT_20: Label = line_style(20.0);
 pub(super) const TEXT_24: Label = line_style(24.0);
 pub(super) const TEXT_28: Label = line_style(28.0);
-pub(super) const TEXT_32: Label = line_style(32.0);
 /// Secondary 13-point text: counts, captions, helper copy.
 pub(super) const CAPTION: Label = TEXT_13.color(SECONDARY);
 /// Secondary 12-point text.
@@ -86,8 +85,6 @@ pub(super) const PAGE_TITLE: Label = line_box(32.0, 33.6, 500, -0.035).color(INK
 pub(super) const DESKTOP_TITLE: Label = line_box(34.0, 34.0, 500, -0.025).color(INK);
 /// An album page title: 40 points, ink.
 pub(super) const ALBUM_TITLE: Label = line_box(40.0, 40.8, 500, TIGHT_3).color(INK);
-/// An artist page title: 48 points, ink.
-pub(super) const ARTIST_TITLE: Label = line_box(48.0, 48.0, 500, -0.025).color(INK);
 /// A sheet title (Add music): 20 points, ink.
 pub(super) const SHEET_TITLE: Label = line_box(20.0, 28.0, 500, -0.01).color(INK);
 /// A sheet option title: 17 points, ink.
@@ -96,8 +93,6 @@ pub(super) const OPTION_TITLE: Label = line_box(17.0, 23.8, 500, 0.0).color(INK)
 pub(super) const CARD_TITLE: Label = line_box(14.0, 17.5, 500, 0.0).color(INK);
 /// A detail summary, kind or year: 13 points, secondary.
 pub(super) const SUMMARY: Label = line_box(13.0, 18.2, 400, 0.0).color(SECONDARY);
-/// An artist page summary: 14 points, secondary.
-pub(super) const ARTIST_SUMMARY: Label = line_box(14.0, 19.6, 400, 0.0).color(SECONDARY);
 /// A section caption (Songs, the song count): 13 points medium, secondary.
 pub(super) const SECTION_CAPTION: Label = line_box(13.0, 18.2, 500, 0.0).color(SECONDARY);
 /// One phone line at `points` filling its row: lines 1.4 times the size, end ellipsis, the theme's weight.
@@ -155,7 +150,6 @@ pub(super) const KEY_FILL: Look = Look::NONE.fill(Rgba::token(KEY));
 /// A `LINK` button's rule: ink by default, secondary under secondary text (Swift's `.underline()`), the hairline colour (onboarding).
 const INK_RULE: States = States::of(INK_FILL);
 pub(super) const SECONDARY_RULE: States = States::of(SECONDARY_FILL);
-pub(super) const LINE_RULE: States = States::of(LINE_FILL);
 /// A secondary mark (the index rail's ticks).
 pub(super) const SECONDARY_FILL: Look = Look::NONE.fill(Rgba::token(SECONDARY));
 /// The hairline fill.
@@ -195,10 +189,12 @@ pub(super) const INK_LOOKS: States = States::of(INK_FILL);
 /// A key with no plate in secondary ink (the phone back key).
 pub(super) const DIM_LOOKS: States = States::of(SECONDARY_TEXT);
 /// A play, shuffle or option key: ink on Swift's `key2` plate (a kept Keep offline key looks the same).
+const PLAY_DISABLED: Look = PANEL_FILL.text(Rgba::token(TERTIARY));
 pub(super) const PLAY_KEY_LOOKS: States =
-    States::of(Look::NONE.fill(Rgba::token(KEY2)).text(Rgba::token(INK)));
+    States::of(Look::NONE.fill(Rgba::token(KEY2)).text(Rgba::token(INK))).disabled(PLAY_DISABLED);
 /// The phone Play key: paper on ink.
-pub(super) const PLAY_PRIMARY_LOOKS: States = States::of(INK_FILL.text(Rgba::token(PAPER)));
+pub(super) const PLAY_PRIMARY_LOOKS: States =
+    States::of(INK_FILL.text(Rgba::token(PAPER))).disabled(PLAY_DISABLED);
 /// A selection deck key: ink on the key plate, tertiary while disabled.
 pub(super) const DECK_LOOKS: States =
     States::of(KEY_FILL.text(Rgba::token(INK))).disabled(KEY_FILL.text(Rgba::token(TERTIARY)));
@@ -227,43 +223,34 @@ pub(super) const SIDE_ROW_LOOKS: States = lit(PAPER_FILL, PANEL_FILL).checked(SE
 pub(super) const SEARCH_ROW_LOOKS: States = lit(PANEL_FILL, SELECTED_FILL);
 /// How far a tappable surface gives under a press.
 pub(super) const PRESSED: f32 = 0.96;
-/// Swift's scrim colour, the same in both appearances: modals dim the page behind them with it.
-pub(super) const SCRIM_INK: Rgba = Rgba::rgb(10, 10, 10);
+/// Scrim colours for modal and sidebar overlays.
+pub(super) const SCRIM_LIGHT: Rgba = Rgba::rgb(10, 10, 10).alpha(71);
+pub(super) const SCRIM_DARK: Rgba = Rgba::rgb(0, 0, 0).alpha(128);
+pub(super) const SCRIM_LIGHT_FILL: Look = Look::NONE.fill(SCRIM_LIGHT);
+pub(super) const SCRIM_DARK_FILL: Look = Look::NONE.fill(SCRIM_DARK);
 /// The waveform's bars: ink at 42 percent (Swift's opacity 0.42 of an opaque ink).
 pub(super) const BAR_INK: Rgba = Rgba::token(INK).alpha(107);
 /// The phone Find field's text: 26 points medium with -0.52 points of tracking.
 pub(super) const FIND_FONT: Font = Font::BODY.size(26.0).weight(500).tracking(-0.02);
-/// The command palette field's text: 20 points.
-pub(super) const PALETTE_FONT: Font = Font::BODY.size(20.0);
 /// The phone Find field's empty prompt: tertiary.
-pub(super) const FIND_PROMPT: Look = Look::NONE.text(Rgba::token(TERTIARY)).font(FIND_FONT);
-/// The command palette's empty prompt: secondary.
-pub(super) const PALETTE_PROMPT: Look = Look::NONE.text(Rgba::token(SECONDARY)).font(PALETTE_FONT);
+pub(super) const FIND_PROMPT: Look = Look::NONE
+    .text(Rgba::token(SECONDARY))
+    .font(Font::BODY.size(18.0));
 /// A song or artist table row: paper, a 60 percent panel wash while hovered or held, the selected fill while selected (checked).
 pub(super) const SONG_ROW_LOOKS: States = lit(PAPER_FILL, PANEL_WASH).checked(SELECTED_FILL);
 /// The keyboard's row (focused): the kit's row focus treatment, a 1-point accent rule along its leading edge.
 const FOCUS_RULE: Look = PAPER_FILL
     .border(Rgba::token(ColorToken::ACCENT), 1.0)
     .sides(pxui::draw::flags::rect::LEFT);
-/// A phone song row: paper (a touch highlights through the row's gesture), the selected fill while marked, the accent rule on the
+/// A phone song row: paper (a touch highlights through the row's gesture), a checkbox shows selection, and the accent rule marks the
 /// keyboard's row.
-pub(super) const PHONE_ROW_LOOKS: States = States::of(PAPER_FILL)
-    .checked(SELECTED_FILL)
-    .focus(FOCUS_RULE);
-/// A desktop folder table row: paper over a 1-point line rule (Swift's rows take no hover or selection look); the keyboard's row
-/// takes the accent along its leading edge and its rule.
-const FOLDER_ROW_LOOKS: States = States::of(
-    PAPER_FILL
-        .border(Rgba::token(super::kit::LINE), 1.0)
-        .sides(pxui::draw::flags::rect::BOTTOM),
-)
-.focus(FOCUS_RULE.sides(pxui::draw::flags::rect::LEFT | pxui::draw::flags::rect::BOTTOM));
+pub(super) const PHONE_ROW_LOOKS: States = States::of(PAPER_FILL).focus(FOCUS_RULE);
 /// Swift's quick hover and release fade (`motion::out(QUICK)`, 140 ms) as a node's own transition.
 pub(super) const FADE: pxui::ui::Transition = pxui::ui::Transition::Bezier {
     duration: crate::motion::QUICK,
     points: crate::motion::OUT,
 };
-/// LocalWave's icon key `w` by `h` points: it dips to 0.96 while held, springing in at the instant pace and back at the base pace.
+/// LocalWave's icon key `w` by `h` points: it dips to 0.96 while held, gliding in at the instant pace and back at the base pace.
 pub(super) const fn icon_key(w: f32, h: f32) -> pxui::IconButton<'static> {
     pxui::IconButton::sized(w, h)
         .press_scale(0.96)
@@ -274,8 +261,8 @@ pub(super) const ICON_36: pxui::IconButton = icon_key(36.0, 36.0);
 pub(super) const ICON_44: pxui::IconButton = icon_key(44.0, 44.0);
 pub(super) const ICON_44X40: pxui::IconButton = icon_key(44.0, 40.0);
 const PRESS: [pxui::theme::Curve; 2] = [
-    crate::motion::spring(crate::motion::INSTANT),
-    crate::motion::spring(crate::motion::BASE),
+    crate::motion::Timing::new(crate::motion::INSTANT, 8.0).curve(),
+    crate::motion::Timing::new(crate::motion::BASE, 6.0).curve(),
 ];
 
 /// The localwave-* body variants (`Button::variant`, `SelectionList::variant`, `Badge::variant`, `Progress::variant`): one number
@@ -340,6 +327,18 @@ pub(super) mod variant {
     /// `localwave-sheet` (`Dialog::variant`): a confirmation sheet; its buttons (the kit's, given the sheet's variant) the sheet's keys
     /// (`files::sheet_key`).
     pub(in crate::shell) const SHEET: u16 = 26;
+    /// The shorter keys and editor of the playlist dialog.
+    pub(in crate::shell) const LIST_DIALOG: u16 = 28;
+    /// The strip of an artist page's sections: `MODE` in 14 points, 45 high.
+    pub(in crate::shell) const STRIP: u16 = 42;
+    pub(in crate::shell) const CATALOG_FILTER: u16 = 40;
+    pub(in crate::shell) const CATALOG_FILTER_PHONE: u16 = 41;
+    pub const ARTIST_RAIL: u16 = 1;
+    pub(in crate::shell) const FIND_INDEX: u16 = 43;
+    pub(in crate::shell) const ARTIST_SCOPE: u16 = 44;
+    pub(in crate::shell) const FIND_FILTER: u16 = 45;
+    pub(in crate::shell) const FIND_TABS: u16 = 46;
+    pub(in crate::shell) const SHUFFLE: u16 = 47;
 }
 
 /// A tool key's label: 13 points in an 18.2-point line, whole-pixel width; the body inks it.
@@ -350,7 +349,11 @@ pub(super) const TOOL_LOOKS: States = lit(
     PAPER_FILL.text(Rgba::token(SECONDARY)),
     PANEL_FILL.text(Rgba::token(SECONDARY)),
 )
-.checked(SELECTED_FILL.text(Rgba::token(INK)));
+.checked(
+    SELECTED_FILL
+        .text(Rgba::token(INK))
+        .border(Rgba::token(INK), 1.5),
+);
 /// A tool key (`localwave-button` / `TOOL`): fit to its icon and label, 30 points high, 10 in at each side, 6 between.
 pub(super) const TOOL: pxui::Button = pxui::Button::DEFAULT
     .variant(variant::TOOL)
@@ -424,6 +427,7 @@ fn button_body(ui: &mut Ui, c: &pxui::bodies::ButtonConfig) {
         variant::KEY,
         variant::LINK,
         variant::PRIMARY,
+        variant::SHUFFLE,
     ]
     .contains(&c.variant)
     {
@@ -493,7 +497,7 @@ fn button_body(ui: &mut Ui, c: &pxui::bodies::ButtonConfig) {
 fn button_parts(ui: &mut Ui, c: &pxui::bodies::ButtonConfig, plate: &Handle, tool: bool) {
     use pxui::bodies::BodyConfig;
     if c.variant == variant::LINK {
-        // the text over a 1-point rule as wide as it, filled by the button's look (ink without one: `SECONDARY_RULE`, `LINE_RULE`)
+        // the text over a 1-point rule as wide as it, filled by the button's look (ink without one: `SECONDARY_RULE`)
         ui.column(Node::column().w(Size::Fit).h(Size::Fit), |ui| {
             ui.label(
                 c.text_of(&c.label),
@@ -515,7 +519,12 @@ fn button_parts(ui: &mut Ui, c: &pxui::bodies::ButtonConfig, plate: &Handle, too
     let state = State::from(c.state);
     let states = c.states_of(&c.states);
     if let Some(states) = states {
-        ui.style(plate, states, state);
+        if c.variant == variant::SHUFFLE {
+            // The keyed button keeps its interaction state, while its plate changes at release.
+            ui.style(plate, &States::of(*states.pick(state)), State::default());
+        } else {
+            ui.style(plate, states, state);
+        }
     }
     // a destructive key (`Button::danger`) inks in the danger colour unless disabled
     let ink = if c.danger() && !state.disabled {
@@ -590,8 +599,7 @@ fn button_parts(ui: &mut Ui, c: &pxui::bodies::ButtonConfig, plate: &Handle, too
 }
 
 /// LocalWave's modal sheet (registered as `localwave-modal`): a bottom sheet (the queue), a top one (the palette and the shortcuts
-/// card) and a full one (the phone's expanded player) are paper edge to edge, without the kit sheet's 1-point edge; a centred sheet
-/// is the kit's as it is.
+/// card) and a full one (the phone's expanded player) are paper edge to edge. Centered sheets carry their own hairline.
 fn modal_body(ui: &mut Ui, c: &pxui::bodies::ModalConfig) {
     if matches!(
         c.presentation(),
@@ -599,7 +607,15 @@ fn modal_body(ui: &mut Ui, c: &pxui::bodies::ModalConfig) {
     ) {
         let layout = ui.node_layout(&c.node).padding(Edges::ZERO);
         ui.set_node_layout(&c.node, &layout);
-        ui.style(&c.node, &PAPER_LOOKS, State::default());
+        // The player draws its moving paper inside the full-screen modal.
+        let look = if c.presentation() == pxui::Presentation::Full {
+            &BARE
+        } else {
+            &PAPER_LOOKS
+        };
+        ui.style(&c.node, look, State::default());
+    } else {
+        ui.style(&c.node, &States::of(FOLDER_CARD), State::default());
     }
     ui.slot(c.content);
 }
@@ -612,55 +628,36 @@ fn modal_body(ui: &mut Ui, c: &pxui::bodies::ModalConfig) {
 fn segment_body(ui: &mut Ui, c: &pxui::bodies::SegmentedConfig) {
     use pxui::bodies::BodyConfig;
     if c.variant == variant::CHIPS {
-        // Swift's chips: the strip fit to its chips, each fit to its text 10 points in at each side. Growing (`Segmented::grow`, a
-        // phone's flexible settings row), they share the strip their caller sized and wrap their text, centred, 5 points above and below
-        let grow = c.grow != 0;
-        let size = if grow { Size::Grow } else { Size::Fit };
-        ui.set_node_layout(&c.line, &Node::row().w(size).h(Size::Fit));
-        ui.set_node_layout(
-            &c.strip,
-            &if grow {
-                Node::row().w(Size::Grow).h(Size::Fit)
-            } else {
-                Node::row().w(Size::Fit).h_px(28.2 + 2.0 * c.padding)
-            }
-            .pad(c.padding),
-        );
-        ui.style(&c.strip, &PANEL_LOOKS, State::default());
-        // the stored choice: the controller applies a press a frame later
+        let compact = super::compact(ui);
+        let height = if compact { 44.0 } else { 28.0 };
+        let strip = Node::row().w(Size::Fit).h_px(height).gap(6.0);
+        ui.set_node_layout(&c.line, &strip);
+        ui.set_node_layout(&c.strip, &strip);
+        ui.style(&c.strip, &BARE, State::default());
         let chosen = c.stored().or(c.selected()) == Some(c.index);
-        let text = c.text_of(&c.text);
-        let node = if grow {
-            let natural = ui.text_service().width(text, TEXT_13, None).unwrap_or(0.0);
-            Node::row()
-                .w(Size::Grow)
-                .grow(natural + 20.0)
-                .h(Size::Fit)
-                .padding(Edges::new(10.0, 5.0, 10.0, 5.0))
-        } else {
-            Node::row().w(Size::Fit).h_px(28.2).pad_x(10.0)
-        };
-        ui.set_node_layout(&c.node, &node.align(Align::Center).justify(Justify::Center));
-        ui.style(
-            &c.node,
-            if chosen {
-                &CHOICE_ON_LOOKS
-            } else {
-                &CHOICE_LOOKS
-            },
-            State::default(),
-        );
+        let key = Node::row().w(Size::Fit).h_px(height).align(Align::Center);
         let label = TEXT_13
             .color(if chosen { PAPER } else { SECONDARY })
             .role(Role::Unknown);
-        ui.label(
-            text,
-            if grow {
-                CHIP_WRAP.color(if chosen { PAPER } else { SECONDARY })
-            } else {
-                label
-            },
-        );
+        let text = c.text_of(&c.text);
+        if compact {
+            ui.set_node_layout(&c.node, &key);
+            let plate = key
+                .h_px(32.0)
+                .pad_x(12.0)
+                .look(if chosen { CHOICE_ON } else { CHOICE });
+            ui.row(plate, |ui| {
+                ui.label(text, label);
+            });
+        } else {
+            ui.set_node_layout(&c.node, &key.pad_x(10.0));
+            ui.style(
+                &c.node,
+                if chosen { &CHOICE_ON_LOOKS } else { &CHOICE_LOOKS },
+                State::default(),
+            );
+            ui.label(text, label);
+        }
         return;
     }
     ui.set_node_layout(&c.line, &Node::row().w(Size::Fit).h_px(30.0));
@@ -686,14 +683,6 @@ fn segment_body(ui: &mut Ui, c: &pxui::bodies::SegmentedConfig) {
             .role(Role::Unknown),
     );
 }
-/// A growing chip's text: 13 points in 18.2-point lines, wrapped and centred (Swift's `multilineTextAlignment(.center)`).
-const CHIP_WRAP: Label = Label::BODY
-    .size(13.0)
-    .line_height(18.2)
-    .wrap()
-    .align(pxui::TextAlign::Center)
-    .grow()
-    .role(Role::Unknown);
 /// The phone deck behind its tabs: the selected fill (Swift's panel2).
 const TABBAR_DECK: States = States::of(SELECTED_FILL);
 /// A phone deck tab (Swift's `navigationDeck`): the key plate, the panel while in use (checked).
@@ -710,7 +699,10 @@ fn tabs_body(ui: &mut Ui, c: &pxui::bodies::TabsConfig) {
     let state = State::from(c.state);
     // the bar draws nothing of its own (the kit's header look and its rule are off)
     ui.style(&c.bar, &BARE, State::default());
-    if c.variant == variant::MODE {
+    if matches!(
+        c.variant,
+        variant::MODE | variant::STRIP | variant::FIND_TABS
+    ) {
         ui.set_node_layout(&c.bar, &Node::row().w(Size::Fit).h_px(44.0).gap(20.0));
         ui.set_node_layout(&c.node, &Node::column().w(Size::Fit).h(Size::Grow));
         ui.row(
@@ -724,7 +716,11 @@ fn tabs_body(ui: &mut Ui, c: &pxui::bodies::TabsConfig) {
                 ui.label(
                     c.text_of(&c.text),
                     Label::BODY
-                        .size(15.0)
+                        .size(if c.variant != variant::MODE {
+                            14.0
+                        } else {
+                            15.0
+                        })
                         .line_height(21.0)
                         .h_px(21.0)
                         .lines(1)
@@ -732,16 +728,22 @@ fn tabs_body(ui: &mut Ui, c: &pxui::bodies::TabsConfig) {
                         .color(ink)
                         .role(Role::Unknown),
                 );
-                ui.label(
-                    c.text_of(&c.detail),
-                    Label::BODY
-                        .size(13.0)
-                        .line_height(18.2)
-                        .h_px(18.2)
-                        .lines(1)
-                        .ellipsis()
-                        .color(SECONDARY),
-                );
+                if c.variant != variant::FIND_TABS || !c.text_of(&c.detail).is_empty() {
+                    ui.label(
+                        c.text_of(&c.detail),
+                        Label::BODY
+                            .size(if c.variant == variant::FIND_TABS {
+                                12.0
+                            } else {
+                                13.0
+                            })
+                            .line_height(18.2)
+                            .h_px(18.2)
+                            .lines(1)
+                            .ellipsis()
+                            .color(SECONDARY),
+                    );
+                }
             },
         );
         // Swift offsets it 1 point down from its 42-point line's foot
@@ -776,10 +778,20 @@ fn tabs_body(ui: &mut Ui, c: &pxui::bodies::TabsConfig) {
             .align(Align::Center)
             .justify(Justify::Center),
     );
-    ui.style(&c.node, &TABBAR_LOOKS, state);
+    // The nav switches plates as the tab releases. Page motion has its own clock.
+    ui.style(
+        &c.node,
+        &States::of(*TABBAR_LOOKS.pick(state)),
+        State::default(),
+    );
     if state.checked {
-        let mark = ui.node("mark", Node::row().w_px(6.0).h_px(6.0));
-        crate::motion::mark(ui, &mark, Rgba::token(INK), true, true);
+        let square = Node::row().w_px(6.0).h_px(6.0);
+        if c.text_of(&c.text) == "Find" {
+            ui.node("mark", square.look(INK_FILL));
+        } else {
+            let mark = ui.node("mark", square);
+            crate::motion::mark(ui, &mark, Rgba::token(INK), true, true);
+        }
     }
     ui.label(
         c.text_of(&c.text),
@@ -798,7 +810,6 @@ const SORT_CHOSEN: States = States::of(SELECTED_FILL.border(Rgba::token(INK), 1.
 /// The desktop Find field's text: 15 points, ink.
 const SEARCH_TEXT: Look = INK_TEXT.font(Font::BODY.size(15.0));
 /// The editor's plate is offset to align its text with the caption and shorten the Swift line's top inset.
-const FIND_EDITOR_MARGIN: Edges = Edges::ZERO.l(-2.0).t(-6.0);
 /// The phone Find field's text: 26 points medium, ink.
 const FIND_TEXT: Look = INK_TEXT.font(FIND_FONT);
 /// LocalWave's search field (registered as `localwave-search`). `COMPACT`: Swift's phone Find field: a 56-point line of the 26-point
@@ -806,9 +817,19 @@ const FIND_TEXT: Look = INK_TEXT.font(FIND_FONT);
 /// 1.5 points under it. Any other variant (`DESKTOP`): a 44-point paper line of the 15-point editor and a 36-point clear key on the key
 /// plate. The clear key shows on an empty query too, as Swift's does.
 fn search_body(ui: &mut Ui, c: &pxui::bodies::SearchFieldConfig) {
+    if matches!(
+        c.variant,
+        variant::CATALOG_FILTER | variant::CATALOG_FILTER_PHONE
+    ) {
+        catalog_filter_body(ui, c);
+        return;
+    }
     let compact = c.variant == variant::COMPACT;
+    let index = c.variant == variant::FIND_INDEX;
     let (height, side, keys) = if compact {
-        (56.0, 44.0, &ICON_LOOKS)
+        (52.0, 44.0, &ICON_LOOKS)
+    } else if index {
+        (48.0, 44.0, &ICON_LOOKS)
     } else {
         (44.0, 36.0, &ICON_PLATE_LOOKS)
     };
@@ -816,7 +837,11 @@ fn search_body(ui: &mut Ui, c: &pxui::bodies::SearchFieldConfig) {
     ui.set_node_layout(&c.well, &Node::column().w(Size::Grow));
     ui.style(
         &c.well,
-        if compact { &BARE } else { &PAPER_LOOKS },
+        if compact || index {
+            &BARE
+        } else {
+            &PAPER_LOOKS
+        },
         State::default(),
     );
     let line = ui.node(
@@ -829,44 +854,60 @@ fn search_body(ui: &mut Ui, c: &pxui::bodies::SearchFieldConfig) {
             Node::column()
                 .w(Size::Grow)
                 .h(Size::Grow)
-                .margin(if compact {
-                    FIND_EDITOR_MARGIN
+                .inset(Edges::ZERO.l(if compact || index { 0.0 } else { 2.0 }))
+                .look(if compact {
+                    FIND_TEXT
+                } else if index {
+                    INK_TEXT.font(Font::BODY.size(28.0).weight(500).tracking(-0.025))
                 } else {
-                    Edges::ZERO
-                })
-                .inset(Edges::ZERO.l(2.0))
-                .look(if compact { FIND_TEXT } else { SEARCH_TEXT }),
+                    SEARCH_TEXT
+                }),
         );
-        if !ui.slot(c.editor) && compact {
-            ui.style(&editor, &States::of(FIND_PROMPT), State::default());
+        if !ui.slot(c.editor) && (compact || index) {
+            let look = if index {
+                FIND_PROMPT.font(Font::BODY.size(24.0).tracking(-0.02))
+            } else {
+                FIND_PROMPT
+            };
+            ui.style(&editor, &States::of(look), State::default());
         }
-        let clear = ui.part(
-            pxui::Part::CLEAR,
-            Node::column()
-                .w_px(side)
-                .h_px(side)
-                .align(Align::Center)
-                .justify(Justify::Center)
-                .margin(Edges::ZERO.r(if compact { -10.0 } else { 0.0 })),
-        );
-        // the kit owns the key's state (U2b.4.23); its look's ink draws the X
-        let state = State::from(c.clear);
-        ui.style(&clear, keys, state);
-        let ink = keys.pick(state).text;
-        ui.within(&clear, &mut |ui| {
-            let glyph = ui.node("glyph", Node::column().w_px(20.0).h_px(20.0));
-            ui.canvas(&glyph, move |paint, rect| {
-                if compact {
-                    crate::icons::close(
-                        paint,
-                        Rect::new(rect.x + 1.0, rect.y + 1.0, 18.0, 18.0),
-                        ink,
-                    );
-                } else {
-                    paint_icon(paint, Icon::Clear, rect.x, rect.y, ink);
-                }
+        if (!compact && !index) || ui.slot(c.editor) {
+            let clear = ui.part(
+                pxui::Part::CLEAR,
+                Node::column()
+                    .w_px(side)
+                    .h_px(side)
+                    .align(Align::Center)
+                    .justify(Justify::Center)
+                    .margin(Edges::ZERO.r(if compact { -13.0 } else { 0.0 })),
+            );
+            // the kit owns the key's state (U2b.4.23); its look's ink draws the X
+            let state = State::from(c.clear);
+            ui.style(&clear, keys, state);
+            let ink = keys.pick(state).text;
+            ui.within(&clear, &mut |ui| {
+                let glyph = ui.node("glyph", Node::column().w_px(20.0).h_px(20.0));
+                ui.canvas(&glyph, move |paint, rect| {
+                    if compact || index {
+                        crate::icons::close(
+                            paint,
+                            Rect::new(rect.x + 1.0, rect.y + 1.0, 18.0, 18.0),
+                            ink,
+                        );
+                    } else {
+                        paint_icon(paint, Icon::Clear, rect.x, rect.y, ink);
+                    }
+                });
             });
-        });
+        } else {
+            ui.node(
+                "clear-space",
+                Node::DEFAULT
+                    .w_px(side)
+                    .h_px(side)
+                    .margin(Edges::ZERO.r(-13.0)),
+            );
+        }
     });
     if compact {
         // Swift's rule overlays the line's foot
@@ -881,10 +922,71 @@ fn search_body(ui: &mut Ui, c: &pxui::bodies::SearchFieldConfig) {
     }
 }
 
+fn catalog_filter_body(ui: &mut Ui, c: &pxui::bodies::SearchFieldConfig) {
+    let phone = c.variant == variant::CATALOG_FILTER_PHONE;
+    let height = if phone { 44.0 } else { 30.0 };
+    ui.set_node_layout(&c.line, &Node::row().w(Size::Grow));
+    ui.set_node_layout(&c.well, &Node::column().w(Size::Grow));
+    ui.style(&c.well, &PANEL_LOOKS, State::default());
+    let state = State::from(c.state);
+    let line = ui.row(
+        Node::row()
+            .w(Size::Grow)
+            .h_px(height)
+            .gap(8.0)
+            .padding(Edges::ZERO.l(10.0).r(10.0))
+            .align(Align::Center),
+        |ui| {
+            let search = ui.node("search-icon", Node::stack().w_px(14.0).h_px(14.0));
+            ui.canvas(&search, |paint, rect| {
+                crate::icons::search(paint, rect, Rgba::token(SECONDARY))
+            });
+            let font = Font::BODY.size(if phone { 16.0 } else { 13.0 });
+            let editor = ui.part(
+                pxui::Part::EDITOR,
+                Node::column()
+                    .w(Size::Grow)
+                    .h(Size::Grow)
+                    .look(INK_TEXT.font(font)),
+            );
+            if !ui.slot(c.editor) {
+                ui.style(
+                    &editor,
+                    &States::of(SECONDARY_TEXT.font(font)),
+                    State::default(),
+                );
+            } else {
+                let clear = ui.part(
+                    pxui::Part::CLEAR,
+                    Node::stack().w_px(height).h_px(height).center(),
+                );
+                ui.style(&clear, &ICON_LOOKS, State::from(c.clear));
+                ui.canvas(&clear, |paint, rect| {
+                    let inset = (rect.w - 14.0) * 0.5;
+                    crate::icons::close(
+                        paint,
+                        Rect::new(rect.x + inset, rect.y + inset, 14.0, 14.0),
+                        Rgba::token(SECONDARY),
+                    );
+                });
+            }
+        },
+    );
+    if state.focused {
+        ui.canvas_over(&line, |paint, rect| {
+            let ink = Fill::new(Rgba::token(INK)).fractional();
+            paint.fill(Rect::new(rect.x, rect.y, rect.w, 2.0), ink);
+            paint.fill(Rect::new(rect.x, rect.y + rect.h - 2.0, rect.w, 2.0), ink);
+            paint.fill(Rect::new(rect.x, rect.y, 2.0, rect.h), ink);
+            paint.fill(Rect::new(rect.x + rect.w - 2.0, rect.y, 2.0, rect.h), ink);
+        });
+    }
+}
+
 /// A chip's text: 13 points, secondary, paper while checked.
 const CHIP_LABEL: Label = TEXT_13;
 /// LocalWave's checkbox (registered as `localwave-chip`). `MARK`: the phone selection mark (`variant::MARK`). Any other variant, the `CHIP` look: a
-/// 32-point pill 12 in at each side, fit to its text centred down it, on the panel fill, ink while checked.
+/// 28 points high and 10 in at each side on desktop, 32 and 12 on phone, ink while checked.
 fn chip_body(ui: &mut Ui, c: &pxui::bodies::CheckboxConfig) {
     use pxui::bodies::BodyConfig;
     let on = c.on != 0;
@@ -914,12 +1016,40 @@ fn chip_body(ui: &mut Ui, c: &pxui::bodies::CheckboxConfig) {
         });
         return;
     }
+    if matches!(c.variant, variant::ARTIST_SCOPE | variant::FIND_FILTER) {
+        ui.set_node_layout(
+            &c.row,
+            &Node::row().w(Size::Fit).h_px(44.0).align(Align::Center),
+        );
+        ui.row(
+            Node::row()
+                .w(Size::Fit)
+                .h_px(32.0)
+                .pad_x(12.0)
+                .align(Align::Center)
+                .look(if on { INK_FILL } else { PANEL_FILL }),
+            |ui| {
+                ui.label(
+                    c.text_of(&c.label),
+                    CHIP_LABEL
+                        .color(if on { PAPER } else { SECONDARY })
+                        .role(Role::Unknown),
+                );
+            },
+        );
+        return;
+    }
+    let (height, inset) = if super::compact(ui) {
+        (32.0, 12.0)
+    } else {
+        (28.0, 10.0)
+    };
     ui.set_node_layout(
         &c.row,
         &Node::row()
             .w(Size::Fit)
-            .h_px(32.0)
-            .pad_x(12.0)
+            .h_px(height)
+            .pad_x(inset)
             .align(Align::Center)
             .flags(Flags::CLIP),
     );
@@ -939,8 +1069,8 @@ fn chip_body(ui: &mut Ui, c: &pxui::bodies::CheckboxConfig) {
 /// LocalWave's selectable row (registered as `localwave-row`). `SIDE_ROW`: a 32-point sidebar row 8 points in, paper with the
 /// panel fill while hovered or held, on the selected fill while selected or under a list's drop look. `SONG_ROW`: a song row as tall as
 /// its cells (no inset; they place themselves), paper with the panel wash while hovered or held, on the selected fill while selected
-/// (a payload carried over it draws no line: the songs list takes no drops). `PHONE_ROW`: a 56-point phone song row, a stack (its
-/// content and the swipe actions under it), paper, on the selected fill while marked. Any other variant keeps the kit's row. The caller's cells follow.
+/// (a payload carried over it draws no line: the songs list takes no drops). A 56-point phone song row is a paper stack
+/// with the swipe actions below its content. Any other variant keeps the kit's row. The caller's cells follow.
 fn row_body(ui: &mut Ui, c: &pxui::bodies::SelectionListConfig) {
     // one look table a variant; the kit picks its look for the state (disabled > checked > pressed > hovered > focused, U2b.4.20)
     let state = State::from(c.state);
@@ -955,7 +1085,12 @@ fn row_body(ui: &mut Ui, c: &pxui::bodies::SelectionListConfig) {
                 .pad_x(8.0)
                 .align(Align::Center),
         );
-        ui.style(&c.row, &SIDE_ROW_LOOKS, state);
+        // A route change clears its sidebar selection before the new page travels.
+        ui.style(
+            &c.row,
+            &States::of(*SIDE_ROW_LOOKS.pick(state)),
+            State::default(),
+        );
     } else if c.variant == variant::SONG_ROW {
         ui.set_node_layout(&c.row, &Node::column().w(Size::Grow).h(Size::Fit));
         ui.style(&c.row, &SONG_ROW_LOOKS, state);
@@ -970,37 +1105,47 @@ fn row_body(ui: &mut Ui, c: &pxui::bodies::SelectionListConfig) {
 /// table row keeps the kit's.
 fn table_row_body(ui: &mut Ui, c: &pxui::bodies::TableRowConfig) {
     if c.variant == variant::FOLDER_ROW {
-        ui.style(&c.row, &FOLDER_ROW_LOOKS, State::from(c.state));
+        const LOOKS: States = States::of(Look::NONE).focus(FOCUS_RULE.fill(Rgba::rgba(0, 0, 0, 0)));
+        ui.style(&c.row, &LOOKS, State::from(c.state));
+        return super::files::row_body(ui, c);
     }
     ui.slot(c.content);
 }
 
-/// A section index letter: secondary 11 points in a 17-point step.
-const INDEX_LETTER: Label = TEXT_11.h_px(17.0).color(SECONDARY).role(Role::Unknown);
-/// LocalWave's section index (registered as `localwave-index`): Swift's phone A-Z rail, 28 points wide and 17 a letter (the kit
-/// reads the letter under the pointer from that share), each letter and its 8 by 1.5-point tick 3 apart, 8 points in from the end
-/// (Swift's 6-point pad and -2 offset).
+const INDEX_LETTER: Label = TEXT_11
+    .line_height(11.0)
+    .h_px(11.0)
+    .color(SECONDARY)
+    .role(Role::Unknown);
+/// The rail keeps its width and divides the available height evenly, up to 17 points per letter.
+/// PXUI reads touch positions from the same shares that lay out the labels.
 fn index_body(ui: &mut Ui, c: &pxui::bodies::SectionIndexConfig) {
     use pxui::bodies::BodyConfig;
     let count = c.letters.len;
+    let artists = c.variant == variant::ARTIST_RAIL;
     ui.set_node_layout(
         &c.node,
         &Node::column()
-            .w_px(28.0)
-            .h_px(count as f32 * 17.0)
-            .margin(Edges::ZERO.r(8.0)),
+            .w_px(if artists { 36.0 } else { 28.0 })
+            .h(Size::Grow)
+            .max_h(count as f32 * 17.0)
+            .margin(Edges::ZERO.r(if artists { 0.0 } else { 8.0 })),
     );
     for i in 0..count {
         ui.row(
             Node::row()
                 .w(Size::Grow)
-                .h_px(17.0)
+                .h(Size::Grow)
+                .padding(Edges::ZERO.r(if artists { 8.0 } else { 0.0 }))
                 .gap(3.0)
                 .align(Align::Center)
                 .justify(Justify::End),
             |ui| {
                 ui.label(c.text_at(&c.letters, i), INDEX_LETTER);
-                ui.node("tick", Node::row().w_px(8.0).h_px(1.5).look(SECONDARY_FILL));
+                let tick = ui.node("tick", Node::row().w_px(8.0).h_px(1.5));
+                ui.canvas(&tick, |paint, rect| {
+                    paint.fill(rect, Fill::new(Rgba::token(SECONDARY)).fractional());
+                });
             },
         );
     }
@@ -1042,19 +1187,33 @@ fn progress_body(ui: &mut Ui, c: &pxui::bodies::ProgressConfig) {
             bar.margin(Edges::ZERO.t(10.0).l(8.0).r(8.0))
         },
     );
+    let recolor = c.variant == variant::METER;
     let track = ui.part(
         pxui::Part::TRACK,
-        Node::row().w(Size::Grow).h(Size::Grow).look(LINE_FILL),
+        Node::row()
+            .w(Size::Grow)
+            .h(Size::Grow)
+            .look(if recolor { Look::NONE } else { LINE_FILL }),
     );
+    if recolor {
+        ui.canvas(&track, |paint, rect| {
+            paint.fill(rect, Fill::new(Rgba::token(super::LINE)));
+        });
+    }
     let fraction = c.value().map_or(0.0, |v| v.clamp(0.0, 1.0));
     ui.within(&track, &mut |ui| {
-        ui.node(
+        let fill = ui.node(
             "fill",
             Node::column()
                 .w(Size::Pct(fraction))
                 .h(Size::Grow)
-                .look(INK_FILL),
+                .look(if recolor { Look::NONE } else { INK_FILL }),
         );
+        if recolor {
+            ui.canvas(&fill, |paint, rect| {
+                paint.fill(rect, Fill::new(Rgba::token(INK)));
+            });
+        }
     });
 }
 
@@ -1224,13 +1383,13 @@ mod body_tests {
         let ink_chips = |ui: &Ui| {
             colored(ui, INK_RGBA)
                 .into_iter()
-                .filter(|r| r[3] - r[1] == 28.0)
+                .filter(|r| r[3] - r[1] == 32.0)
                 .count()
         };
         assert_eq!(
             (ink_chips(&app), ink_chips(&kit)),
             (1, 0),
-            "the stored chip is a 28-point ink chip"
+            "the stored chip is a 32-point ink chip on phone"
         );
         assert_eq!(
             (
@@ -1583,7 +1742,7 @@ mod body_tests {
         );
     }
 
-    /// `selection_list.body = localwave-row` / `PHONE_ROW`: a phone row is 56 points, on the selected fill while marked (the kit's list row has its own look).
+    /// A phone row is 56 points and keeps its paper when selected.
     #[test]
     fn localwave_phone_row_draws_the_phone_row() {
         const LIST: pxui::SelectionList = pxui::SelectionList::DEFAULT
@@ -1613,10 +1772,9 @@ mod body_tests {
         let (mut app, mut kit) = (ui(true), ui(false));
         frames(&mut app, &mut build);
         frames(&mut kit, &mut build);
-        assert_eq!(
-            colored(&app, SELECTED_RGBA),
-            vec![[0.0, 56.0, 200.0, 112.0]],
-            "the marked row, 56 points, on the selected fill"
+        assert!(
+            colored(&app, SELECTED_RGBA).is_empty(),
+            "marking keeps the paper"
         );
         assert!(
             colored(&kit, SELECTED_RGBA).is_empty(),
@@ -2042,5 +2200,20 @@ mod body_tests {
             10.0 + 16.0 + 6.0 + width + 10.0,
             "the key fits its parts"
         );
+    }
+
+    #[test]
+    fn shuffle_plate_takes_the_checked_fill_on_the_first_frame() {
+        const SHUFFLE: pxui::Button = pxui::Button::sized(80.0, 44.0)
+            .variant(variant::SHUFFLE).centered().look(&MODE_KEY_LOOKS);
+        let mut ui = ui(true);
+        for (on, time) in [(false, 0.1), (true, 0.2), (false, 0.3)] {
+            let frame = FrameIn::new(200.0, 100.0).time(time);
+            crate::testing::frame(&mut ui, &frame, &mut |ui| {
+                ui.button("shuffle", "Shuffle", &SHUFFLE.selected(on));
+            }).unwrap();
+            let ink_plate = colored(&ui, INK_RGBA).iter().any(|rect| rect[2] - rect[0] == 80.0);
+            assert_eq!(ink_plate, on);
+        }
     }
 }

@@ -8,7 +8,10 @@ use super::LibraryWorker;
 use lw_apple_sys::profile::SettingValues;
 use lw_core::context::PlaybackContext;
 use lw_core::preferences::{Appearance, PlayerState, Settings, Signal};
+use lw_ui::browse::{MAX_QUERY_BYTES, Query, RECENT_SEARCH_LIMIT, RecentSearches};
 use std::io;
+
+const SEARCH_BYTES: usize = RECENT_SEARCH_LIMIT * (MAX_QUERY_BYTES + 2);
 
 impl LibraryWorker {
     pub fn playback_context(&self, data: Option<&[u8]>) -> PlaybackContext {
@@ -62,11 +65,15 @@ impl LibraryWorker {
         Settings {
             download_ahead: values.download_ahead != 0,
             show_non_audio: values.show_non_audio != 0,
-            // no screen offers it: one saved by an older build must not keep the app off the network
-            simulate_no_network: false,
+            // Only a private reference library may restore this prototype setting.
+            simulate_no_network: cfg!(debug_assertions)
+                && self.trust_stored_availability
+                && values.no_network != 0
+                && std::env::var("LOCALWAVE_PARITY_OFFLINE").as_deref() == Ok("1"),
             reduce_motion: values.reduce_motion != 0,
             cache_gb: values.cache_gb,
             did_start: values.did_start != 0,
+            sidebar_hidden: values.sidebar_hidden != 0,
             appearance: match values.appearance {
                 1 => Appearance::Light,
                 2 => Appearance::Dark,
@@ -90,7 +97,33 @@ impl LibraryWorker {
             appearance: settings.appearance as i32,
             signal: settings.signal as i32,
             did_start: settings.did_start as i32,
+            sidebar_hidden: settings.sidebar_hidden as i32,
         })
+    }
+    pub(crate) fn load_recent_searches(&self) -> RecentSearches {
+        let mut buffer = [0; SEARCH_BYTES];
+        let mut bytes = self.preferences.load_searches(&mut buffer);
+        let mut recent = RecentSearches::default();
+        for query in &mut recent {
+            let Some((len, rest)) = bytes.split_first_chunk::<2>() else { break };
+            let Some((text, rest)) = rest.split_at_checked(usize::from(u16::from_le_bytes(*len))) else { break };
+            let Some(next) = std::str::from_utf8(text).ok().and_then(Query::new)
+                .filter(|query| !query.as_str().trim().is_empty()) else { break };
+            *query = next;
+            bytes = rest;
+        }
+        recent
+    }
+    pub(crate) fn save_recent_searches(&self, recent: &RecentSearches) -> io::Result<()> {
+        let mut data = [0; SEARCH_BYTES];
+        let mut used = 0;
+        for query in recent.iter().filter(|query| !query.as_str().is_empty()) {
+            let bytes = query.as_str().as_bytes();
+            data[used..used + 2].copy_from_slice(&(bytes.len() as u16).to_le_bytes());
+            data[used + 2..used + 2 + bytes.len()].copy_from_slice(bytes);
+            used += 2 + bytes.len();
+        }
+        self.preferences.save_searches(&data[..used])
     }
     pub fn load_player_state(&self) -> io::Result<PlayerState> {
         let state = self.preferences.load_player()?;
