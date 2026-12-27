@@ -889,7 +889,10 @@ fn browse_directory(
             Ok(directory) => directory,
             Err(error) => {
                 if error.kind() == io::ErrorKind::NotFound
-                    && snapshot.directory.as_ref().is_some_and(|page| page.location == location)
+                    && snapshot
+                        .directory
+                        .as_ref()
+                        .is_some_and(|page| page.location == location)
                 {
                     snapshot.directory = None;
                     snapshot.back_directory = None;
@@ -1024,7 +1027,8 @@ fn read_directory(
         let key = Key::new(&path.name)?;
         let index = by_path.get(path.relative_path.as_str()).copied();
         let song = index.map(|index| &inside[index]);
-        let (count, total, pinned, here, duration) = totals.get(path.name.as_str()).copied().unwrap_or_default();
+        let (count, total, pinned, here, duration) =
+            totals.get(path.name.as_str()).copied().unwrap_or_default();
         let kept = path.is_directory && count > 0 && pinned == count;
         entries.push((
             Entry {
@@ -1054,7 +1058,8 @@ fn read_directory(
                 time: if path.is_directory && count != 0 {
                     format::folder_minutes(duration)
                 } else {
-                    song.and_then(|song| song.duration).map_or_else(String::new, format::duration)
+                    song.and_then(|song| song.duration)
+                        .map_or_else(String::new, format::duration)
                 },
                 detail: lw_ui::clip_owned({
                     if path.is_directory {
@@ -1070,15 +1075,23 @@ fn read_directory(
                 songs: below
                     .remove(path.name.as_str())
                     .map_or_else(|| Arc::from([]), Arc::from),
-                glyph: index.map(|index| Glyph {
-                    state: inside[index].file_state,
-                    availability: Some(states[index].0),
-                    pinned: states[index].1,
-                }).or_else(|| (path.is_directory && count != 0).then_some(Glyph {
-                    state: lw_core::FileState::Copied,
-                    availability: Some(if here == count { FileAvailability::OnDevice } else { FileAvailability::InCloud }),
-                    pinned: kept,
-                })),
+                glyph: index
+                    .map(|index| Glyph {
+                        state: inside[index].file_state,
+                        availability: Some(states[index].0),
+                        pinned: states[index].1,
+                    })
+                    .or_else(|| {
+                        (path.is_directory && count != 0).then_some(Glyph {
+                            state: lw_core::FileState::Copied,
+                            availability: Some(if here == count {
+                                FileAvailability::OnDevice
+                            } else {
+                                FileAvailability::InCloud
+                            }),
+                            pinned: kept,
+                        })
+                    }),
                 name: lw_ui::clip(&path.name).to_owned(),
             },
             key,
@@ -1167,8 +1180,12 @@ fn read_directory(
         summary: format!(
             "{} · {} · {offline} offline",
             lw_ui::catalog::songs(inside.len()),
-            format::bytes(inside.iter().filter_map(|song| song.file_size)
-                .fold(0_i64, |total, size| total.saturating_add(size.max(0))))
+            format::bytes(
+                inside
+                    .iter()
+                    .filter_map(|song| song.file_size)
+                    .fold(0_i64, |total, size| total.saturating_add(size.max(0)))
+            )
         ),
         error: source.sync_error.clone().map(display_source_error),
         kept: !states.is_empty() && states.iter().all(|(_, pinned)| *pinned),

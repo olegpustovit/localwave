@@ -35,7 +35,8 @@ impl App {
     ) -> Result<Option<Schedule>, String> {
         let schedule = self.dispatch_intent(intent, window, now, seek_duration);
         if let Some(searches) = self.shell_state.take_recent_searches_change() {
-            self.player.save_recent_searches(searches, matches!(intent, lw_ui::Intent::ForgetSearches));
+            self.player
+                .save_recent_searches(searches, matches!(intent, lw_ui::Intent::ForgetSearches));
         }
         schedule
     }
@@ -1256,7 +1257,9 @@ mod duplicate_name_tests {
         );
         let prefix = "y".repeat(1018);
         assert_eq!(
-            duplicate_name(&list(&format!("{prefix}é"))).unwrap().as_str(),
+            duplicate_name(&list(&format!("{prefix}é")))
+                .unwrap()
+                .as_str(),
             format!("{prefix} copy")
         );
         let mut catalog = lw_ui::catalog::Catalog::new(Vec::new());

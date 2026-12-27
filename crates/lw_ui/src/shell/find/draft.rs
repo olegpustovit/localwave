@@ -48,7 +48,9 @@ impl Draft {
     }
 
     pub fn intent(self, text: Query, palette: bool) -> crate::Intent {
-        if !self.filters.as_str().is_empty() || query_tokens(text.as_str()).any(|(word, _)| filter(word)) {
+        if !self.filters.as_str().is_empty()
+            || query_tokens(text.as_str()).any(|(word, _)| filter(word))
+        {
             crate::Intent::EditFind { text, palette }
         } else if palette {
             crate::Intent::CommandQuery(text)
@@ -70,7 +72,8 @@ impl Draft {
         for (word, done) in query_tokens(text.as_str()) {
             if (done || finish) && filter(word) {
                 committed = true;
-                if !query_tokens(self.filters.as_str()).any(|(old, _)| old.eq_ignore_ascii_case(word))
+                if !query_tokens(self.filters.as_str())
+                    .any(|(old, _)| old.eq_ignore_ascii_case(word))
                     && !self.filters.append(word)
                 {
                     return None;

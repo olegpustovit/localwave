@@ -13,7 +13,8 @@ fn favorites_explain_automatic_updates_and_only_offer_select_with_songs() {
     });
     for (width, height) in [(375.0, 812.0), (1024.0, 768.0)] {
         for (favorite, catalog) in [false, true].into_iter().zip(&catalogs) {
-            let mut ui = crate::test_ui(pxui::Platform::Apple, Some(15), &[crate::FONT, crate::MONO]);
+            let mut ui =
+                crate::test_ui(pxui::Platform::Apple, Some(15), &[crate::FONT, crate::MONO]);
             ui.set_a11y(true);
             let mut state = ShellState::default();
             state.apply(Intent::Navigate(Route::Collection(0)));

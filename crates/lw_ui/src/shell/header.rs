@@ -351,7 +351,10 @@ pub(super) fn compact_find(
                         });
                         super::find::tab_enter(ui, &band, state, 1);
                         if state.query_too_long {
-                            ui.label("Search text is too long. Shorten it.", FOOTNOTE.grow().h_px(36.0));
+                            ui.label(
+                                "Search text is too long. Shorten it.",
+                                FOOTNOTE.grow().h_px(36.0),
+                            );
                         } else if let Some(summary) = state
                             .find_view(catalog)
                             .and_then(|view| view.find.as_ref())
@@ -430,7 +433,11 @@ fn desktop_find(
     (width, height): (f32, f32),
     intent: &mut Option<Intent>,
 ) {
-    let margin = if width > 900.0 && state.find_group.is_none() { 160.0 } else { 0.0 };
+    let margin = if width > 900.0 && state.find_group.is_none() {
+        160.0
+    } else {
+        0.0
+    };
     ui.column(
         Node::column()
             .w(Size::Grow)
@@ -477,15 +484,20 @@ fn desktop_find(
                     let band_width = width - margin - 64.0;
                     let has_tabs = tabs.is_some_and(|summary| {
                         super::find::result_tabs(
-                            ui, &summary.discovery, state.find_group,
-                            Some((band_width - 24.0 - 68.0).max(0.0)), intent,
+                            ui,
+                            &summary.discovery,
+                            state.find_group,
+                            Some((band_width - 24.0 - 68.0).max(0.0)),
+                            intent,
                         )
                     });
                     if has_tabs {
                         ui.node("filter-gap", Node::row().w(Size::Grow).min_w(24.0));
                     }
                     super::find::page_filters(
-                        ui, catalog, state.query,
+                        ui,
+                        catalog,
+                        state.query,
                         band_width - if has_tabs { 88.0 } else { 0.0 },
                         intent,
                     );

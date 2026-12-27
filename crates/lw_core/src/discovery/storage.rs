@@ -111,10 +111,14 @@ pub(crate) fn store_imported_lyrics(
 
 fn has_manual_lyrics(db: &Connection, song: i64) -> Result<bool> {
     let mut manual = false;
-    db.query("SELECT 1 FROM lw_discovery_lyrics WHERE songId=? AND source='Imported file' LIMIT 1", &[Integer(song)], &mut |_| {
-        manual = true;
-        Ok(())
-    })?;
+    db.query(
+        "SELECT 1 FROM lw_discovery_lyrics WHERE songId=? AND source='Imported file' LIMIT 1",
+        &[Integer(song)],
+        &mut |_| {
+            manual = true;
+            Ok(())
+        },
+    )?;
     Ok(manual)
 }
 

@@ -437,8 +437,7 @@ pub fn library(
             local_file_path: fixture_audio.clone(),
             duration: Some(track.num("dur")),
             file_size: Some((track.num("size") * 1_048_576.0) as i64),
-            bitrate_kbps: (track.num("bitrate") > 0.0)
-                .then(|| track.num("bitrate").round() as i64),
+            bitrate_kbps: (track.num("bitrate") > 0.0).then(|| track.num("bitrate").round() as i64),
             file_extension: Some(track.str("ext").into()),
             sample_rate: (!external).then_some(if rate.contains("96 kHz") {
                 96000.0
@@ -519,7 +518,9 @@ pub fn library(
             lyrics.get(track.str("id")).map(|doc| demo_lyrics(doc)),
         ));
     }
-    let ids = library.repository.upsert_fixture_songs(&fixture_songs, now)
+    let ids = library
+        .repository
+        .upsert_fixture_songs(&fixture_songs, now)
         .map_err(|error| other(error.to_string()))?;
     songs.extend(keys.into_iter().zip(ids));
     seed_history(
@@ -908,7 +909,12 @@ pub fn route(app: &mut App, screen: &str, late: bool) -> Result<(), String> {
                 && let Some(index) = player.catalog().row_index(id)
                 && library.row(index).title == track.str("t")
             {
-                shell_state.remember_listening(id, track.num("resume"), track.num("dur"), track.num("days") as u32);
+                shell_state.remember_listening(
+                    id,
+                    track.num("resume"),
+                    track.num("dur"),
+                    track.num("days") as u32,
+                );
             }
         }
     }

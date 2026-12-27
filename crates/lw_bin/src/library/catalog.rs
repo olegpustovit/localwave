@@ -355,7 +355,11 @@ impl LibraryWorker {
                 });
                 if !same_library {
                     catalog.last_find = None;
-                } else if let Some(view) = catalog.view.as_ref().filter(|view| view.request.scope == Scope::Find) {
+                } else if let Some(view) = catalog
+                    .view
+                    .as_ref()
+                    .filter(|view| view.request.scope == Scope::Find)
+                {
                     catalog.last_find = Some(view.clone());
                 }
                 let keep_view = command_query_changed

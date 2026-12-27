@@ -44,68 +44,62 @@ pub(super) fn transport(
             .padding(Edges::ZERO.r(trailing))
             .look(PANEL_FILL),
         |ui| {
-            ui.row(
-                Node::row()
-                    .w_px(keys_width)
-                    .h_px(71.0)
-                    .gap(2.0),
-                |ui| {
-                    ui.view_of(
-                        "transport-keys",
-                        &(player.playing, player.waiting, narrow),
-                        |ui| {
-                            ui.row(Node::row().w(Size::Grow).h(Size::Grow).gap(2.0), |ui| {
-                                if ui
-                                    .icon_button(
-                                        "previous",
-                                        icon_drawing(Icon::Previous),
-                                        "Previous",
-                                        &icon_key(key_width, 71.0).look(&ICON_PLATE_LOOKS),
-                                    )
-                                    .clicked
-                                {
-                                    *intent = Some(Intent::Previous);
-                                }
-                                let toggle = ui.icon_button(
-                                    "toggle",
-                                    icon_drawing(if player.playing {
-                                        Icon::Pause
-                                    } else {
-                                        Icon::Play
-                                    }),
-                                    if player.playing { "Pause" } else { "Play" },
-                                    &icon_key(key_width, 71.0).look(&ICON_INVERSE_LOOKS),
-                                );
-                                now::waiting_stroke(
-                                    ui,
-                                    &toggle.handle,
-                                    player.waiting,
-                                    (key_width, 71.0),
-                                );
-                                if toggle.clicked {
-                                    *intent = Some(if player.playing {
-                                        Intent::Pause
-                                    } else {
-                                        Intent::Play
-                                    });
-                                }
-                                if ui
-                                    .icon_button(
-                                        "next",
-                                        icon_drawing(Icon::Next),
-                                        "Next",
-                                        &icon_key(key_width, 71.0).look(&ICON_PLATE_LOOKS),
-                                    )
-                                    .clicked
-                                {
-                                    *intent = Some(Intent::Next);
-                                }
-                            });
-                            ui.retain_view_on_resize();
-                        },
-                    );
-                },
-            );
+            ui.row(Node::row().w_px(keys_width).h_px(71.0).gap(2.0), |ui| {
+                ui.view_of(
+                    "transport-keys",
+                    &(player.playing, player.waiting, narrow),
+                    |ui| {
+                        ui.row(Node::row().w(Size::Grow).h(Size::Grow).gap(2.0), |ui| {
+                            if ui
+                                .icon_button(
+                                    "previous",
+                                    icon_drawing(Icon::Previous),
+                                    "Previous",
+                                    &icon_key(key_width, 71.0).look(&ICON_PLATE_LOOKS),
+                                )
+                                .clicked
+                            {
+                                *intent = Some(Intent::Previous);
+                            }
+                            let toggle = ui.icon_button(
+                                "toggle",
+                                icon_drawing(if player.playing {
+                                    Icon::Pause
+                                } else {
+                                    Icon::Play
+                                }),
+                                if player.playing { "Pause" } else { "Play" },
+                                &icon_key(key_width, 71.0).look(&ICON_INVERSE_LOOKS),
+                            );
+                            now::waiting_stroke(
+                                ui,
+                                &toggle.handle,
+                                player.waiting,
+                                (key_width, 71.0),
+                            );
+                            if toggle.clicked {
+                                *intent = Some(if player.playing {
+                                    Intent::Pause
+                                } else {
+                                    Intent::Play
+                                });
+                            }
+                            if ui
+                                .icon_button(
+                                    "next",
+                                    icon_drawing(Icon::Next),
+                                    "Next",
+                                    &icon_key(key_width, 71.0).look(&ICON_PLATE_LOOKS),
+                                )
+                                .clicked
+                            {
+                                *intent = Some(Intent::Next);
+                            }
+                        });
+                        ui.retain_view_on_resize();
+                    },
+                );
+            });
             ui.row(
                 Node::row().w(Size::Grow).h(Size::Grow).align(Align::Center),
                 |ui| {
@@ -131,11 +125,21 @@ pub(super) fn transport(
                                     let elapsed = position.max(0.0) as u64;
                                     let remaining = (player.duration - position).max(0.0) as u64;
                                     small_clock(
-                                        ui, "elapsed", elapsed, false, CLOCK_WIDTH, SECONDARY,
+                                        ui,
+                                        "elapsed",
+                                        elapsed,
+                                        false,
+                                        CLOCK_WIDTH,
+                                        SECONDARY,
                                     );
                                     playback_seek(ui, player, position, false, None, wave, intent);
                                     small_clock(
-                                        ui, "remaining", remaining, true, CLOCK_WIDTH, SECONDARY,
+                                        ui,
+                                        "remaining",
+                                        remaining,
+                                        true,
+                                        CLOCK_WIDTH,
+                                        SECONDARY,
                                     );
                                 },
                             );
@@ -175,7 +179,11 @@ pub(super) fn transport(
                                         .look(SELECTED_FILL),
                                     |ui| {
                                         if ui
-                                            .button("shuffle", "", &SHUFFLE_KEY.selected(player.shuffled))
+                                            .button(
+                                                "shuffle",
+                                                "",
+                                                &SHUFFLE_KEY.selected(player.shuffled),
+                                            )
                                             .clicked
                                         {
                                             *intent = Some(Intent::Shuffle);

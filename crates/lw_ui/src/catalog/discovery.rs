@@ -47,7 +47,9 @@ pub struct ArtistDiscovery {
 
 impl ArtistDiscovery {
     pub(crate) fn search_facts(&self) -> &str {
-        self.search_lead_facts.strip_prefix("Artist · ").unwrap_or("")
+        self.search_lead_facts
+            .strip_prefix("Artist · ")
+            .unwrap_or("")
     }
 }
 
@@ -101,7 +103,11 @@ pub enum SearchHit {
     Song(usize),
     Release(usize),
     Artist(usize),
-    Lyrics { row: usize, line: usize, source: usize },
+    Lyrics {
+        row: usize,
+        line: usize,
+        source: usize,
+    },
     List(Route),
 }
 
@@ -145,7 +151,6 @@ impl crate::browse::FindGroup {
             Self::Lists => search.lists.len(),
         }
     }
-
 }
 
 /// Visible song and server pairs, in the order the cover worker should fetch them.
@@ -362,9 +367,20 @@ impl Library {
                     } else {
                         format!("{} · {}", kind.label(), super::songs(total))
                     };
-                    let seconds: f64 = album.rows.iter().filter_map(|&row| self.row(row).seconds).sum();
-                    let search_time = if seconds > 0.0 { format!("{} min", (seconds / 60.0).round() as u64) } else { String::new() };
-                    let year = album.rows.iter().find_map(|&row| self.row(row).release_year);
+                    let seconds: f64 = album
+                        .rows
+                        .iter()
+                        .filter_map(|&row| self.row(row).seconds)
+                        .sum();
+                    let search_time = if seconds > 0.0 {
+                        format!("{} min", (seconds / 60.0).round() as u64)
+                    } else {
+                        String::new()
+                    };
+                    let year = album
+                        .rows
+                        .iter()
+                        .find_map(|&row| self.row(row).release_year);
                     ReleaseDiscovery {
                         kind,
                         original_kind,
@@ -619,7 +635,8 @@ mod tests {
                 },
             ),
         ]);
-        let library = Library::with_discovery(songs, &[], credits, HashMap::new(), None, |_| (0, None));
+        let library =
+            Library::with_discovery(songs, &[], credits, HashMap::new(), None, |_| (0, None));
         assert_eq!(library.discovery.versions[0].len(), 2);
         assert_eq!(library.discovery.versions[2].as_ref(), [2]);
         assert_eq!(library.discovery.versions[3].as_ref(), [3]);

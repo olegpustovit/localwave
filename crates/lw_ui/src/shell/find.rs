@@ -21,7 +21,9 @@ mod resume;
 pub(super) use plate::{SearchOpening, SearchPlate};
 pub(super) use replies::{ReplyMotion, fade_reply};
 pub use results::SearchPlayback;
-pub(super) use results::{GROUPS, Hit, discovery_results, hit_key, location_mark, order, result_tabs};
+pub(super) use results::{
+    GROUPS, Hit, discovery_results, hit_key, location_mark, order, result_tabs,
+};
 pub(super) use resume::{Listening, ResumeHistory};
 
 /// The three Find layers enter independently when its tab replaces another root tab.
@@ -164,10 +166,14 @@ pub(in crate::shell) mod tests {
                     });
                     tab_enter(ui, &view, &state, layer);
                 }
-            }).unwrap();
+            })
+            .unwrap();
             for (layer, (&part, expect)) in parts.iter().zip(offsets).enumerate() {
                 let x = ui.rect(&part.unwrap()).x;
-                assert!((x - expect).abs() < 0.35, "{time}s layer {layer}: expected {expect}, got {x}");
+                assert!(
+                    (x - expect).abs() < 0.35,
+                    "{time}s layer {layer}: expected {expect}, got {x}"
+                );
             }
         }
     }
@@ -831,7 +837,11 @@ pub(super) fn filter_strip(
         Node::row()
             .w(Size::Grow)
             .h_px(56.0)
-            .gap(if ui.view_size().width <= 375.0 { 16.0 } else { 18.0 })
+            .gap(if ui.view_size().width <= 375.0 {
+                16.0
+            } else {
+                18.0
+            })
             .align(Align::Center),
         |ui| {
             search_chips(ui, catalog, query, &mut changed);

@@ -213,10 +213,7 @@ pub(super) fn waiting_stroke(ui: &mut Ui, key: &Handle, waiting: bool, size: (f3
         let stroke = ui.view_of("waiting-stroke", &size.0.to_bits(), |ui| {
             ui.node(
                 "stroke",
-                Node::stack()
-                    .w_px(size.0)
-                    .h_px(3.0)
-                    .look(PAPER_FILL),
+                Node::stack().w_px(size.0).h_px(3.0).look(PAPER_FILL),
             );
         });
         ui.set_node_layout(

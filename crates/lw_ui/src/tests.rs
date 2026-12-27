@@ -129,12 +129,7 @@ fn twenty_position_ticks_rebuild_no_song_rows_and_keep_transport_live() {
                 );
             }
             if width == 1440.0 {
-                for view in [
-                    "now-shelf",
-                    "clock-slide",
-                    "now-view-stack",
-                    "now-bottom",
-                ] {
+                for view in ["now-shelf", "clock-slide", "now-view-stack", "now-bottom"] {
                     assert_eq!(ui.rebuilt_named(view), 0, "{view} at tick {tick}");
                 }
                 transports += ui.rebuilt_named("transport");
@@ -1384,7 +1379,9 @@ fn find_token_chips_toggle_without_warm_allocations_fit_and_reject_oversized_que
     let id = ui
         .a11y_nodes()
         .iter()
-        .find(|node| node.is_role(pxui::ui::Role::CheckBox) && ui.a11y_name_of(node) == "On this device")
+        .find(|node| {
+            node.is_role(pxui::ui::Role::CheckBox) && ui.a11y_name_of(node) == "On this device"
+        })
         .unwrap()
         .id;
     ui.inject_a11y(&[pxui::A11yAction {
@@ -1452,7 +1449,8 @@ fn find_keeps_focus_hides_stale_results_and_scrolls_warm_without_allocations() {
         .a11y_nodes()
         .iter()
         .find(|node| {
-            node.is_role(pxui::ui::Role::TextField) && ui.a11y_name_of(node) == "Search your library"
+            node.is_role(pxui::ui::Role::TextField)
+                && ui.a11y_name_of(node) == "Search your library"
         })
         .unwrap()
         .rect;
@@ -3862,12 +3860,20 @@ fn removing_queue_row_retires_its_actions_and_slides_the_next_occurrence() {
                         && node.is_role(pxui::ui::Role::Button))
             );
             let row_y = |ui: &Ui| {
-                let button = ui.a11y_nodes().iter().find(|node| {
-                    node.is_role(pxui::Role::Button) && ui.a11y_name_of(node) == "Song 3"
-                }).unwrap();
-                let base = ui.a11y_nodes().iter().find(|node| {
-                    !node.is_role(pxui::Role::Button) && ui.a11y_name_of(node) == "Song 3"
-                }).unwrap();
+                let button = ui
+                    .a11y_nodes()
+                    .iter()
+                    .find(|node| {
+                        node.is_role(pxui::Role::Button) && ui.a11y_name_of(node) == "Song 3"
+                    })
+                    .unwrap();
+                let base = ui
+                    .a11y_nodes()
+                    .iter()
+                    .find(|node| {
+                        !node.is_role(pxui::Role::Button) && ui.a11y_name_of(node) == "Song 3"
+                    })
+                    .unwrap();
                 button.rect.y - base.rect.y
             };
             let was = row_y(&ui);
@@ -3878,9 +3884,16 @@ fn removing_queue_row_retires_its_actions_and_slides_the_next_occurrence() {
             if reduced {
                 assert_eq!((was, moved), (settled, settled), "{width} pt");
             } else {
-                assert!(was > moved && moved > settled, "{width} pt: {was}, {moved}, {settled}");
+                assert!(
+                    was > moved && moved > settled,
+                    "{width} pt: {was}, {moved}, {settled}"
+                );
             }
-            assert_eq!(ui.repaint_at(), None, "{width} pt, reduced motion {reduced}");
+            assert_eq!(
+                ui.repaint_at(),
+                None,
+                "{width} pt, reduced motion {reduced}"
+            );
         }
     }
 }

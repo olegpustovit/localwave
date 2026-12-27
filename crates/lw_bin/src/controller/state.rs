@@ -44,16 +44,28 @@ impl Worker {
         Ok(())
     }
     pub(super) fn save_resume(&mut self, snapshot: Snapshot, final_sample: bool) {
-        if snapshot.status != 1 || snapshot.token == 0 || !snapshot.position.is_finite()
-            || !snapshot.duration.is_finite() || snapshot.duration <= 0.0 {
+        if snapshot.status != 1
+            || snapshot.token == 0
+            || !snapshot.position.is_finite()
+            || !snapshot.duration.is_finite()
+            || snapshot.duration <= 0.0
+        {
             return;
         }
         let Some(ticket) = self.leases.iter().flatten().find(|ticket| {
             ticket.token == snapshot.token && ticket.generation == snapshot.generation
-        }) else { return };
+        }) else {
+            return;
+        };
         if self.saved_resume.is_some_and(|(token, seconds)| {
-            token == snapshot.token && (seconds == snapshot.position || (!final_sample && (seconds - snapshot.position).abs() < 5.0))
-        }) || self.saved_resume.is_none_or(|(token, _)| token != snapshot.token) && snapshot.position <= 0.0 {
+            token == snapshot.token
+                && (seconds == snapshot.position
+                    || (!final_sample && (seconds - snapshot.position).abs() < 5.0))
+        }) || self
+            .saved_resume
+            .is_none_or(|(token, _)| token != snapshot.token)
+            && snapshot.position <= 0.0
+        {
             return;
         }
         let resume = lw_core::discovery::ResumePosition {
@@ -187,7 +199,9 @@ impl Worker {
                     ticket.token == event.token() && ticket.generation == event.generation()
                 }) {
                     let resume = lw_core::discovery::ResumePosition {
-                        song: ticket.entry.song_id, position: 0.0, duration: event.duration(),
+                        song: ticket.entry.song_id,
+                        position: 0.0,
+                        duration: event.duration(),
                         ..Default::default()
                     };
                     if let Err(error) = self.library.repository.save_resume(resume, now()) {

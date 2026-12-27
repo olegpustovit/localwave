@@ -612,7 +612,8 @@ fn name_marks(title: &str, terms: &[&str], typo: bool) -> Box<[pxui::TextSpan]> 
     }
     let mut spans = Vec::new();
     let mut cursor = 0;
-    for word in title.split(|c: char| !c.is_alphanumeric() && !matches!(c, '\'' | '’' | '$' | '¥')) {
+    for word in title.split(|c: char| !c.is_alphanumeric() && !matches!(c, '\'' | '’' | '$' | '¥'))
+    {
         let start = cursor;
         cursor += word.len();
         if cursor < title.len() {
@@ -626,10 +627,18 @@ fn name_marks(title: &str, terms: &[&str], typo: bool) -> Box<[pxui::TextSpan]> 
         for (i, term) in terms.iter().enumerate() {
             let last = i + 1 == terms.len();
             if let Some(cost) = fit(term, &name, last, typo) {
-                length = length.max(if cost == 1 && !typo && name.len() == word.len()
-                    && name.starts_with(term) && word.is_char_boundary(term.len()) {
-                    term.len()
-                } else { word.len() });
+                length = length.max(
+                    if cost == 1
+                        && !typo
+                        && name.len() == word.len()
+                        && name.starts_with(term)
+                        && word.is_char_boundary(term.len())
+                    {
+                        term.len()
+                    } else {
+                        word.len()
+                    },
+                );
             }
         }
         if length > 0 {
@@ -1097,7 +1106,10 @@ impl Library {
                 SearchHit::Lyrics { row, source, .. } => {
                     result.lyrics.push(hit);
                     // Keep the address of the exact lyrics snapshot unique while these hits exist.
-                    result.lyric_sources.entry(source).or_insert_with(|| d.lyrics[&self.row(row).id].clone());
+                    result
+                        .lyric_sources
+                        .entry(source)
+                        .or_insert_with(|| d.lyrics[&self.row(row).id].clone());
                 }
                 SearchHit::List(route) => result.lists.push(route),
             }
@@ -1109,25 +1121,40 @@ impl Library {
                 .collect::<Arc<[i64]>>()
         };
         if let Some(artist) = result.artist_intent
-            && result.songs.iter().any(|&row| d.credits[row].artists.first() != Some(&artist))
+            && result
+                .songs
+                .iter()
+                .any(|&row| d.credits[row].artists.first() != Some(&artist))
         {
             result.songs_caption = format!("By and with {}", self.artists[artist].title);
         }
         if !result.named_releases.is_empty() || !result.other_songs.is_empty() {
             result.named_caption = format!("With “{display_query}” in a name");
         }
-        for &row in result.songs.iter().chain(&result.remixes).chain(&result.other_songs) {
+        for &row in result
+            .songs
+            .iter()
+            .chain(&result.remixes)
+            .chain(&result.other_songs)
+        {
             let entry = self.row(row);
             let remixer = d.credits[row].remixers.iter().copied().find(|&artist| {
                 result.artist_intent == Some(artist)
-                    || index.artist_names[artist].split_whitespace().any(|word| words.contains(&word))
+                    || index.artist_names[artist]
+                        .split_whitespace()
+                        .any(|word| words.contains(&word))
             });
-            let why = remixer.filter(|&artist| !normalize(entry.title).contains(&index.artist_names[artist]));
+            let why = remixer
+                .filter(|&artist| !normalize(entry.title).contains(&index.artist_names[artist]));
             let versions = d.versions[row].len();
             if why.is_some() || versions > 1 {
                 let mut detail = if let Some(artist) = why {
                     let credit = &d.credits[row];
-                    let by = if credit.display_artist.is_empty() { entry.artist } else { &credit.display_artist };
+                    let by = if credit.display_artist.is_empty() {
+                        entry.artist
+                    } else {
+                        &credit.display_artist
+                    };
                     format!("{by} · Remix by {}", self.artists[artist].title)
                 } else {
                     entry.subtitle.to_owned()
@@ -1155,7 +1182,9 @@ impl Library {
                 SearchHit::Artist(index) => self.artists[index].title.as_str(),
                 SearchHit::Release(index) => self.albums[index].title.as_str(),
                 SearchHit::Song(row) => self.row(row).title,
-                SearchHit::List(route) => self.collection(route).map_or("", |list| list.title.as_str()),
+                SearchHit::List(route) => self
+                    .collection(route)
+                    .map_or("", |list| list.title.as_str()),
                 SearchHit::Lyrics { .. } => "",
             };
             let typed = raw.trim();
@@ -1166,9 +1195,17 @@ impl Library {
                 result.top_caption = format!("Showing {title} for “{typed}”");
             }
         }
-        if nonempty && result.top.is_none() && result.song_ids.is_empty() && result.releases.is_empty()
-            && result.artists.is_empty() && result.remixes.is_empty() && result.other_songs.is_empty()
-            && result.named_releases.is_empty() && result.lyrics.is_empty() && result.lists.is_empty() {
+        if nonempty
+            && result.top.is_none()
+            && result.song_ids.is_empty()
+            && result.releases.is_empty()
+            && result.artists.is_empty()
+            && result.remixes.is_empty()
+            && result.other_songs.is_empty()
+            && result.named_releases.is_empty()
+            && result.lyrics.is_empty()
+            && result.lists.is_empty()
+        {
             let mut active = Vec::new();
             for (on, label) in [
                 (filters.offline, "on this device"),
@@ -1176,39 +1213,84 @@ impl Library {
                 (filters.lyrics, "with lyrics"),
                 (filters.remix, "a remix"),
             ] {
-                if on { active.push(label.to_owned()); }
+                if on {
+                    active.push(label.to_owned());
+                }
             }
-            active.extend(filters.formats.iter().map(|format| format.to_ascii_uppercase()));
-            if let Some(by) = filters.by { active.push(format!("by {by}")); }
-            if let Some(remixer) = filters.remixer { active.push(format!("a remix by {remixer}")); }
-            if let Some(genre) = filters.genre { active.push(format!("in {genre}")); }
+            active.extend(
+                filters
+                    .formats
+                    .iter()
+                    .map(|format| format.to_ascii_uppercase()),
+            );
+            if let Some(by) = filters.by {
+                active.push(format!("by {by}"));
+            }
+            if let Some(remixer) = filters.remixer {
+                active.push(format!("a remix by {remixer}"));
+            }
+            if let Some(genre) = filters.genre {
+                active.push(format!("in {genre}"));
+            }
             if let Some((year, decade)) = filters.year {
-                active.push(if decade { format!("from the {year}s") } else { format!("from {year}") });
+                active.push(if decade {
+                    format!("from the {year}s")
+                } else {
+                    format!("from {year}")
+                });
             }
             let typed = raw.trim();
             result.empty_facts = if active.is_empty() {
                 format!("No name, title or lyric in your library has “{typed}”")
             } else {
                 let mut facts = format!("No song in your library is {}", active.join(" and "));
-                if !words.is_empty() { facts.push_str(&format!(" and has “{typed}”")); }
+                if !words.is_empty() {
+                    facts.push_str(&format!(" and has “{typed}”"));
+                }
                 facts
             };
         }
         // shortcut: the ranked index precomputes the first six titles per kind, extend the projection when scoped pages need highlighting throughout.
-        for hit in result.top.into_iter()
-            .chain(result.artists.iter().take(6).copied().map(SearchHit::Artist))
-            .chain(result.releases.iter().chain(result.named_releases.iter()).take(12).copied().map(SearchHit::Release))
-            .chain([&result.songs, &result.remixes, &result.other_songs].into_iter().flat_map(|rows| rows.iter().take(6).copied().map(SearchHit::Song)))
-            .chain(result.lists.iter().take(3).copied().map(SearchHit::List)) {
+        for hit in result
+            .top
+            .into_iter()
+            .chain(
+                result
+                    .artists
+                    .iter()
+                    .take(6)
+                    .copied()
+                    .map(SearchHit::Artist),
+            )
+            .chain(
+                result
+                    .releases
+                    .iter()
+                    .chain(result.named_releases.iter())
+                    .take(12)
+                    .copied()
+                    .map(SearchHit::Release),
+            )
+            .chain(
+                [&result.songs, &result.remixes, &result.other_songs]
+                    .into_iter()
+                    .flat_map(|rows| rows.iter().take(6).copied().map(SearchHit::Song)),
+            )
+            .chain(result.lists.iter().take(3).copied().map(SearchHit::List))
+        {
             let title = match hit {
                 SearchHit::Artist(i) => self.artists[i].title.as_str(),
                 SearchHit::Release(i) => self.albums[i].title.as_str(),
                 SearchHit::Song(i) => self.row(i).title,
-                SearchHit::List(route) => self.collection(route).map_or("", |list| list.title.as_str()),
+                SearchHit::List(route) => self
+                    .collection(route)
+                    .map_or("", |list| list.title.as_str()),
                 SearchHit::Lyrics { .. } => "",
             };
             let spans = name_marks(title, &words, typo);
-            if !spans.is_empty() { result.name_marks.insert(hit, spans); }
+            if !spans.is_empty() {
+                result.name_marks.insert(hit, spans);
+            }
         }
         for group in crate::browse::FindGroup::ALL {
             let count = group.len(&result);
@@ -1228,9 +1310,16 @@ impl Library {
 mod tests {
     #[test]
     fn review_long_valid_query_can_count_over_255_typo_hits() {
-        let songs = ["Far", "Fbr", "Fbar"].into_iter().enumerate().map(|(i, title)| lw_core::Song {
-            id: Some(i as i64 + 1), title: title.into(), artist: "Example".into(), ..Default::default()
-        }).collect();
+        let songs = ["Far", "Fbr", "Fbar"]
+            .into_iter()
+            .enumerate()
+            .map(|(i, title)| lw_core::Song {
+                id: Some(i as i64 + 1),
+                title: title.into(),
+                artist: "Example".into(),
+                ..Default::default()
+            })
+            .collect();
         let library = super::Library::new(songs);
         let raw = "far fbr ".repeat(128);
         let query = crate::browse::Query::new(raw.trim_end()).unwrap();
@@ -1244,7 +1333,10 @@ mod tests {
     fn name_highlight_spans_preserve_utf8_and_stop_at_a_prefix() {
         let title = "Été / Soulwax";
         let spans = name_marks(title, &["ete", "soul"], false);
-        let matched: Vec<_> = spans.iter().map(|span| &title[span.start as usize..span.end as usize]).collect();
+        let matched: Vec<_> = spans
+            .iter()
+            .map(|span| &title[span.start as usize..span.end as usize])
+            .collect();
         assert_eq!(matched, ["Été", "Soul"]);
         assert_eq!(spans[1].weight, 500);
     }
@@ -1305,7 +1397,11 @@ mod tests {
             ..Song::default()
         };
         let library = Library::with_discovery(
-            vec![song(1, "Remix"), song(2, "Dance (Guest Remix)"), song(3, "Lyrics")],
+            vec![
+                song(1, "Remix"),
+                song(2, "Dance (Guest Remix)"),
+                song(3, "Lyrics"),
+            ],
             &[],
             HashMap::new(),
             HashMap::from([(1, Arc::new(Lyrics::Plain("Some words".into())))]),
@@ -1357,13 +1453,22 @@ mod tests {
             5,
             Arc::new(Lyrics::Plain("Stay awake\nQuiet room\nStill awake".into())),
         )]);
-        let library = Library::with_discovery(vec![song], &[], HashMap::new(), lyrics, None, |_| (0, None));
+        let library =
+            Library::with_discovery(vec![song], &[], HashMap::new(), lyrics, None, |_| (0, None));
         let source = Arc::as_ptr(&library.discovery.lyrics[&5]) as usize;
         assert_eq!(
             library.discovery_search("awake").lyrics,
             [
-                SearchHit::Lyrics { row: 0, line: 0, source },
-                SearchHit::Lyrics { row: 0, line: 2, source }
+                SearchHit::Lyrics {
+                    row: 0,
+                    line: 0,
+                    source
+                },
+                SearchHit::Lyrics {
+                    row: 0,
+                    line: 2,
+                    source
+                }
             ]
         );
         let fuzzy = library.discovery_search("abcxefghijklmnyq");
@@ -1441,21 +1546,35 @@ mod tests {
             Some(SearchHit::Song(0))
         );
         assert_eq!(
-            library.discovery_search("velvet comet remix").song_ids.as_ref(),
+            library
+                .discovery_search("velvet comet remix")
+                .song_ids
+                .as_ref(),
             [3]
         );
         assert_eq!(library.discovery_search("echo cafe").song_ids.as_ref(), [4]);
         let named = library.discovery_search("Vesperbell");
         assert!(named.song_detail[&0].ends_with(" · 2 versions"));
         let remixer = library.discovery_search("Velvet Comet");
-        assert!(!remixer.song_detail.get(&2).is_some_and(|detail| detail.contains("Remix by")));
-        assert!(library.discovery.artists[library.discovery.credits[0].artists[0]]
-            .search_lead_facts.starts_with("Artist · "));
+        assert!(
+            !remixer
+                .song_detail
+                .get(&2)
+                .is_some_and(|detail| detail.contains("Remix by"))
+        );
+        assert!(
+            library.discovery.artists[library.discovery.credits[0].artists[0]]
+                .search_lead_facts
+                .starts_with("Artist · ")
+        );
         assert_eq!(
             library.discovery_search("cafe offline").song_ids.as_ref(),
             [4]
         );
-        assert_eq!(library.discovery_search("vesperblel").song_ids.as_ref(), [1]);
+        assert_eq!(
+            library.discovery_search("vesperblel").song_ids.as_ref(),
+            [1]
+        );
         assert_eq!(library.discovery.versions[0].as_ref(), [0, 4]);
         let album = library.discovery.track_to_release[0];
         assert_eq!(library.discovery.releases[album].kind, ReleaseKind::Part);

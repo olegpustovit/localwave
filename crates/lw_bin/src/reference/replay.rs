@@ -149,12 +149,8 @@ pub fn geometry_rows(
         }
         if let Some(sample) = sample {
             let _ = write!(tsv, "{sample}\t{}\t", node.id);
-            let alpha = live.and_then(|box_| {
-                poses
-                    .iter()
-                    .rev()
-                    .find(|(key, _, _)| *key == box_.box_key)
-            });
+            let alpha =
+                live.and_then(|box_| poses.iter().rev().find(|(key, _, _)| *key == box_.box_key));
             if let Some((_, _, alpha)) = alpha {
                 let _ = write!(tsv, "{alpha}\t");
             } else {

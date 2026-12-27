@@ -11,7 +11,6 @@ const PHONE_ANSWER_PLAY: f32 = 78.0;
 const PHONE_ANSWER_INSETS: f32 = 2.0 * 16.0 + 56.0 + 2.0 * 12.0 + PHONE_ANSWER_PLAY;
 
 impl FindGroup {
-
     pub(in crate::shell) fn hit(self, search: &DiscoverySearch, index: usize) -> SearchHit {
         match self {
             Self::Artists => SearchHit::Artist(search.artists[index]),
@@ -120,7 +119,9 @@ pub(in crate::shell) fn hit_key(hit: SearchHit) -> i64 {
         SearchHit::Song(row) => (row as i64) << 3,
         SearchHit::Artist(row) => ((row as i64) << 3) | 1,
         SearchHit::Release(row) => ((row as i64) << 3) | 2,
-        SearchHit::Lyrics { row, line, source } => ((crate::hash((row, line, source)) as i64) << 3) | 3,
+        SearchHit::Lyrics { row, line, source } => {
+            ((crate::hash((row, line, source)) as i64) << 3) | 3
+        }
         SearchHit::List(route) => ((crate::hash(route) as i64) << 3) | 4,
     }
 }
@@ -159,34 +160,54 @@ impl View<'_> {
         let count = &self.catalog.albums[index].count;
         let songs = if count == "1" { "song" } else { "songs" };
         let style = TEXT_13.color(SECONDARY).lines(1).ellipsis();
-        let measured = |ui: &mut Ui, text| ui.text_service().width(text, style, None).unwrap_or_default().ceil();
+        let measured = |ui: &mut Ui, text| {
+            ui.text_service()
+                .width(text, style, None)
+                .unwrap_or_default()
+                .ceil()
+        };
         let room = (ui.view_size().width - PHONE_ANSWER_INSETS).max(0.0);
         let prefix = if availability.is_some() { 16.0 } else { 0.0 };
         let separator = measured(ui, "·") + 8.0;
-        let (kind_width, credit_width, count_width) = (measured(ui, kind), measured(ui, credit.text()), measured(ui, count));
+        let (kind_width, credit_width, count_width) = (
+            measured(ui, kind),
+            measured(ui, credit.text()),
+            measured(ui, count),
+        );
         let after_kind = (room - prefix - kind_width - separator).max(0.0);
         let number_fits = credit_width + separator + count_width <= after_kind;
-        let songs_fit = number_fits && credit_width + separator + count_width + 4.0 + measured(ui, songs) <= after_kind;
-        ui.row(Node::row().w(Size::Grow).h_px(18.2).gap(4.0).align(Align::Center), |ui| {
-            if availability.is_some() {
-                ui.row(Node::row().w_px(12.0).h_px(18.2).align(Align::Center), |ui| {
-                    location_mark(ui, availability);
-                });
-            }
-            ui.label(kind, style.w_px(kind_width));
-            ui.label("·", style);
-            let width = credit_width.min(after_kind);
-            ui.row(Node::row().w_px(width).h_px(18.2), |ui| {
-                albums::byline(ui, credit, (true, true), style, width, self.tow, intent);
-            });
-            if number_fits {
+        let songs_fit = number_fits
+            && credit_width + separator + count_width + 4.0 + measured(ui, songs) <= after_kind;
+        ui.row(
+            Node::row()
+                .w(Size::Grow)
+                .h_px(18.2)
+                .gap(4.0)
+                .align(Align::Center),
+            |ui| {
+                if availability.is_some() {
+                    ui.row(
+                        Node::row().w_px(12.0).h_px(18.2).align(Align::Center),
+                        |ui| {
+                            location_mark(ui, availability);
+                        },
+                    );
+                }
+                ui.label(kind, style.w_px(kind_width));
                 ui.label("·", style);
-                ui.label(count, style.w_px(count_width));
-            }
-            if songs_fit {
-                ui.label(songs, style);
-            }
-        });
+                let width = credit_width.min(after_kind);
+                ui.row(Node::row().w_px(width).h_px(18.2), |ui| {
+                    albums::byline(ui, credit, (true, true), style, width, self.tow, intent);
+                });
+                if number_fits {
+                    ui.label("·", style);
+                    ui.label(count, style.w_px(count_width));
+                }
+                if songs_fit {
+                    ui.label(songs, style);
+                }
+            },
+        );
         if !songs_fit {
             ui.row(Node::row().w(Size::Grow).h_px(18.2).gap(4.0), |ui| {
                 if !number_fits {
@@ -212,7 +233,9 @@ impl View<'_> {
         };
         let song = entry.song.map(|row| self.catalog.row(row));
         let availability = song.and_then(|song| song.availability).or_else(|| {
-            let SearchHit::Release(index) = hit else { return None };
+            let SearchHit::Release(index) = hit else {
+                return None;
+            };
             let release = self.catalog.discovery.releases.get(index)?;
             if release.on_device == release.total && release.total > 0 {
                 Some(FileAvailability::OnDevice)
@@ -247,8 +270,18 @@ impl View<'_> {
             .gap(if top && !self.phone { 16.0 } else { 12.0 })
             .padding(
                 Edges::ZERO
-                    .l(if self.phone { 16.0 } else if self.side_heading && !top { 12.0 } else { 32.0 })
-                    .r(if self.phone { if top || song.is_none() { 16.0 } else { 1.0 } } else { 32.0 }),
+                    .l(if self.phone {
+                        16.0
+                    } else if self.side_heading && !top {
+                        12.0
+                    } else {
+                        32.0
+                    })
+                    .r(if self.phone {
+                        if top || song.is_none() { 16.0 } else { 1.0 }
+                    } else {
+                        32.0
+                    }),
             );
         let position = || {
             entry
@@ -267,7 +300,11 @@ impl View<'_> {
                 .look(&DIM_LOOKS)
                 .icon(icon_drawing(Icon::RowMore))
                 .name(song.actions_label);
-            let style = if self.phone { style.variant(variant::KEY).centered() } else { style };
+            let style = if self.phone {
+                style.variant(variant::KEY).centered()
+            } else {
+                style
+            };
             let more = ui.button("more", "", &style);
             if more.clicked {
                 let rect = ui.rect(&more.handle);
@@ -285,57 +322,163 @@ impl View<'_> {
             ui.column(Node::column().w(Size::Grow).h_px(height), |ui| {
                 ui.row(row, |ui| {
                     let art = |ui: &mut Ui| {
-                        super::super::compact_player::artwork(ui, self.catalog, self.player, entry.artwork, size)
+                        super::super::compact_player::artwork(
+                            ui,
+                            self.catalog,
+                            self.player,
+                            entry.artwork,
+                            size,
+                        )
                     };
                     let cover = if top {
                         let parent = ui.node("answer-art", Node::column().w_px(size).h_px(size));
                         let mut view = parent;
                         ui.within(&parent, &mut |ui| {
-                            view = ui.view_of("answer-cover", &crate::motion::always(), |ui| { art(ui); });
+                            view = ui.view_of("answer-cover", &crate::motion::always(), |ui| {
+                                art(ui);
+                            });
                         });
                         view
-                    } else { art(ui) };
+                    } else {
+                        art(ui)
+                    };
                     if !self.phone && !top {
                         let full = self.width > 640.0;
                         let margin = if self.side_heading { 192.0 } else { 32.0 };
                         let fixed = if full { 244.0 } else { 180.0 };
-                        let cell = ((self.width - margin - 32.0 - fixed) / if full { 13.0 } else { 9.0 }).max(2.0);
-                        let ink = if song.is_some_and(|song| self.player.current_id == Some(song.id)) { ColorToken::ACCENT } else { INK };
-                        let spans = self.search.name_marks.get(&hit).map_or(&[][..], |spans| spans.as_ref());
-                        let title = ui.row(Node::row().w_px(5.0 * cell).h_px(height).align(Align::Center), |ui| {
-                            super::search_title(ui, entry.title, BODY_INK.grow().color(ink).lines(1).ellipsis(), 19.6, spans);
-                        });
+                        let cell = ((self.width - margin - 32.0 - fixed)
+                            / if full { 13.0 } else { 9.0 })
+                        .max(2.0);
+                        let ink =
+                            if song.is_some_and(|song| self.player.current_id == Some(song.id)) {
+                                ColorToken::ACCENT
+                            } else {
+                                INK
+                            };
+                        let spans = self
+                            .search
+                            .name_marks
+                            .get(&hit)
+                            .map_or(&[][..], |spans| spans.as_ref());
+                        let title = ui.row(
+                            Node::row()
+                                .w_px(5.0 * cell)
+                                .h_px(height)
+                                .align(Align::Center),
+                            |ui| {
+                                super::search_title(
+                                    ui,
+                                    entry.title,
+                                    BODY_INK.grow().color(ink).lines(1).ellipsis(),
+                                    19.6,
+                                    spans,
+                                );
+                            },
+                        );
                         source = Some((cover, title));
                         let release = match hit {
                             SearchHit::Release(index) => self.catalog.discovery.releases.get(index),
                             _ => None,
                         };
                         let style = BODY_DIM.lines(1).ellipsis();
-                        let credit_width = if full && entry.lyric.is_some() { 8.0 * cell + 12.0 } else { 4.0 * cell };
-                        ui.row(Node::row().w_px(credit_width).h_px(height).align(Align::Center), |ui| {
-                            if let Some(lyric) = entry.lyric {
-                                ui.label(lyric, if full { style.grow() } else { PARAGRAPH_14.color(SECONDARY).lines(2).ellipsis() });
-                            } else if let SearchHit::Release(index) = hit {
-                                albums::byline(ui, &self.catalog.album_credit_lines[index], (false, false), style, credit_width, self.tow, intent);
-                            } else if !entry.song.is_some_and(|track| super::super::byline::song_credits(ui, self.catalog, track, credit_width, style, None, self.tow, intent)) {
-                                ui.label(entry.subtitle, style.grow());
-                            }
-                        });
+                        let credit_width = if full && entry.lyric.is_some() {
+                            8.0 * cell + 12.0
+                        } else {
+                            4.0 * cell
+                        };
+                        ui.row(
+                            Node::row()
+                                .w_px(credit_width)
+                                .h_px(height)
+                                .align(Align::Center),
+                            |ui| {
+                                if let Some(lyric) = entry.lyric {
+                                    ui.label(
+                                        lyric,
+                                        if full {
+                                            style.grow()
+                                        } else {
+                                            PARAGRAPH_14.color(SECONDARY).lines(2).ellipsis()
+                                        },
+                                    );
+                                } else if let SearchHit::Release(index) = hit {
+                                    albums::byline(
+                                        ui,
+                                        &self.catalog.album_credit_lines[index],
+                                        (false, false),
+                                        style,
+                                        credit_width,
+                                        self.tow,
+                                        intent,
+                                    );
+                                } else if !entry.song.is_some_and(|track| {
+                                    super::super::byline::song_credits(
+                                        ui,
+                                        self.catalog,
+                                        track,
+                                        credit_width,
+                                        style,
+                                        None,
+                                        self.tow,
+                                        intent,
+                                    )
+                                }) {
+                                    ui.label(entry.subtitle, style.grow());
+                                }
+                            },
+                        );
                         if full {
                             if entry.lyric.is_none() {
-                                ui.label(release.map_or_else(|| song.map_or("", |song| song.album), |release| &release.search_kind), style.w_px(4.0 * cell));
+                                ui.label(
+                                    release.map_or_else(
+                                        || song.map_or("", |song| song.album),
+                                        |release| &release.search_kind,
+                                    ),
+                                    style.w_px(4.0 * cell),
+                                );
                             }
-                            ui.label(release.map_or_else(|| song.map_or("", |song| song.year_label), |release| &release.search_year), MONO_DIM.w_px(40.0));
+                            ui.label(
+                                release.map_or_else(
+                                    || song.map_or("", |song| song.year_label),
+                                    |release| &release.search_year,
+                                ),
+                                MONO_DIM.w_px(40.0),
+                            );
                         }
-                        if let Some(song) = song { menu(ui, song, intent); } else { ui.node("more-slot", Node::DEFAULT.w_px(32.0)); }
-                        ui.row(Node::row().w_px(72.0).h(Size::Fit).align(Align::Center).justify(Justify::SpaceBetween), |ui| {
-                            if availability.is_some() { location_mark(ui, availability); } else { ui.node("location-space", Node::DEFAULT.w_px(7.0)); }
-                            ui.label(release.map_or_else(|| song.map_or("", |song| song.duration), |release| &release.search_time), MONO_DIM);
-                        });
+                        if let Some(song) = song {
+                            menu(ui, song, intent);
+                        } else {
+                            ui.node("more-slot", Node::DEFAULT.w_px(32.0));
+                        }
+                        ui.row(
+                            Node::row()
+                                .w_px(72.0)
+                                .h(Size::Fit)
+                                .align(Align::Center)
+                                .justify(Justify::SpaceBetween),
+                            |ui| {
+                                if availability.is_some() {
+                                    location_mark(ui, availability);
+                                } else {
+                                    ui.node("location-space", Node::DEFAULT.w_px(7.0));
+                                }
+                                ui.label(
+                                    release.map_or_else(
+                                        || song.map_or("", |song| song.duration),
+                                        |release| &release.search_time,
+                                    ),
+                                    MONO_DIM,
+                                );
+                            },
+                        );
                         return;
                     }
                     let title = if top && !self.phone {
-                        Label::BODY.size(26.0).line_height(32.0).tracking(-0.025).weight(500)
+                        Label::BODY
+                            .size(26.0)
+                            .line_height(32.0)
+                            .tracking(-0.025)
+                            .weight(500)
                     } else if top {
                         Label::BODY
                             .size(22.0)
@@ -357,8 +500,16 @@ impl View<'_> {
                         Size::Grow
                     };
                     ui.column(Node::column().w(copy_width).h(Size::Fit), |ui| {
-                        let style = title.color(color).lines(if top && self.phone { 2 } else { 1 }).ellipsis().grow();
-                        let spans = self.search.name_marks.get(&hit).map_or(&[][..], |spans| spans.as_ref());
+                        let style = title
+                            .color(color)
+                            .lines(if top && self.phone { 2 } else { 1 })
+                            .ellipsis()
+                            .grow();
+                        let spans = self
+                            .search
+                            .name_marks
+                            .get(&hit)
+                            .map_or(&[][..], |spans| spans.as_ref());
                         let name = if top {
                             ui.view_of("answer-title", &crate::motion::always(), |ui| {
                                 ui.label(entry.title, style);
@@ -374,7 +525,11 @@ impl View<'_> {
                         if top && let SearchHit::Artist(index) = hit {
                             let facts = &self.catalog.discovery.artists[index].search_lead_facts;
                             let label = if self.phone {
-                                PARAGRAPH_13.role(Role::Label).color(SECONDARY).lines(2).ellipsis()
+                                PARAGRAPH_13
+                                    .role(Role::Label)
+                                    .color(SECONDARY)
+                                    .lines(2)
+                                    .ellipsis()
                                     .w_px((self.width - PHONE_ANSWER_INSETS).max(0.0))
                             } else {
                                 BODY_DIM.grow().lines(1).ellipsis()
@@ -422,15 +577,21 @@ impl View<'_> {
                                 }
                                 ui.label(
                                     entry.lyric.unwrap_or_else(|| {
-                                        if self.phone && !top
+                                        if self.phone
+                                            && !top
                                             && let SearchHit::Release(index) = hit
-                                            && let Some(credit) = self.catalog.album_credit_lines.get(index)
+                                            && let Some(credit) =
+                                                self.catalog.album_credit_lines.get(index)
                                         {
                                             return credit.credit();
                                         }
                                         if let Some(row) = entry.song.filter(|_| !top) {
                                             self.search.song_detail.get(&row).map_or_else(
-                                                || song.map_or(entry.subtitle, |song| song.subtitle),
+                                                || {
+                                                    song.map_or(entry.subtitle, |song| {
+                                                        song.subtitle
+                                                    })
+                                                },
                                                 String::as_str,
                                             )
                                         } else {
@@ -444,7 +605,10 @@ impl View<'_> {
                                 );
                                 if top && let SearchHit::Release(index) = hit {
                                     ui.label("·", TEXT_13.color(SECONDARY));
-                                    ui.label(&self.catalog.albums[index].count, TEXT_13.color(SECONDARY));
+                                    ui.label(
+                                        &self.catalog.albums[index].count,
+                                        TEXT_13.color(SECONDARY),
+                                    );
                                 }
                             },
                         );
@@ -453,7 +617,9 @@ impl View<'_> {
                         let time = |ui: &mut Ui| {
                             ui.row(
                                 Node::row().w_px(46.0).h(Size::Fit).justify(Justify::End),
-                                |ui| { ui.label(song.duration, MONO_DIM); },
+                                |ui| {
+                                    ui.label(song.duration, MONO_DIM);
+                                },
                             );
                         };
                         if self.phone && !top {
@@ -462,10 +628,17 @@ impl View<'_> {
                             } else {
                                 ui.node("location-space", Node::DEFAULT.w_px(7.0));
                             }
-                            ui.row(Node::row().w_px(98.0).h_px(44.0).gap(8.0).align(Align::Center), |ui| {
-                                time(ui);
-                                menu(ui, song, intent);
-                            });
+                            ui.row(
+                                Node::row()
+                                    .w_px(98.0)
+                                    .h_px(44.0)
+                                    .gap(8.0)
+                                    .align(Align::Center),
+                                |ui| {
+                                    time(ui);
+                                    menu(ui, song, intent);
+                                },
+                            );
                         } else {
                             time(ui);
                             menu(ui, song, intent);
@@ -593,7 +766,11 @@ impl View<'_> {
             self.tow.source(route, &cover, &title);
         }
         if let (Some((motion, index)), Some(parts)) = (measure, source) {
-            let font = if top { if self.phone { 22.0 } else { 26.0 } } else { 15.0 };
+            let font = if top {
+                if self.phone { 22.0 } else { 26.0 }
+            } else {
+                15.0
+            };
             motion.record(ui, index, hit_key(hit), parts, font);
         }
         if pressed.clicked && intent.is_none() {
@@ -618,7 +795,10 @@ impl View<'_> {
         }
         if self.phone && divider {
             ui.canvas_over(&pressed.handle, |paint, rect| {
-                paint.fill(Rect::new(rect.x + 16.0, rect.y, (rect.w - 32.0).max(0.0), 1.0), Fill::new(Rgba::token(LINE)));
+                paint.fill(
+                    Rect::new(rect.x + 16.0, rect.y, (rect.w - 32.0).max(0.0), 1.0),
+                    Fill::new(Rgba::token(LINE)),
+                );
             });
         }
         Some(pressed.handle)
@@ -746,14 +926,21 @@ pub(in crate::shell) fn discovery_results(
         tow: &state.library_tow,
         phone,
         width: desktop_width.unwrap_or_else(|| ui.view_size().width),
-        side_heading: desktop_width.is_some_and(|width| width > 900.0) && state.find_group.is_none(),
+        side_heading: desktop_width.is_some_and(|width| width > 900.0)
+            && state.find_group.is_none(),
         search,
     };
     if let Some(group) = state.find_group {
         if phone {
             ui.row(
-                Node::row().w(Size::Grow).h_px(44.0).pad_x(16.0).align(Align::Center),
-                |ui| { result_tabs(ui, search, Some(group), None, intent); },
+                Node::row()
+                    .w(Size::Grow)
+                    .h_px(44.0)
+                    .pad_x(16.0)
+                    .align(Align::Center),
+                |ui| {
+                    result_tabs(ui, search, Some(group), None, intent);
+                },
             );
         }
         if matches!(
@@ -800,7 +987,15 @@ pub(in crate::shell) fn discovery_results(
             &|i| hit_key(group.hit(search, i)),
             &mut |ui, part, _| {
                 if let SectionPart::Row(i) = part {
-                    view.hit(ui, group.hit(search, i), Some(group), false, i > 0, None, intent);
+                    view.hit(
+                        ui,
+                        group.hit(search, i),
+                        Some(group),
+                        false,
+                        i > 0,
+                        None,
+                        intent,
+                    );
                 }
             },
         );
@@ -811,13 +1006,18 @@ pub(in crate::shell) fn discovery_results(
         .top
         .into_iter()
         .chain(order(search).into_iter().flat_map(|group| {
-            search.named_releases.iter().copied()
+            search
+                .named_releases
+                .iter()
+                .copied()
                 .take(if group == FindGroup::OtherSongs { 5 } else { 0 })
                 .map(SearchHit::Release)
-                .chain((0..group.len(search).min(6))
-                    .map(move |i| group.hit(search, i))
-                    .filter(|&hit| Some(hit) != search.top)
-                    .take(if group == FindGroup::Lists { 3 } else { 5 }))
+                .chain(
+                    (0..group.len(search).min(6))
+                        .map(move |i| group.hit(search, i))
+                        .filter(|&hit| Some(hit) != search.top)
+                        .take(if group == FindGroup::Lists { 3 } else { 5 }),
+                )
         }));
     let fresh = if state.library_tow.is_swipe_preview() {
         0
@@ -832,7 +1032,15 @@ pub(in crate::shell) fn discovery_results(
     let mut ordinal = 0;
     let mut draw = |ui: &mut Ui, hit, group, top, divider, intent: &mut Option<Intent>| {
         let row = ui.view_of(Key::Id(hit_key(hit)), &crate::motion::always(), |ui| {
-            view.hit(ui, hit, group, top, divider, Some((&state.find_replies, ordinal)), intent);
+            view.hit(
+                ui,
+                hit,
+                group,
+                top,
+                divider,
+                Some((&state.find_replies, ordinal)),
+                intent,
+            );
         });
         ui.set_node_layout(&row, &Node::column().w(Size::Grow).h(Size::Fit));
         if fresh & (1 << ordinal) != 0 {
@@ -845,17 +1053,27 @@ pub(in crate::shell) fn discovery_results(
         Node::column().w(Size::Grow).h(Size::Grow),
         |ui| {
             if let Some(top) = search.top {
-                let caption = if search.top_caption.is_empty() { "Top result" } else { &search.top_caption };
-                if let Some(width) = desktop_width {
-                    desktop_answer(ui, width, caption, "", |ui| draw(ui, top, None, true, false, intent));
+                let caption = if search.top_caption.is_empty() {
+                    "Top result"
                 } else {
-                    section(ui, "top-result", caption, |ui| draw(ui, top, None, true, false, intent));
+                    &search.top_caption
+                };
+                if let Some(width) = desktop_width {
+                    desktop_answer(ui, width, caption, "", |ui| {
+                        draw(ui, top, None, true, false, intent)
+                    });
+                } else {
+                    section(ui, "top-result", caption, |ui| {
+                        draw(ui, top, None, true, false, intent)
+                    });
                 }
             }
             if !search.empty_facts.is_empty() {
                 let message = |ui: &mut Ui| {
                     ui.column(
-                        Node::column().w(Size::Grow).h(Size::Fit)
+                        Node::column()
+                            .w(Size::Grow)
+                            .h(Size::Fit)
                             .pad_x(if phone { 16.0 } else { 32.0 })
                             .pad_y(match desktop_width {
                                 None => 8.0,
@@ -863,8 +1081,23 @@ pub(in crate::shell) fn discovery_results(
                                 Some(_) => 8.4,
                             }),
                         |ui| {
-                            ui.label("Nothing found", if phone { TEXT_15 } else { TEXT_14 }.weight(500).color(INK).grow());
-                            ui.label(&search.empty_facts, if phone { PARAGRAPH_13.color(SECONDARY) } else { BODY_DIM }.grow().wrap());
+                            ui.label(
+                                "Nothing found",
+                                if phone { TEXT_15 } else { TEXT_14 }
+                                    .weight(500)
+                                    .color(INK)
+                                    .grow(),
+                            );
+                            ui.label(
+                                &search.empty_facts,
+                                if phone {
+                                    PARAGRAPH_13.color(SECONDARY)
+                                } else {
+                                    BODY_DIM
+                                }
+                                .grow()
+                                .wrap(),
+                            );
                         },
                     );
                 };
@@ -879,11 +1112,19 @@ pub(in crate::shell) fn discovery_results(
             }
             for group in order(search) {
                 if group == FindGroup::OtherSongs && !search.named_releases.is_empty() {
-                    ranked_section(ui, desktop_width, "other-releases", "Other releases", &search.named_caption, "", |ui| {
-                        for (i, &id) in search.named_releases.iter().take(5).enumerate() {
-                            draw(ui, SearchHit::Release(id), None, false, i > 0, intent);
-                        }
-                    });
+                    ranked_section(
+                        ui,
+                        desktop_width,
+                        "other-releases",
+                        "Other releases",
+                        &search.named_caption,
+                        "",
+                        |ui| {
+                            for (i, &id) in search.named_releases.iter().take(5).enumerate() {
+                                draw(ui, SearchHit::Release(id), None, false, i > 0, intent);
+                            }
+                        },
+                    );
                 }
                 let count = group.len(search);
                 if count == 0 {
@@ -895,30 +1136,55 @@ pub(in crate::shell) fn discovery_results(
                     continue;
                 }
                 let end = (skip_top + if group == FindGroup::Lists { 3 } else { 5 }).min(count);
-                let size = if end < count { search.group_counts[group as usize].as_str() } else { "" };
+                let size = if end < count {
+                    search.group_counts[group as usize].as_str()
+                } else {
+                    ""
+                };
                 let caption = match group {
                     FindGroup::Songs => &search.songs_caption,
                     FindGroup::OtherSongs => &search.named_caption,
                     _ => "",
                 };
-                ranked_section(ui, desktop_width, key, group_title(catalog, search, group), caption, size, |ui| {
-                    for i in skip_top..end {
-                        draw(ui, group.hit(search, i), Some(group), false, i > skip_top, intent);
-                    }
-                    if end < count {
-                        let label = &search.group_more[group as usize];
-                        let show = pxui::Button::DEFAULT
-                            .variant(variant::KEY)
-                            .size(Size::Grow, Size::Px(if phone { 48.0 } else { 38.0 }))
-                            .align(Justify::Start)
-                            .pad(Edges::ZERO.l(if view.side_heading { 52.0 } else if phone { 68.0 } else { 72.0 }))
-                            .label(TEXT_15)
-                            .look(&DIM_LOOKS);
-                        if ui.button("show-all", label, &show).clicked {
-                            *intent = Some(Intent::FindGroup(Some(group)));
+                ranked_section(
+                    ui,
+                    desktop_width,
+                    key,
+                    group_title(catalog, search, group),
+                    caption,
+                    size,
+                    |ui| {
+                        for i in skip_top..end {
+                            draw(
+                                ui,
+                                group.hit(search, i),
+                                Some(group),
+                                false,
+                                i > skip_top,
+                                intent,
+                            );
                         }
-                    }
-                });
+                        if end < count {
+                            let label = &search.group_more[group as usize];
+                            let show = pxui::Button::DEFAULT
+                                .variant(variant::KEY)
+                                .size(Size::Grow, Size::Px(if phone { 48.0 } else { 38.0 }))
+                                .align(Justify::Start)
+                                .pad(Edges::ZERO.l(if view.side_heading {
+                                    52.0
+                                } else if phone {
+                                    68.0
+                                } else {
+                                    72.0
+                                }))
+                                .label(TEXT_15)
+                                .look(&DIM_LOOKS);
+                            if ui.button("show-all", label, &show).clicked {
+                                *intent = Some(Intent::FindGroup(Some(group)));
+                            }
+                        }
+                    },
+                );
             }
             if !summary.closest.is_empty() {
                 section(ui, "closest", "Closest", |ui| {
@@ -1069,8 +1335,13 @@ pub(super) fn section_with_caption(
 }
 
 pub(super) fn ranked_section(
-    ui: &mut Ui, desktop_width: Option<f32>, key: &'static str, title: &str,
-    caption: &str, count: &str, mut content: impl FnMut(&mut Ui),
+    ui: &mut Ui,
+    desktop_width: Option<f32>,
+    key: &'static str,
+    title: &str,
+    caption: &str,
+    count: &str,
+    mut content: impl FnMut(&mut Ui),
 ) {
     if desktop_width.is_none_or(|width| width <= 900.0) {
         section_label(ui, key, title, caption, count, content);
@@ -1078,16 +1349,52 @@ pub(super) fn ranked_section(
     }
     ui.id(key, |ui| {
         rule(ui, "divider", false);
-        ui.row(Node::row().w(Size::Grow).h(Size::Fit).padding(Edges::ZERO.l(32.0).t(10.0).b(10.0)), |ui| {
-            ui.column(Node::column().w_px(148.0).h(Size::Fit).padding(Edges::ZERO.t(10.0).r(16.0)), |ui| {
-                ui.row(Node::row().w(Size::Grow).h(Size::Fit).gap(8.0).align(Align::Center), |ui| {
-                    ui.label(title, TEXT_13.color(INK).weight(500).lines(2).role(Role::Heading));
-                    if !count.is_empty() { ui.label(count, MONO_DIM); }
-                });
-                if !caption.is_empty() { ui.label(caption, Label::BODY.size(12.0).line_height(16.8).color(SECONDARY).grow().wrap().lines(2).ellipsis()); }
-            });
-            ui.column(Node::column().w(Size::Grow).h(Size::Fit), &mut content);
-        });
+        ui.row(
+            Node::row()
+                .w(Size::Grow)
+                .h(Size::Fit)
+                .padding(Edges::ZERO.l(32.0).t(10.0).b(10.0)),
+            |ui| {
+                ui.column(
+                    Node::column()
+                        .w_px(148.0)
+                        .h(Size::Fit)
+                        .padding(Edges::ZERO.t(10.0).r(16.0)),
+                    |ui| {
+                        ui.row(
+                            Node::row()
+                                .w(Size::Grow)
+                                .h(Size::Fit)
+                                .gap(8.0)
+                                .align(Align::Center),
+                            |ui| {
+                                ui.label(
+                                    title,
+                                    TEXT_13.color(INK).weight(500).lines(2).role(Role::Heading),
+                                );
+                                if !count.is_empty() {
+                                    ui.label(count, MONO_DIM);
+                                }
+                            },
+                        );
+                        if !caption.is_empty() {
+                            ui.label(
+                                caption,
+                                Label::BODY
+                                    .size(12.0)
+                                    .line_height(16.8)
+                                    .color(SECONDARY)
+                                    .grow()
+                                    .wrap()
+                                    .lines(2)
+                                    .ellipsis(),
+                            );
+                        }
+                    },
+                );
+                ui.column(Node::column().w(Size::Grow).h(Size::Fit), &mut content);
+            },
+        );
     });
 }
 
@@ -1120,13 +1427,20 @@ fn section_label(
                 ui.row(
                     Node::row()
                         .w(Size::Grow)
-                        .h_px(if key == "top-result" { top_height } else { 28.0 })
+                        .h_px(if key == "top-result" {
+                            top_height
+                        } else {
+                            28.0
+                        })
                         .pad_x(if phone { 16.0 } else { 32.0 })
                         .align(Align::Center),
                     |ui| {
                         ui.label(title, TEXT_13.color(INK).weight(500).role(Role::Heading));
                         if !count.is_empty() {
-                            ui.node("count-gap", Node::DEFAULT.w_px(if phone { 16.0 } else { 8.0 }));
+                            ui.node(
+                                "count-gap",
+                                Node::DEFAULT.w_px(if phone { 16.0 } else { 8.0 }),
+                            );
                             ui.label(count, MONO_DIM);
                         }
                         if !caption.is_empty() {
@@ -1253,7 +1567,10 @@ mod tests {
         let player = PlayerView::default();
         let state = ShellState::default();
         let search = DiscoverySearch::default();
-        for (width, hit) in [(472.0, SearchHit::Artist(0)), (880.0, SearchHit::Release(0))] {
+        for (width, hit) in [
+            (472.0, SearchHit::Artist(0)),
+            (880.0, SearchHit::Release(0)),
+        ] {
             let mut ui = crate::test_ui(pxui::Platform::Apple, None, &[crate::FONT]);
             ui.set_a11y(true);
             let view = View {
@@ -1279,9 +1596,11 @@ mod tests {
             draw(&mut ui);
             if let SearchHit::Artist(index) = hit {
                 let facts = &catalog.discovery.artists[index].search_lead_facts;
-                assert!(ui.a11y_nodes().iter().any(|node| {
-                    ui.a11y_name_of(node) == facts && node.rect.w > 100.0
-                }));
+                assert!(
+                    ui.a11y_nodes()
+                        .iter()
+                        .any(|node| { ui.a11y_name_of(node) == facts && node.rect.w > 100.0 })
+                );
             }
             let button = |name| {
                 *ui.a11y_nodes()
@@ -1418,67 +1737,156 @@ mod tests {
     fn review_lyric_result_cannot_activate_replacement_text_at_the_old_line_number() {
         use lw_core::discovery::LyricLine;
         use std::{collections::HashMap, sync::Arc};
-        let line = |text: &str, start_ms| Arc::new(Lyrics::Synced(vec![LyricLine {start_ms, text:text.into(), stanza_start:false}]));
+        let line = |text: &str, start_ms| {
+            Arc::new(Lyrics::Synced(vec![LyricLine {
+                start_ms,
+                text: text.into(),
+                stanza_start: false,
+            }]))
+        };
         let mut catalog = Catalog::with_library(crate::catalog::Library::with_discovery(
-            vec![lw_core::Song {id:Some(1),title:"Night watch".into(),album:"Example".into(),..Default::default()}],
-            &[], HashMap::new(), HashMap::from([(1,line("lantern",21_000))]), None, |_| (0,None),
+            vec![lw_core::Song {
+                id: Some(1),
+                title: "Night watch".into(),
+                album: "Example".into(),
+                ..Default::default()
+            }],
+            &[],
+            HashMap::new(),
+            HashMap::from([(1, line("lantern", 21_000))]),
+            None,
+            |_| (0, None),
         ));
         let query = Query::new("lantern").unwrap();
         let discovery = catalog.discovery_search(query.as_str());
         let hit = discovery.lyrics[0];
-        catalog.project(Request {commands:None, scope:Scope::Find, query, sort:Sort::Original, ascending:true}, vec![]);
-        Arc::make_mut(catalog.view.as_mut().unwrap()).find.as_mut().unwrap().discovery = discovery;
+        catalog.project(
+            Request {
+                commands: None,
+                scope: Scope::Find,
+                query,
+                sort: Sort::Original,
+                ascending: true,
+            },
+            vec![],
+        );
+        Arc::make_mut(catalog.view.as_mut().unwrap())
+            .find
+            .as_mut()
+            .unwrap()
+            .discovery = discovery;
         let mut state = ShellState::default();
         state.apply(Intent::Navigate(Route::Find));
         state.apply(Intent::Search(query));
-        let matched = state.search_playback(&catalog, Some(hit), Some(FindGroup::Lyrics), SearchPlayMode::Play);
+        let matched = state.search_playback(
+            &catalog,
+            Some(hit),
+            Some(FindGroup::Lyrics),
+            SearchPlayMode::Play,
+        );
         assert_eq!(matched.unwrap().seconds, Some(21.0));
-        Arc::make_mut(&mut Arc::make_mut(&mut catalog.library).discovery).lyrics.insert(1,line("unrelated",90_000));
-        let stale = state.search_playback(&catalog, Some(hit), Some(FindGroup::Lyrics), SearchPlayMode::Play);
-        assert!(stale.is_none(), "stale lyric jumped to {:?}", stale.and_then(|play| play.seconds));
+        Arc::make_mut(&mut Arc::make_mut(&mut catalog.library).discovery)
+            .lyrics
+            .insert(1, line("unrelated", 90_000));
+        let stale = state.search_playback(
+            &catalog,
+            Some(hit),
+            Some(FindGroup::Lyrics),
+            SearchPlayMode::Play,
+        );
+        assert!(
+            stale.is_none(),
+            "stale lyric jumped to {:?}",
+            stale.and_then(|play| play.seconds)
+        );
     }
 
     #[test]
     fn phone_release_facts_keep_the_artist_link_and_song_count() {
-        let mut catalog = crate::tests::prepared((1..=2).map(|id| lw_core::Song {
-            id: Some(id), title: format!("Track {id}"), artist: "Some Artist".into(),
-            album_artist: "Some Artist".into(), album: "Remixes".into(), release_year: Some(2008),
-            ..Default::default()
-        }).collect());
+        let mut catalog = crate::tests::prepared(
+            (1..=2)
+                .map(|id| lw_core::Song {
+                    id: Some(id),
+                    title: format!("Track {id}"),
+                    artist: "Some Artist".into(),
+                    album_artist: "Some Artist".into(),
+                    album: "Remixes".into(),
+                    release_year: Some(2008),
+                    ..Default::default()
+                })
+                .collect(),
+        );
         let facts = "Artist · 2 releases · 4 songs · 5 remixes";
         let library = std::sync::Arc::make_mut(&mut catalog.library);
-        std::sync::Arc::make_mut(&mut library.discovery).artists[0].search_lead_facts = facts.into();
+        std::sync::Arc::make_mut(&mut library.discovery).artists[0].search_lead_facts =
+            facts.into();
         let state = ShellState::default();
         let player = PlayerView::default();
         let search = DiscoverySearch::default();
-        let view = View { catalog: &catalog, player: &player, songs: catalog.all.as_ref().unwrap(),
-            tow: &state.library_tow, phone: true, width: 375.0, side_heading: false, search: &search };
+        let view = View {
+            catalog: &catalog,
+            player: &player,
+            songs: catalog.all.as_ref().unwrap(),
+            tow: &state.library_tow,
+            phone: true,
+            width: 375.0,
+            side_heading: false,
+            search: &search,
+        };
         let mut ui = crate::test_ui(pxui::Platform::Apple, None, &[crate::FONT]);
         ui.set_a11y(true);
         let frame = pxui::FrameIn::new(375.0, 667.0);
         let draw = |ui: &mut Ui| {
             let mut intent = None;
             crate::testing::frame(ui, &frame, &mut |ui| {
-                view.hit(ui, SearchHit::Release(0), None, true, false, None, &mut intent);
-            }).unwrap();
+                view.hit(
+                    ui,
+                    SearchHit::Release(0),
+                    None,
+                    true,
+                    false,
+                    None,
+                    &mut intent,
+                );
+            })
+            .unwrap();
             intent
         };
         draw(&mut ui);
-        let link = ui.a11y_nodes().iter().find(|node| node.is_role(Role::Link)
-            && ui.a11y_name_of(node) == "Some Artist").expect("lead credit is a link");
+        let link = ui
+            .a11y_nodes()
+            .iter()
+            .find(|node| node.is_role(Role::Link) && ui.a11y_name_of(node) == "Some Artist")
+            .expect("lead credit is a link");
         assert!(link.rect.w >= 40.0);
         let id = link.id;
         for fact in ["2", "songs"] {
-            assert!(ui.a11y_nodes().iter().any(|node| node.is_role(Role::Label)
-                && ui.a11y_name_of(node) == fact), "missing {fact}");
+            assert!(
+                ui.a11y_nodes()
+                    .iter()
+                    .any(|node| node.is_role(Role::Label) && ui.a11y_name_of(node) == fact),
+                "missing {fact}"
+            );
         }
-        ui.inject_a11y(&[pxui::A11yAction { id, action_code: 1, ..Default::default() }]);
+        ui.inject_a11y(&[pxui::A11yAction {
+            id,
+            action_code: 1,
+            ..Default::default()
+        }]);
         assert_eq!(draw(&mut ui), Some(Intent::Navigate(Route::Artist(0))));
         crate::testing::frame(&mut ui, &frame, &mut |ui| {
             view.hit(ui, SearchHit::Artist(0), None, true, false, None, &mut None);
-        }).unwrap();
-        let artist_facts = ui.a11y_nodes().iter().find(|node| ui.a11y_name_of(node) == facts)
+        })
+        .unwrap();
+        let artist_facts = ui
+            .a11y_nodes()
+            .iter()
+            .find(|node| ui.a11y_name_of(node) == facts)
             .expect("artist facts are available as one label");
-        assert!(artist_facts.rect.h >= 36.0, "facts should wrap to two lines: {:?}", artist_facts.rect);
+        assert!(
+            artist_facts.rect.h >= 36.0,
+            "facts should wrap to two lines: {:?}",
+            artist_facts.rect
+        );
     }
 }

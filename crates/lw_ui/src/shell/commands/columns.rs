@@ -90,7 +90,9 @@ pub(super) fn set(
             hits,
             captions,
             section_groups,
-            named_heading: entries.iter().position(|entry| entry.is_some_and(|(_, heading)| heading == "Other releases")),
+            named_heading: entries
+                .iter()
+                .position(|entry| entry.is_some_and(|(_, heading)| heading == "Other releases")),
             match_caption: Query::new(match_caption).unwrap_or_default(),
             result: result.cloned(),
             version_rows,
@@ -103,9 +105,11 @@ pub(super) fn set(
 }
 
 pub(super) fn ranked(index: usize) -> bool {
-    ROWS.with_borrow(|rows| rows.as_ref().is_some_and(|rows| {
-        rows.result.is_some() && rows.hits.get(index).is_some_and(Option::is_some)
-    }))
+    ROWS.with_borrow(|rows| {
+        rows.as_ref().is_some_and(|rows| {
+            rows.result.is_some() && rows.hits.get(index).is_some_and(Option::is_some)
+        })
+    })
 }
 
 pub(super) fn finish() -> Option<Intent> {
@@ -414,14 +418,21 @@ pub(super) fn with_caption(index: usize, draw: impl FnOnce(&str)) {
 
 pub(super) fn count(ui: &mut Ui, index: usize, head: Handle) {
     ROWS.with_borrow(|rows| {
-        let Some((group, result)) = rows.as_ref().and_then(|rows| {
-            rows.section_groups[index].zip(rows.result.as_ref())
-        }) else { return };
+        let Some((group, result)) = rows
+            .as_ref()
+            .and_then(|rows| rows.section_groups[index].zip(rows.result.as_ref()))
+        else {
+            return;
+        };
         let count = &result.discovery.group_counts[group as usize];
         if count.is_empty() || group.len(&result.discovery) <= 5 {
             return;
         }
-        let x = ui.text_service().width(group.label(), TEXT_13.weight(500), None).unwrap_or(0.0) + 8.0;
+        let x = ui
+            .text_service()
+            .width(group.label(), TEXT_13.weight(500), None)
+            .unwrap_or(0.0)
+            + 8.0;
         ui.within(&head, &mut |ui| {
             ui.column(Node::column().w(Size::Fit).at(x, 0.0), |ui| {
                 ui.label(count, MONO_DIM);
@@ -433,7 +444,9 @@ pub(super) fn count(ui: &mut Ui, index: usize, head: Handle) {
 pub(super) fn listening_availability(index: usize) -> Option<lw_core::FileAvailability> {
     ROWS.with_borrow(|rows| {
         let rows = rows.as_ref()?;
-        let SearchHit::Song(row) = rows.hits.get(index).copied().flatten()? else { return None };
+        let SearchHit::Song(row) = rows.hits.get(index).copied().flatten()? else {
+            return None;
+        };
         rows.library.row(row).availability
     })
 }
@@ -620,41 +633,69 @@ pub(super) fn lead_details(ui: &mut Ui, index: usize, hint: &str) -> bool {
                         && let Some(line) = library.album_credit_lines.get(index)
                     {
                         let style = BODY_DIM.lines(1).ellipsis();
-                        let width = ui.text_service().width(line.credit(), style, None)
-                            .unwrap_or_default().ceil();
-                        ui.row(Node::row().w_px(width).h_px(19.6).align(Align::Center), |ui| {
-                            let mut remaining = line.credit().len();
-                            for (i, (text, route)) in line.runs().enumerate() {
-                                if text.len() > remaining {
-                                    break;
-                                }
-                                remaining -= text.len();
-                                if let Some(artist) = route {
-                                    let width = ui.text_service().width(text, style, None)
-                                        .unwrap_or_default().ceil();
-                                    let link = ui.button_content(
-                                        Key::Id(i as i64),
-                                        &pxui::Button::DEFAULT.size(Size::Px(width), Size::Px(19.6))
-                                            .pad(Edges::ZERO).look(&BARE).name(text),
-                                        |ui, _| {
-                                            let label = ui.node(
-                                                "name",
-                                                Node::row().w_px(width).h_px(19.6).look(text_look(style)),
-                                            );
-                                            let ink = Rgba::token(SECONDARY).alpha(97);
-                                            let underlined = pxui::TextSpan::new(0, text.len() as u32).underline(ink);
-                                            let _ = ui.text_line_box(&label, text, style, &[underlined]);
-                                        },
-                                    );
-                                    ui.set_role(&link.handle, Role::Link, pxui::A11yStates::ENABLED);
-                                    if link.clicked {
-                                        OPTIONS.set(Some(Intent::SearchNavigate(Route::Artist(artist))));
+                        let width = ui
+                            .text_service()
+                            .width(line.credit(), style, None)
+                            .unwrap_or_default()
+                            .ceil();
+                        ui.row(
+                            Node::row().w_px(width).h_px(19.6).align(Align::Center),
+                            |ui| {
+                                let mut remaining = line.credit().len();
+                                for (i, (text, route)) in line.runs().enumerate() {
+                                    if text.len() > remaining {
+                                        break;
                                     }
-                                } else {
-                                    ui.label(text, BODY_DIM.wrap_spaces());
+                                    remaining -= text.len();
+                                    if let Some(artist) = route {
+                                        let width = ui
+                                            .text_service()
+                                            .width(text, style, None)
+                                            .unwrap_or_default()
+                                            .ceil();
+                                        let link = ui.button_content(
+                                            Key::Id(i as i64),
+                                            &pxui::Button::DEFAULT
+                                                .size(Size::Px(width), Size::Px(19.6))
+                                                .pad(Edges::ZERO)
+                                                .look(&BARE)
+                                                .name(text),
+                                            |ui, _| {
+                                                let label = ui.node(
+                                                    "name",
+                                                    Node::row()
+                                                        .w_px(width)
+                                                        .h_px(19.6)
+                                                        .look(text_look(style)),
+                                                );
+                                                let ink = Rgba::token(SECONDARY).alpha(97);
+                                                let underlined =
+                                                    pxui::TextSpan::new(0, text.len() as u32)
+                                                        .underline(ink);
+                                                let _ = ui.text_line_box(
+                                                    &label,
+                                                    text,
+                                                    style,
+                                                    &[underlined],
+                                                );
+                                            },
+                                        );
+                                        ui.set_role(
+                                            &link.handle,
+                                            Role::Link,
+                                            pxui::A11yStates::ENABLED,
+                                        );
+                                        if link.clicked {
+                                            OPTIONS.set(Some(Intent::SearchNavigate(
+                                                Route::Artist(artist),
+                                            )));
+                                        }
+                                    } else {
+                                        ui.label(text, BODY_DIM.wrap_spaces());
+                                    }
                                 }
-                            }
-                        });
+                            },
+                        );
                     } else {
                         ui.label(artist, BODY_DIM.lines(1).ellipsis());
                     }

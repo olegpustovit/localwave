@@ -105,10 +105,20 @@ impl LibraryWorker {
         let mut bytes = self.preferences.load_searches(&mut buffer);
         let mut recent = RecentSearches::default();
         for query in &mut recent {
-            let Some((len, rest)) = bytes.split_first_chunk::<2>() else { break };
-            let Some((text, rest)) = rest.split_at_checked(usize::from(u16::from_le_bytes(*len))) else { break };
-            let Some(next) = std::str::from_utf8(text).ok().and_then(Query::new)
-                .filter(|query| !query.as_str().trim().is_empty()) else { break };
+            let Some((len, rest)) = bytes.split_first_chunk::<2>() else {
+                break;
+            };
+            let Some((text, rest)) = rest.split_at_checked(usize::from(u16::from_le_bytes(*len)))
+            else {
+                break;
+            };
+            let Some(next) = std::str::from_utf8(text)
+                .ok()
+                .and_then(Query::new)
+                .filter(|query| !query.as_str().trim().is_empty())
+            else {
+                break;
+            };
             *query = next;
             bytes = rest;
         }

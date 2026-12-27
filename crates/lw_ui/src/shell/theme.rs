@@ -653,7 +653,11 @@ fn segment_body(ui: &mut Ui, c: &pxui::bodies::SegmentedConfig) {
             ui.set_node_layout(&c.node, &key.pad_x(10.0));
             ui.style(
                 &c.node,
-                if chosen { &CHOICE_ON_LOOKS } else { &CHOICE_LOOKS },
+                if chosen {
+                    &CHOICE_ON_LOOKS
+                } else {
+                    &CHOICE_LOOKS
+                },
                 State::default(),
             );
             ui.label(text, label);
@@ -2205,14 +2209,19 @@ mod body_tests {
     #[test]
     fn shuffle_plate_takes_the_checked_fill_on_the_first_frame() {
         const SHUFFLE: pxui::Button = pxui::Button::sized(80.0, 44.0)
-            .variant(variant::SHUFFLE).centered().look(&MODE_KEY_LOOKS);
+            .variant(variant::SHUFFLE)
+            .centered()
+            .look(&MODE_KEY_LOOKS);
         let mut ui = ui(true);
         for (on, time) in [(false, 0.1), (true, 0.2), (false, 0.3)] {
             let frame = FrameIn::new(200.0, 100.0).time(time);
             crate::testing::frame(&mut ui, &frame, &mut |ui| {
                 ui.button("shuffle", "Shuffle", &SHUFFLE.selected(on));
-            }).unwrap();
-            let ink_plate = colored(&ui, INK_RGBA).iter().any(|rect| rect[2] - rect[0] == 80.0);
+            })
+            .unwrap();
+            let ink_plate = colored(&ui, INK_RGBA)
+                .iter()
+                .any(|rect| rect[2] - rect[0] == 80.0);
             assert_eq!(ink_plate, on);
         }
     }

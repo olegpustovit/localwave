@@ -35,7 +35,11 @@ impl LibraryRepository {
         Ok(())
     }
 
-    pub fn recent_resume(&self, except: Option<i64>, now: f64) -> Result<[Option<ResumePosition>; 4]> {
+    pub fn recent_resume(
+        &self,
+        except: Option<i64>,
+        now: f64,
+    ) -> Result<[Option<ResumePosition>; 4]> {
         let mut rows = [None; 4];
         let mut i = 0;
         self.db.query(
@@ -43,7 +47,9 @@ impl LibraryRepository {
              ORDER BY updatedAt DESC,songId DESC LIMIT 4",
             &[except.map_or(lw_sqlite::Value::Null, Integer); 2],
             &mut |row| {
-                let age_days = row.real(3)?.map_or(0, |time| ((now - time) / 86_400.0) as u32);
+                let age_days = row
+                    .real(3)?
+                    .map_or(0, |time| ((now - time) / 86_400.0) as u32);
                 rows[i] = row.integer(0)?.zip(row.real(1)?).zip(row.real(2)?).map(
                     |((song, position), duration)| ResumePosition {
                         song,
@@ -114,8 +120,18 @@ mod tests {
                 .map(|row| row.map(|row| row.song)),
             [Some(2), Some(1), None, None]
         );
-        assert_eq!(repo.recent_resume(Some(2), 86_406.0).unwrap()[0].unwrap().song, 1);
-        assert_eq!(repo.recent_resume(None, 86_406.0).unwrap()[0].unwrap().age_days, 1);
+        assert_eq!(
+            repo.recent_resume(Some(2), 86_406.0).unwrap()[0]
+                .unwrap()
+                .song,
+            1
+        );
+        assert_eq!(
+            repo.recent_resume(None, 86_406.0).unwrap()[0]
+                .unwrap()
+                .age_days,
+            1
+        );
         repo.save_resume(
             ResumePosition {
                 song: 2,

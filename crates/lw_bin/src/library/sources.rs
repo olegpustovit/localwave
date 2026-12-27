@@ -190,7 +190,10 @@ impl LibraryWorker {
             self.repository
                 .delete_source_with_locations(&expected, &[])
                 .map_err(db)?;
-            if cfg!(debug_assertions) && self.trust_stored_availability && expected.dir_path.is_empty() {
+            if cfg!(debug_assertions)
+                && self.trust_stored_availability
+                && expected.dir_path.is_empty()
+            {
                 return Ok(()); // A reference source has no endpoint or credential.
             }
             return super::subsonic::delete_password(target.source);

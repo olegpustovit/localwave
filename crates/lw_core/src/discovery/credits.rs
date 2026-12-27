@@ -338,7 +338,10 @@ mod tests {
         ];
         let mut credits = HashMap::new();
         complete_credits(&songs, &mut credits);
-        assert_eq!(credits[&1].artists, [named("Juniper Vale & The Copper Kites")]);
+        assert_eq!(
+            credits[&1].artists,
+            [named("Juniper Vale & The Copper Kites")]
+        );
         assert_eq!(credits[&2].artists, [named("Lumen Harbor"), named("Guest")]);
         assert_eq!(credits[&2].remixers, [named("Velvet Comet")]);
         assert_eq!(credits[&3].remixers, [named("Lumen Harbor")]);

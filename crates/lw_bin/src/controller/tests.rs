@@ -56,15 +56,26 @@ fn a_sent_seek_shows_its_target_until_the_worker_has_processed_it() {
 #[test]
 fn shuffle_shows_the_released_state_before_the_worker_acknowledges_it() {
     let mut pending = Some((9, true));
-    let mut stale = Status { processed_command: 8, ..Status::default() };
+    let mut stale = Status {
+        processed_command: 8,
+        ..Status::default()
+    };
     mem_sys::local_reset();
     stale.hold_shuffle(&mut pending);
     assert!(stale.shuffled);
     assert_eq!(pending, Some((9, true)));
-    let mut confirmed = Status { processed_command: 9, shuffled: true, ..stale };
+    let mut confirmed = Status {
+        processed_command: 9,
+        shuffled: true,
+        ..stale
+    };
     confirmed.hold_shuffle(&mut pending);
     assert!(confirmed.shuffled && pending.is_none());
-    let mut returned = Status { processed_command: 10, shuffled: true, ..confirmed };
+    let mut returned = Status {
+        processed_command: 10,
+        shuffled: true,
+        ..confirmed
+    };
     let mut cancelled = Some((10, false));
     returned.hold_shuffle(&mut cancelled);
     assert!(returned.shuffled && cancelled.is_none());
@@ -223,7 +234,7 @@ pub(super) fn shared() -> Arc<Shared> {
         #[cfg(debug_assertions)]
         reference_hold_preparation: AtomicBool::new(false),
         preparation: AtomicU64::new(0),
-            browse_revision: AtomicU64::new(0),
+        browse_revision: AtomicU64::new(0),
         wake,
     })
 }
@@ -231,12 +242,28 @@ pub(super) fn shared() -> Arc<Shared> {
 fn a_superseded_browse_cannot_deliver_its_catalog() {
     let shared = shared();
     shared.browse_revision.store(2, Ordering::Relaxed);
-    let stale = Catalog { source_version: Some(1), ..Catalog::default() };
+    let stale = Catalog {
+        source_version: Some(1),
+        ..Catalog::default()
+    };
     assert!(!shared.publish_catalog_for_browse(&stale, Some(1)));
     assert!(shared.inbox.lock().unwrap().catalog.is_none());
-    let latest = Catalog { source_version: Some(2), ..Catalog::default() };
+    let latest = Catalog {
+        source_version: Some(2),
+        ..Catalog::default()
+    };
     assert!(shared.publish_catalog_for_browse(&latest, Some(2)));
-    assert_eq!(shared.inbox.lock().unwrap().catalog.as_ref().unwrap().source_version, Some(2));
+    assert_eq!(
+        shared
+            .inbox
+            .lock()
+            .unwrap()
+            .catalog
+            .as_ref()
+            .unwrap()
+            .source_version,
+        Some(2)
+    );
 }
 #[test]
 fn catalog_readiness_covers_queued_active_and_undelivered_work_without_blocking_controls() {

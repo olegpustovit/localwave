@@ -311,7 +311,9 @@ impl Status {
     /// Keep the Shuffle key's released state until the worker has processed the command.
     pub(super) fn hold_shuffle(&mut self, pending: &mut Option<(u64, bool)>) {
         match *pending {
-            Some((revision, enabled)) if self.processed_command < revision => self.shuffled = enabled,
+            Some((revision, enabled)) if self.processed_command < revision => {
+                self.shuffled = enabled
+            }
             _ => *pending = None,
         }
     }

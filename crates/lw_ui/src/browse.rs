@@ -31,8 +31,7 @@ impl Query {
             .expect("query was copied from UTF-8")
     }
     pub fn has_token(&self, token: &str) -> bool {
-        query_tokens(self.as_str())
-            .any(|(word, _)| word.eq_ignore_ascii_case(token))
+        query_tokens(self.as_str()).any(|(word, _)| word.eq_ignore_ascii_case(token))
     }
     pub fn toggle_token(&self, token: &str) -> Option<Self> {
         let remove = self.has_token(token);
@@ -143,7 +142,13 @@ pub enum FindGroup {
 }
 impl FindGroup {
     pub(crate) const ALL: [Self; 7] = [
-        Self::Artists, Self::Releases, Self::Songs, Self::Remixes, Self::Lyrics, Self::OtherSongs, Self::Lists,
+        Self::Artists,
+        Self::Releases,
+        Self::Songs,
+        Self::Remixes,
+        Self::Lyrics,
+        Self::OtherSongs,
+        Self::Lists,
     ];
     pub const fn label(self) -> &'static str {
         match self {

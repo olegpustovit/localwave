@@ -447,7 +447,10 @@ impl Worker {
                     .toast
                     .as_ref()
                     .is_some_and(|(id, _, undo)| *id == revision && *undo)
-                    && self.list_undo.as_ref().is_some_and(|undo| undo.revision == revision)
+                    && self
+                        .list_undo
+                        .as_ref()
+                        .is_some_and(|undo| undo.revision == revision)
                     && let Some(undo) = self.list_undo.take()
                 {
                     use super::worker::ListEdit;

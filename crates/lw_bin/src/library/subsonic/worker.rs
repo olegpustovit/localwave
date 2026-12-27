@@ -124,8 +124,8 @@ fn open_playback_with(
 fn load_server(source: &Source, allow_prompt: bool) -> io::Result<Server> {
     let id = server_id(source)?;
     let mut server = Server::from_source(&source.dir_path, String::new())?;
-    server.password =
-        keychain::load_with_prompt(SERVICE, &id.to_string(), allow_prompt)?.ok_or_else(|| {
+    server.password = keychain::load_with_prompt(SERVICE, &id.to_string(), allow_prompt)?
+        .ok_or_else(|| {
             io::Error::new(
                 io::ErrorKind::NotFound,
                 "Server password is missing; add the server again",
@@ -387,7 +387,8 @@ impl LibraryWorker {
         let directory = server.source_dir();
         let (source, created) = match &edit {
             Some(source) => (
-                self.repository.move_remote_source(source, &directory, now()),
+                self.repository
+                    .move_remote_source(source, &directory, now()),
                 false,
             ),
             None => self

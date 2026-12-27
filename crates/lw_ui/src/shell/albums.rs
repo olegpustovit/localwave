@@ -1287,11 +1287,9 @@ mod tests {
         ui.verify_views(false);
         state.apply(Intent::Navigate(Route::Albums));
         let draw = |ui: &mut Ui, time| {
-            crate::testing::frame(
-                ui,
-                &FrameIn::new(1440.0, 872.0).time(time),
-                &mut |ui| shell(ui, &PlayerView::default(), 0.0, &catalog, &state, &mut None),
-            )
+            crate::testing::frame(ui, &FrameIn::new(1440.0, 872.0).time(time), &mut |ui| {
+                shell(ui, &PlayerView::default(), 0.0, &catalog, &state, &mut None)
+            })
             .unwrap();
         };
         let before = CARD_BUILDS.get();

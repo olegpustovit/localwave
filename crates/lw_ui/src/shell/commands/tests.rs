@@ -169,8 +169,12 @@ fn palette_release_lead_names_the_song_count_and_links_the_credit() {
     let mut ui = crate::test_ui(Platform::Apple, Some(15), &[crate::FONT, crate::MONO]);
     ui.set_a11y(true);
     let mut catalog = crate::tests::prepared(vec![lw_core::Song {
-        id: Some(5), title: "River".into(), artist: "Example artist".into(),
-        album: "Watershed".into(), release_year: Some(2018), ..Default::default()
+        id: Some(5),
+        title: "River".into(),
+        artist: "Example artist".into(),
+        album: "Watershed".into(),
+        release_year: Some(2018),
+        ..Default::default()
     }]);
     let query = Query::new("watershed").unwrap();
     let mut reply = results(query, &[]);
@@ -183,19 +187,46 @@ fn palette_release_lead_names_the_song_count_and_links_the_credit() {
     for _ in 0..4 {
         frame(&mut ui, &catalog, &mut state, &mut time, &[]);
     }
-    let link = ui.a11y_nodes().iter().find(|node| node.is_role(Role::Link)
-        && ui.a11y_name_of(node) == "Example artist").expect("release credit is a link");
+    let link = ui
+        .a11y_nodes()
+        .iter()
+        .find(|node| node.is_role(Role::Link) && ui.a11y_name_of(node) == "Example artist")
+        .expect("release credit is a link");
     let id = link.id;
     let credit_right = link.rect.x + link.rect.w;
-    let year = ui.a11y_nodes().iter().find(|node| ui.a11y_name_of(node) == "2018").unwrap();
-    assert!(credit_right <= year.rect.x, "the year must leave room for the visible credit");
+    let year = ui
+        .a11y_nodes()
+        .iter()
+        .find(|node| ui.a11y_name_of(node) == "2018")
+        .unwrap();
+    assert!(
+        credit_right <= year.rect.x,
+        "the year must leave room for the visible credit"
+    );
     for fact in ["On the server", "1", "song"] {
-        assert!(ui.a11y_nodes().iter().any(|node| ui.a11y_name_of(node) == fact), "missing {fact}");
+        assert!(
+            ui.a11y_nodes()
+                .iter()
+                .any(|node| ui.a11y_name_of(node) == fact),
+            "missing {fact}"
+        );
     }
-    assert_eq!(ui.a11y_nodes().iter().filter(|node| ui.a11y_name_of(node) == "2018").count(), 1);
-    ui.inject_a11y(&[pxui::A11yAction { id, action_code: 1, ..Default::default() }]);
-    assert_eq!(frame(&mut ui, &catalog, &mut state, &mut time, &[]),
-        Some(Intent::SearchNavigate(Route::Artist(0))));
+    assert_eq!(
+        ui.a11y_nodes()
+            .iter()
+            .filter(|node| ui.a11y_name_of(node) == "2018")
+            .count(),
+        1
+    );
+    ui.inject_a11y(&[pxui::A11yAction {
+        id,
+        action_code: 1,
+        ..Default::default()
+    }]);
+    assert_eq!(
+        frame(&mut ui, &catalog, &mut state, &mut time, &[]),
+        Some(Intent::SearchNavigate(Route::Artist(0)))
+    );
 }
 
 #[test]
@@ -250,7 +281,11 @@ fn phone_shortcuts_use_the_available_label_width_and_share_a_key_column() {
         "Play selected song",
         "Close panels",
     ];
-    assert!(order.windows(2).all(|pair| bounds(pair[0]).y < bounds(pair[1]).y));
+    assert!(
+        order
+            .windows(2)
+            .all(|pair| bounds(pair[0]).y < bounds(pair[1]).y)
+    );
 }
 
 #[test]
@@ -709,14 +744,22 @@ fn command_palette_keyboard_selection_focus_utf8_dismissal_and_warm_frames() {
 
 #[test]
 fn expanded_versions_are_inserted_after_the_matching_work_and_playable() {
-    let mut catalog = crate::tests::prepared([
-        (11, "Original"),
-        (22, "Compilation"),
-        (33, "Another release"),
-    ].into_iter().map(|(id, album)| lw_core::Song {
-        id: Some(id), title: "One song".into(), artist: "The artist".into(), album: album.into(),
-        ..Default::default()
-    }).collect());
+    let mut catalog = crate::tests::prepared(
+        [
+            (11, "Original"),
+            (22, "Compilation"),
+            (33, "Another release"),
+        ]
+        .into_iter()
+        .map(|(id, album)| lw_core::Song {
+            id: Some(id),
+            title: "One song".into(),
+            artist: "The artist".into(),
+            album: album.into(),
+            ..Default::default()
+        })
+        .collect(),
+    );
     let query = Query::new("One song").unwrap();
     let mut ranked = results(query, &[]);
     let discovery = &mut Arc::get_mut(&mut ranked).unwrap().discovery;
@@ -783,7 +826,11 @@ fn closing_search_keeps_the_print_without_a_modal_or_editor() {
         &mut ui,
         &state,
         2.1,
-        &[Event { kind: Event::KEY_PRESSED, code: input::Key::Escape.code(), ..Default::default() }],
+        &[Event {
+            kind: Event::KEY_PRESSED,
+            code: input::Key::Escape.code(),
+            ..Default::default()
+        }],
     );
     assert_eq!(intent, Some(Intent::CloseCommands));
     assert!(

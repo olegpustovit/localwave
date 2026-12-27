@@ -169,11 +169,20 @@ impl Worker {
             let ids: Vec<_> = restored.songs.iter().filter_map(|song| song.id).collect();
             let mut session = Session::default();
             session.configure(&ids, restored.current_index.unwrap_or(0));
-            let current = restored.current_index.and_then(|index| ids.get(index).copied());
-            catalog.resumed = library.repository.recent_resume(current, now()).map_err(io::Error::other)?;
+            let current = restored
+                .current_index
+                .and_then(|index| ids.get(index).copied());
+            catalog.resumed = library
+                .repository
+                .recent_resume(current, now())
+                .map_err(io::Error::other)?;
             shared.publish_catalog(&catalog);
             let seek = if let Some(entry) = session.queue().current() {
-                library.repository.resume_position(entry.song_id).map_err(io::Error::other)?.map(|position| (entry.id, position))
+                library
+                    .repository
+                    .resume_position(entry.song_id)
+                    .map_err(io::Error::other)?
+                    .map(|position| (entry.id, position))
             } else {
                 None
             };
@@ -309,7 +318,17 @@ impl Worker {
         loop {
             let mut controls: [Option<Envelope>; 32] = std::array::from_fn(|_| None);
             let mut events = [None; 128];
-            let (ack, fault, dirty, snapshot, priority, browse, searches, retired_catalog, catalog_waiting) = {
+            let (
+                ack,
+                fault,
+                dirty,
+                snapshot,
+                priority,
+                browse,
+                searches,
+                retired_catalog,
+                catalog_waiting,
+            ) = {
                 let mut inbox = self.shared.inbox.lock().unwrap();
                 if inbox.closed {
                     return Ok(());
@@ -691,7 +710,11 @@ impl Worker {
             return Ok(true);
         }
         #[cfg(debug_assertions)]
-        if self.shared.reference_hold_preparation.load(Ordering::SeqCst) {
+        if self
+            .shared
+            .reference_hold_preparation
+            .load(Ordering::SeqCst)
+        {
             return Ok(self.controls());
         }
         let mut request = None;

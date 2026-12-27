@@ -69,10 +69,22 @@ impl ResumeHistory {
             let (start_min, start_sec, end_min, end_sec) = (at / 60, at % 60, end / 60, end % 60);
             let stopped = &mut listening.stopped;
             listening.stopped_len = match listening.age_days {
-                0 => stack_fmt(stopped, format_args!("{start_min}:{start_sec:02} of {end_min}:{end_sec:02}, today")),
-                1 => stack_fmt(stopped, format_args!("{start_min}:{start_sec:02} of {end_min}:{end_sec:02}, yesterday")),
-                days => stack_fmt(stopped, format_args!("{start_min}:{start_sec:02} of {end_min}:{end_sec:02}, {days} days ago")),
-            }.len() as u8;
+                0 => stack_fmt(
+                    stopped,
+                    format_args!("{start_min}:{start_sec:02} of {end_min}:{end_sec:02}, today"),
+                ),
+                1 => stack_fmt(
+                    stopped,
+                    format_args!("{start_min}:{start_sec:02} of {end_min}:{end_sec:02}, yesterday"),
+                ),
+                days => stack_fmt(
+                    stopped,
+                    format_args!(
+                        "{start_min}:{start_sec:02} of {end_min}:{end_sec:02}, {days} days ago"
+                    ),
+                ),
+            }
+            .len() as u8;
             recent[..=index.unwrap_or(3)].rotate_right(1);
             recent[0] = listening;
         }

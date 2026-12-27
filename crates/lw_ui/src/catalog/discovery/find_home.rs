@@ -26,16 +26,34 @@ pub struct FindCell {
 
 impl FindHome {
     pub(super) fn prepare(library: &Library, discovery: &Discovery) -> Self {
-        let mut newest: Vec<_> = discovery.releases.iter().enumerate()
-            .filter(|(_, release)| release.has_cover && !matches!(release.original_kind, ReleaseKind::Single | ReleaseKind::Part))
+        let mut newest: Vec<_> = discovery
+            .releases
+            .iter()
+            .enumerate()
+            .filter(|(_, release)| {
+                release.has_cover
+                    && !matches!(
+                        release.original_kind,
+                        ReleaseKind::Single | ReleaseKind::Part
+                    )
+            })
             .collect();
         newest.sort_by(|(a_index, a), (b_index, b)| {
-            b.added_at.unwrap_or(f64::NEG_INFINITY).total_cmp(&a.added_at.unwrap_or(f64::NEG_INFINITY))
-                .then_with(|| library.album_places[0][*b_index].cmp(&library.album_places[0][*a_index]))
+            b.added_at
+                .unwrap_or(f64::NEG_INFINITY)
+                .total_cmp(&a.added_at.unwrap_or(f64::NEG_INFINITY))
+                .then_with(|| {
+                    library.album_places[0][*b_index].cmp(&library.album_places[0][*a_index])
+                })
         });
         let mut added_artists = HashSet::new();
-        let added = newest.into_iter()
-            .filter_map(|(index, release)| added_artists.insert(*release.artists.first()?).then_some(index))
+        let added = newest
+            .into_iter()
+            .filter_map(|(index, release)| {
+                added_artists
+                    .insert(*release.artists.first()?)
+                    .then_some(index)
+            })
             .take(5)
             .collect();
         let day = std::time::SystemTime::now()
@@ -84,20 +102,29 @@ impl FindHome {
             let tags = &discovery.releases[release].genres;
             tagged += usize::from(!tags.is_empty());
             for tag in tags {
-                genres.entry(tag).or_default().insert(discovery.versions[row][0]);
+                genres
+                    .entry(tag)
+                    .or_default()
+                    .insert(discovery.versions[row][0]);
             }
         }
         let genres = if tagged > library.len() / 4 {
             let mut genres = genres.into_iter().collect::<Vec<_>>();
             genres.sort_by_key(|(_, works)| std::cmp::Reverse(works.len()));
-            genres.into_iter().take(8).filter_map(|(name, works)| {
-                if name.contains('"') { return None; }
-                Some(FindCell {
-                    query: Query::new(&format!("genre:\"{name}\""))?,
-                    name: name.to_owned(),
-                    count: works.len().to_string(),
+            genres
+                .into_iter()
+                .take(8)
+                .filter_map(|(name, works)| {
+                    if name.contains('"') {
+                        return None;
+                    }
+                    Some(FindCell {
+                        query: Query::new(&format!("genre:\"{name}\""))?,
+                        name: name.to_owned(),
+                        count: works.len().to_string(),
+                    })
                 })
-            }).collect()
+                .collect()
         } else {
             Vec::new()
         };
@@ -181,18 +208,35 @@ mod tests {
         ]
         .into_iter()
         .map(|(id, artist, album, year, created_at)| {
-            credits.insert(id, lw_core::discovery::Credits {
-                release_types: vec![ReleaseKind::Ep], ..Default::default()
-            });
+            credits.insert(
+                id,
+                lw_core::discovery::Credits {
+                    release_types: vec![ReleaseKind::Ep],
+                    ..Default::default()
+                },
+            );
             lw_core::Song {
-                id: Some(id), title: album.into(), artist: artist.into(), album_artist: artist.into(),
-                album: album.into(), release_year: Some(year), created_at,
-                cover_art_path: Some("art".into()), ..Default::default()
+                id: Some(id),
+                title: album.into(),
+                artist: artist.into(),
+                album_artist: artist.into(),
+                album: album.into(),
+                release_year: Some(year),
+                created_at,
+                cover_art_path: Some("art".into()),
+                ..Default::default()
             }
         })
         .collect();
-        let library = Library::with_discovery(songs, &[], credits, Default::default(), None, |_| (0, None));
-        let titles: Vec<_> = library.discovery.find_home.added.iter().map(|&i| library.albums[i].title.as_str()).collect();
+        let library =
+            Library::with_discovery(songs, &[], credits, Default::default(), None, |_| (0, None));
+        let titles: Vec<_> = library
+            .discovery
+            .find_home
+            .added
+            .iter()
+            .map(|&i| library.albums[i].title.as_str())
+            .collect();
         assert_eq!(titles, ["Today", "A New EP", "Another Album"]);
     }
 
@@ -223,13 +267,29 @@ mod tests {
                 histories.push((plays, None));
             }
         }
-        let credits = songs.iter().take(8).map(|song| {
-            let (kind, total) = if song.album == "Unheard" { (ReleaseKind::Album, 8) } else { (ReleaseKind::Ep, 4) };
-            (song.id.unwrap(), lw_core::discovery::Credits {
-                release_types: vec![kind], release_track_count: Some(total), ..Default::default()
+        let credits = songs
+            .iter()
+            .take(8)
+            .map(|song| {
+                let (kind, total) = if song.album == "Unheard" {
+                    (ReleaseKind::Album, 8)
+                } else {
+                    (ReleaseKind::Ep, 4)
+                };
+                (
+                    song.id.unwrap(),
+                    lw_core::discovery::Credits {
+                        release_types: vec![kind],
+                        release_track_count: Some(total),
+                        ..Default::default()
+                    },
+                )
             })
-        }).collect();
-        let library = Library::with_discovery(songs, &[], credits, Default::default(), None, |id| histories[id as usize - 1]);
+            .collect();
+        let library =
+            Library::with_discovery(songs, &[], credits, Default::default(), None, |id| {
+                histories[id as usize - 1]
+            });
         assert_eq!(library.discovery.play_counts[15], 1);
         assert_eq!(library.discovery.artists[1].plays, 80);
         let home = &library.discovery.find_home;

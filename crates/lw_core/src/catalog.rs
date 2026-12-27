@@ -452,7 +452,12 @@ impl LibraryRepository {
     }
 
     /// Points a saved server at another address or username; the next sync reads its whole catalog.
-    pub fn move_remote_source(&mut self, source: &Source, directory: &str, now: f64) -> Result<Source> {
+    pub fn move_remote_source(
+        &mut self,
+        source: &Source,
+        directory: &str,
+        now: f64,
+    ) -> Result<Source> {
         let id = required(source.id)?;
         if !now.is_finite() {
             return Err(Error::invalid("Invalid server edit time"));

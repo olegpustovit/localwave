@@ -44,7 +44,10 @@ impl ShellState {
             if self.route != Route::Find {
                 return None;
             }
-            (self.find_view(catalog)?.find.as_ref()?.actions.as_ref(), self.query)
+            (
+                self.find_view(catalog)?.find.as_ref()?.actions.as_ref(),
+                self.query,
+            )
         };
         let action = items.iter().find(|item| item.key == key)?.action;
         let intent = match action {
@@ -332,8 +335,14 @@ pub(crate) fn row_body(ui: &mut Ui, c: &pxui::bodies::PickerConfig) {
         let ink = ui.view_of("result-ink", &crate::motion::always(), |ui| {
             row_ink(ui, c, width, wide, art, top);
         });
-        ui.set_node_layout(&ink, &Node::row().w(Size::Grow).h(Size::Grow)
-            .gap(if top { 16.0 } else { 12.0 }).align(Align::Center));
+        ui.set_node_layout(
+            &ink,
+            &Node::row()
+                .w(Size::Grow)
+                .h(Size::Grow)
+                .gap(if top { 16.0 } else { 12.0 })
+                .align(Align::Center),
+        );
         if PICKER_FRESH.get() & (1u64 << c.index.min(63)) != 0 {
             fade_reply(ui, &ink);
         }
@@ -343,8 +352,12 @@ pub(crate) fn row_body(ui: &mut Ui, c: &pxui::bodies::PickerConfig) {
 }
 
 fn row_ink(
-    ui: &mut Ui, c: &pxui::bodies::PickerConfig, width: f32, wide: f32,
-    art: Option<PickArt>, top: bool,
+    ui: &mut Ui,
+    c: &pxui::bodies::PickerConfig,
+    width: f32,
+    wide: f32,
+    art: Option<PickArt>,
+    top: bool,
 ) {
     let listening = columns::listening(c.index as usize);
     let side = if top { 64.0 } else { 28.0 };
@@ -381,7 +394,9 @@ fn row_ink(
         ui.node("row-inset", Node::DEFAULT.w_px(28.0));
     } else if matches!(art, Some(PickArt::Draw(SHUFFLE_DRAW))) {
         let icon = ui.node("shuffle-icon", Node::DEFAULT.w_px(16.0).h_px(16.0));
-        ui.canvas(&icon, |paint, rect| crate::icons::shuffle(paint, rect, Rgba::token(SECONDARY)));
+        ui.canvas(&icon, |paint, rect| {
+            crate::icons::shuffle(paint, rect, Rgba::token(SECONDARY))
+        });
     } else if let Some(pxui::PickArt::Draw(word)) = art
         && let Some(&kind) = ICONS.get((word & !TOP_DRAW) as usize)
     {
@@ -470,7 +485,9 @@ fn row_ink(
                 ui.row(
                     Node::row().w(Size::Grow).gap(4.0).align(Align::Center),
                     |ui| {
-                        if let Some(availability) = columns::listening_availability(c.index as usize) {
+                        if let Some(availability) =
+                            columns::listening_availability(c.index as usize)
+                        {
                             super::find::location_mark(ui, Some(availability));
                         }
                         ui.label(hint, BODY_DIM.lines(1).ellipsis());
@@ -493,14 +510,21 @@ fn row_ink(
         ui.column(Node::column().w(Size::Grow).h(Size::Fit), |ui| {
             columns::progress(ui, position)
         });
-        ui.row(Node::row().w_px(72.0).h(Size::Fit).align(Align::Center).justify(Justify::SpaceBetween), |ui| {
-            if let Some(availability) = columns::listening_availability(c.index as usize) {
-                super::find::location_mark(ui, Some(availability));
-            } else {
-                ui.node("location-space", Node::DEFAULT.w_px(7.0));
-            }
-            ui.label(position.remaining(), MONO_DIM);
-        });
+        ui.row(
+            Node::row()
+                .w_px(72.0)
+                .h(Size::Fit)
+                .align(Align::Center)
+                .justify(Justify::SpaceBetween),
+            |ui| {
+                if let Some(availability) = columns::listening_availability(c.index as usize) {
+                    super::find::location_mark(ui, Some(availability));
+                } else {
+                    ui.node("location-space", Node::DEFAULT.w_px(7.0));
+                }
+                ui.label(position.remaining(), MONO_DIM);
+            },
+        );
     } else {
         title = columns::row(
             ui,
@@ -512,7 +536,11 @@ fn row_ink(
             wide,
         );
         if title.is_none() {
-            let style = if art == Some(PickArt::Draw(GROUP_DRAW)) { BODY_DIM } else { BODY_INK };
+            let style = if art == Some(PickArt::Draw(GROUP_DRAW)) {
+                BODY_DIM
+            } else {
+                BODY_INK
+            };
             title = Some(ui.label(label, style.grow()));
             if !hint.is_empty() {
                 ui.label(hint, BODY_DIM.grow());
@@ -951,7 +979,10 @@ pub(super) fn palette_view(
                                     let song = catalog.row(row);
                                     (
                                         song.title,
-                                        catalog.song_credit_lines.get(row).map_or(song.artist, |credit| credit.credit()),
+                                        catalog
+                                            .song_credit_lines
+                                            .get(row)
+                                            .map_or(song.artist, |credit| credit.credit()),
                                         Icon::Chevron,
                                     )
                                 }
@@ -964,7 +995,11 @@ pub(super) fn palette_view(
                                     (if genres { "Genres" } else { "Decades" }, "", Icon::Rows)
                                 }
                                 PaletteEntry::Group(group) => (
-                                    state.command_results(catalog).map_or("Show all", |results| &results.discovery.group_more[group as usize]),
+                                    state
+                                        .command_results(catalog)
+                                        .map_or("Show all", |results| {
+                                            &results.discovery.group_more[group as usize]
+                                        }),
                                     "",
                                     Icon::Rows,
                                 ),
@@ -1137,7 +1172,9 @@ pub(super) fn palette_view(
                 *intent = Some(
                     if more
                         && let Some(song) = match entry {
-                            PaletteEntry::Hit(hit, _) => Hit::from(catalog, hit).and_then(|hit| hit.song),
+                            PaletteEntry::Hit(hit, _) => {
+                                Hit::from(catalog, hit).and_then(|hit| hit.song)
+                            }
                             PaletteEntry::Continue(_, row) => Some(row),
                             _ => None,
                         }
@@ -1341,21 +1378,26 @@ pub(super) fn palette_view(
                         .command_results(catalog)
                         .map_or("", |results| results.result_count.as_str())
                 };
-                ui.row(Node::row().w(Size::Grow).gap(4.0).align(Align::Center), |ui| {
-                    if state.command_query.as_str().trim().is_empty() {
-                        ui.label(&catalog.song_count, FOOTNOTE);
-                        ui.label("songs", FOOTNOTE);
-                    } else {
-                        ui.label(status, FOOTNOTE);
-                    }
-                    if let Some((_, list)) = picker_parts {
-                        let rect = ui.rect(&list);
-                        let tail = PICKER_TAIL.get().map(|tail| ui.rect(&tail));
-                        if !entries.is_empty() && tail.is_none_or(|tail| tail.y + tail.h > rect.y + rect.h + 1.0) {
-                            ui.label("· more below", FOOTNOTE);
+                ui.row(
+                    Node::row().w(Size::Grow).gap(4.0).align(Align::Center),
+                    |ui| {
+                        if state.command_query.as_str().trim().is_empty() {
+                            ui.label(&catalog.song_count, FOOTNOTE);
+                            ui.label("songs", FOOTNOTE);
+                        } else {
+                            ui.label(status, FOOTNOTE);
                         }
-                    }
-                });
+                        if let Some((_, list)) = picker_parts {
+                            let rect = ui.rect(&list);
+                            let tail = PICKER_TAIL.get().map(|tail| ui.rect(&tail));
+                            if !entries.is_empty()
+                                && tail.is_none_or(|tail| tail.y + tail.h > rect.y + rect.h + 1.0)
+                            {
+                                ui.label("· more below", FOOTNOTE);
+                            }
+                        }
+                    },
+                );
                 if let Some((entry, _)) = entries.get(current).copied().flatten() {
                     let verb = match entry {
                         PaletteEntry::Hit(SearchHit::Song(_) | SearchHit::Lyrics { .. }, _)
@@ -1407,14 +1449,13 @@ pub(super) fn palette_view(
         ui.style(&modal.handle, &BARE, State::default());
         let pose = opening.map_or(crate::motion::Pose::REST, |opening| opening.paper());
         #[cfg(debug_assertions)]
-        crate::motion::name_reference_transform("plate", &modal.handle, crate::motion::Pose { x: 0.0, ..pose });
+        crate::motion::name_reference_transform(
+            "plate",
+            &modal.handle,
+            crate::motion::Pose { x: 0.0, ..pose },
+        );
         ui.canvas(&modal.handle, move |paint, rect| {
-            let paper = Rect::new(
-                rect.x,
-                rect.y + pose.y,
-                rect.w * pose.sx,
-                rect.h * pose.sy,
-            );
+            let paper = Rect::new(rect.x, rect.y + pose.y, rect.w * pose.sx, rect.h * pose.sy);
             paint.fill(paper, Fill::new(Rgba::token(PAPER)));
             if let Some(opening) = opening {
                 let tint = opening.tint();

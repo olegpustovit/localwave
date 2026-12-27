@@ -238,9 +238,17 @@ impl ArtistViews<'_> {
         let collaborations = self.collaborations(artist, history_rows.iter().copied());
         let mut search_lead_facts = String::from("Artist");
         use std::fmt::Write;
-        for (total, one, plural) in [(own.len(), "release", "releases"), (top.len(), "song", "songs"), (remixes_by.len(), "remix", "remixes")] {
+        for (total, one, plural) in [
+            (own.len(), "release", "releases"),
+            (top.len(), "song", "songs"),
+            (remixes_by.len(), "remix", "remixes"),
+        ] {
             if total != 0 {
-                let _ = write!(search_lead_facts, " · {total} {}", if total == 1 { one } else { plural });
+                let _ = write!(
+                    search_lead_facts,
+                    " · {total} {}",
+                    if total == 1 { one } else { plural }
+                );
             }
         }
         let search_remixes_title = if remixes_by.is_empty() {

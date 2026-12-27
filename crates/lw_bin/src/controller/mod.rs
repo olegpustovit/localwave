@@ -172,7 +172,9 @@ impl Controller {
     }
     #[cfg(debug_assertions)]
     pub fn hold_reference_preparation(&self) {
-        self.shared.reference_hold_preparation.store(true, Ordering::SeqCst);
+        self.shared
+            .reference_hold_preparation
+            .store(true, Ordering::SeqCst);
     }
     pub fn catalog(&self) -> &lw_ui::catalog::Catalog {
         &self.catalog
@@ -186,7 +188,11 @@ impl Controller {
     }
 
     pub fn save_recent_searches(&mut self, searches: RecentSearches, clear: bool) {
-        self.shared.inbox.lock().unwrap().record_searches(searches, clear);
+        self.shared
+            .inbox
+            .lock()
+            .unwrap()
+            .record_searches(searches, clear);
         self.shared.changed.notify_one();
     }
 
@@ -434,7 +440,8 @@ impl Controller {
         if let Some(mut status) = poll.status {
             status.hold_seek(&mut self.seek);
             status.hold_shuffle(&mut self.shuffle);
-            status_changed = status.shown() != self.status.shown() || status.shuffled != self.status.shuffled;
+            status_changed =
+                status.shown() != self.status.shown() || status.shuffled != self.status.shuffled;
             self.status = status;
         }
         if self.feedback.pending() {

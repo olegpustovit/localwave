@@ -120,7 +120,8 @@ impl Preferences {
         self.saved()
     }
     pub fn load_searches<'a>(&self, buffer: &'a mut [u8]) -> &'a [u8] {
-        let len = unsafe { lw_preferences_load_searches(self.raw(), buffer.as_mut_ptr(), buffer.len()) };
+        let len =
+            unsafe { lw_preferences_load_searches(self.raw(), buffer.as_mut_ptr(), buffer.len()) };
         buffer.get(..len).unwrap_or_default()
     }
     pub fn save_searches(&self, data: &[u8]) -> io::Result<()> {
