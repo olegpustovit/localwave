@@ -124,11 +124,15 @@ class Desktop:
         until(f"“{label}” on screen", lambda: self.find(label))
 
     def press(self, label, inside=None):
-        until(f"press “{label}”", lambda: self.act(self.find(label, inside)))
+        def press_action():
+            start = [self.find(inside)] if inside else []
+            return all(start) and any(self.act(path) for name, path in self.nodes(*start) if name == label)
+        until(f"press “{label}”", press_action)
 
     def act(self, path):
         try:
-            return path and self.call(self.tree, path, "org.a11y.atspi.Action", "DoAction", "(i)", 0)[0]
+            action = "org.a11y.atspi.Action"
+            return self.get(self.tree, path, action, "NActions") and self.call(self.tree, path, action, "DoAction", "(i)", 0)[0]
         except GLib.Error:
             return False
 
@@ -158,8 +162,7 @@ class Desktop:
         self.window("w.closeWindow();")
         assert self.app.wait(10) == 0, f"exit code {self.app.returncode}"
 
-    def light(self, name):
-        """Whether the middle of the screen, inside the window, is paper rather than ink. --shots keeps the picture."""
+    def screenshot(self, name):
         read, write = os.pipe()
         chunks = []
         reader = threading.Thread(target=lambda: chunks.extend(iter(lambda: os.read(read, 1 << 20), b"")))
@@ -176,8 +179,23 @@ class Desktop:
             size = f"{reply['stride'] // 4}x{reply['height']}"
             subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "bgr0", "-s", size, "-i", "-",
                             "-frames:v", "1", self.shots / f"{name}.png"], input=pixels, check=True)
-        middle = pixels[reply["height"] // 2 * reply["stride"] + reply["stride"] // 2 :][:400]
+        return pixels, reply["stride"], reply["height"]
+
+    def light(self, name):
+        pixels, stride, height = self.screenshot(name)
+        middle = pixels[height // 2 * stride + stride // 2 :][:400]
         return sum(middle) / len(middle) > 128
+
+    def welcome_painted(self):
+        # Sample the center of the client area, clear of KWin decorations and the desktop.
+        pixels, stride, height = self.screenshot("start")
+        ink = paper = total = 0
+        for y in range(height // 4, height * 3 // 4, 2):
+            row = pixels[y * stride + stride * 3 // 8 : y * stride + stride * 5 // 8 : 4]
+            ink += sum(value < 96 for value in row)
+            paper += sum(value > 180 for value in row)
+            total += len(row)
+        return ink > 500 and paper > total * 0.8
 
 
 def check(desktop):
@@ -185,7 +203,8 @@ def check(desktop):
     playing = lambda title: lambda: desktop.state("PlaybackStatus") == "Playing" and desktop.title() == title
 
     desktop.start()
-    until("the first screen", lambda: desktop.light("start"))
+    until("Welcome ink paints without input", desktop.welcome_painted)
+    step("Welcome paints on a fresh startup without input")
     desktop.press("Choose a folder")
     for kind in FORMATS:
         desktop.shows(f"Tone {kind}")

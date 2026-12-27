@@ -3861,11 +3861,26 @@ fn removing_queue_row_retires_its_actions_and_slides_the_next_occurrence() {
                     .any(|node| ui.a11y_name_of(node) == "Song 2"
                         && node.is_role(pxui::ui::Role::Button))
             );
-            let was = ui.draw_revision();
-            // PXUI advances the row transforms without running another UI build.
-            ui.step(1.2);
-            let motion = ui.draw_revision() != was;
-            assert_eq!(motion, !reduced, "{width} pt, reduced motion {reduced}");
+            let row_y = |ui: &Ui| {
+                let button = ui.a11y_nodes().iter().find(|node| {
+                    node.is_role(pxui::Role::Button) && ui.a11y_name_of(node) == "Song 3"
+                }).unwrap();
+                let base = ui.a11y_nodes().iter().find(|node| {
+                    !node.is_role(pxui::Role::Button) && ui.a11y_name_of(node) == "Song 3"
+                }).unwrap();
+                button.rect.y - base.rect.y
+            };
+            let was = row_y(&ui);
+            build(1.2, &mut ui, &after);
+            let moved = row_y(&ui);
+            build(2.0, &mut ui, &after);
+            let settled = row_y(&ui);
+            if reduced {
+                assert_eq!((was, moved), (settled, settled), "{width} pt");
+            } else {
+                assert!(was > moved && moved > settled, "{width} pt: {was}, {moved}, {settled}");
+            }
+            assert_eq!(ui.repaint_at(), None, "{width} pt, reduced motion {reduced}");
         }
     }
 }
