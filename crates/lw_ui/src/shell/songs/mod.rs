@@ -412,10 +412,8 @@ pub(super) fn table(
     // Swift shows no empty text for Find results; an empty query gets its hint instead.
     let hint = find && state.query.as_str().trim().is_empty();
     let placeholder = collection.rows.is_empty() && (!find || hint);
-    if find {
-        if !index {
-            header_view(ui, catalog, state, width, intent);
-        }
+    if find && !index {
+        header_view(ui, catalog, state, width, intent);
     }
     let scope = ui.node(
         "song-results-scope",

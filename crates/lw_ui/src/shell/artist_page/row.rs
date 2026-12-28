@@ -128,7 +128,7 @@ impl<'a> Words<'a> {
             // a guest the credits do not know as an artist
             let guests = title::split(cx.catalog.row(row).title).guests;
             let known = |&artist: &usize| title::has(guests, name(cx.catalog, artist));
-            if !guests.is_empty() && !credits.artists.iter().any(|artist| known(artist)) {
+            if !guests.is_empty() && !credits.artists.iter().any(known) {
                 self.put(space, None, false);
                 self.put("with ", None, false);
                 self.put(guests, None, false);

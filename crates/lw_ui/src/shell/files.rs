@@ -429,7 +429,7 @@ pub(super) fn row_body(ui: &mut Ui, c: &pxui::bodies::TableRowConfig) {
                 ui.node("line", Node::row().w_px(width).h_px(1.0).look(LINE_FILL));
             });
             ui.set_node_layout(&line, &Node::column().w_px(width).h_px(1.0).at(0.0, 37.0));
-            enter.part(ui, &line, 5 + c.index as usize, (32.0, 0.0));
+            enter.part(ui, &line, 5 + c.index, (32.0, 0.0));
         });
     }
 }
@@ -2925,8 +2925,10 @@ mod tests {
     fn folder_at_1024_keeps_toolbar_and_name_column_readable() {
         let mut ui = crate::test_ui(Platform::Apple, Some(15), &[crate::FONT, crate::MONO]);
         ui.set_a11y(true);
-        let mut state = ShellState::default();
-        state.panel_visible = true;
+        let mut state = ShellState {
+            panel_visible: true,
+            ..Default::default()
+        };
         state.apply(Intent::Navigate(Route::Files));
         let files = Snapshot {
             account: Some(1),

@@ -476,8 +476,10 @@ mod tests {
                 })
                 .collect(),
         );
-        let mut state = ShellState::default();
-        state.panel_visible = true;
+        let mut state = ShellState {
+            panel_visible: true,
+            ..Default::default()
+        };
         state.apply(Intent::Navigate(Route::Album(0)));
         let player = PlayerView::default();
         let mut ui = crate::test_ui(Platform::Apple, Some(15), &[crate::FONT, crate::MONO]);

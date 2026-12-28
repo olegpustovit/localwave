@@ -37,6 +37,8 @@ pub enum NowTab {
     Info,
 }
 
+// Boxing a query would allocate on a keystroke.
+#[allow(clippy::large_enum_variant)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LyricsAction {
     Panel(NowTab),

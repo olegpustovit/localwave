@@ -401,269 +401,6 @@ fn remember_group(ui: &mut Ui, state: &ShellState, index: usize, group: Handle) 
     state.side_groups.set(groups);
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn folders_overview_marks_its_only_source_current() {
-        let mut catalog = crate::tests::prepared(Vec::new());
-        std::sync::Arc::get_mut(&mut catalog.library)
-            .unwrap()
-            .source_rows
-            .push(crate::catalog::SourceRow {
-                root: 1,
-                location: crate::files::Location {
-                    source: 1,
-                    ..Default::default()
-                },
-                name: "Music server".into(),
-                count: "0".into(),
-                reconnect: false,
-            });
-        let mut state = ShellState::default();
-        state.apply(Intent::Navigate(Route::Files));
-        let mut ui = crate::test_ui(pxui::Platform::Apple, Some(15), &[crate::FONT, crate::MONO]);
-        ui.set_a11y(true);
-        let draw = |ui: &mut Ui, catalog: &Catalog| {
-            crate::testing::frame(ui, &pxui::FrameIn::new(1440.0, 900.0), &mut |ui| {
-                shelf(
-                    ui,
-                    catalog,
-                    &state,
-                    796.0,
-                    &PlayerView::default(),
-                    &mut None,
-                );
-            })
-            .unwrap();
-            let source = ui
-                .a11y_nodes()
-                .iter()
-                .find(|node| node.is_role(Role::Button) && ui.a11y_name_of(node) == "Music server")
-                .unwrap();
-            source.states & pxui::A11yStates::SELECTED.bits() != 0
-        };
-        assert!(draw(&mut ui, &catalog));
-        let mut other = catalog.source_rows[0].clone();
-        other.root = 2;
-        other.location.source = 2;
-        other.name = "Other source".into();
-        std::sync::Arc::get_mut(&mut catalog.library)
-            .unwrap()
-            .source_rows
-            .push(other);
-        assert!(!draw(&mut ui, &catalog));
-    }
-
-    #[test]
-    fn accepted_toggle_moves_at_release_and_survives_an_older_acknowledgment() {
-        let state = ShellState::default();
-        let mut ui = crate::test_ui(pxui::Platform::Apple, Some(15), &[crate::FONT, crate::MONO]);
-        let draw = |ui: &mut Ui, time, saved_open| {
-            let mut shown = None;
-            crate::testing::frame(
-                ui,
-                &pxui::FrameIn::new(1440.0, 900.0).time(time),
-                &mut |ui| {
-                    let open = state
-                        .sidebar_pending
-                        .get()
-                        .map_or(saved_open, |(_, hidden)| !hidden);
-                    shown = Some(progress(ui, &state, false, open));
-                },
-            )
-            .unwrap();
-            shown.unwrap()
-        };
-        assert_eq!(draw(&mut ui, 0.9, true), 1.0);
-        state.preview_sidebar(11, 1.0, false);
-        let at_sixty = draw(&mut ui, 1.06, true);
-        let want = 1.0 - crate::motion::TOW.quicker(0.8).progress(0.06, 0.0);
-        assert!((at_sixty - want).abs() < 0.001);
-        state.preview_sidebar(12, 1.06, false);
-        state.confirm_sidebar(11);
-        assert_eq!(state.sidebar_pending.get(), Some((12, false)));
-        assert!((draw(&mut ui, 1.06, false) - at_sixty).abs() < 0.001);
-        state.confirm_sidebar(12);
-        assert_eq!(draw(&mut ui, 2.0, true), 1.0);
-    }
-
-    #[test]
-    fn resting_sidebar_list_rows_recolor_and_keep_their_selection_targets() {
-        let title = "A long playlist name with plenty of text";
-        let mut catalog = crate::tests::prepared(vec![lw_core::Song {
-            id: Some(1),
-            title: "A track".into(),
-            ..Default::default()
-        }]);
-        catalog.add_collection(
-            title,
-            vec![0],
-            PlaybackContext::Playlist {
-                id: 1,
-                name: title.into(),
-            },
-        );
-        let library = std::sync::Arc::make_mut(&mut catalog.library);
-        library.offline_usage = "2.5 / 8 GB".into();
-        library.offline_fraction = 0.3125;
-        let state = ShellState::default();
-        let player = PlayerView::default();
-        let mut ui = crate::test_ui(pxui::Platform::Apple, Some(15), &[crate::FONT, crate::MONO]);
-        ui.set_a11y(true);
-        ui.verify_views(false);
-        let theme = |dark| {
-            let mut theme =
-                pxui::ThemeHandle::parse(if dark { crate::DARK } else { crate::LIGHT }).unwrap();
-            crate::apply_palette(&mut theme, dark);
-            theme.animate_swap(false);
-            theme
-        };
-        let (light, dark) = (theme(false), theme(true));
-        let draw = |ui: &mut Ui, appearance, height| {
-            let mut intent = None;
-            crate::testing::frame(
-                ui,
-                &pxui::FrameIn::new(1440.0, height)
-                    .appearance(appearance)
-                    .scale(2.0),
-                &mut |ui| {
-                    shelf(ui, &catalog, &state, height - 104.0, &player, &mut intent);
-                },
-            )
-            .unwrap();
-            intent
-        };
-        let find = |ui: &Ui| {
-            *ui.a11y_nodes()
-                .iter()
-                .find(|node| node.is_role(Role::ListItem) && ui.a11y_name_of(node) == title)
-                .unwrap()
-        };
-        let snapshot = |ui: &Ui| {
-            ui.layers()
-                .flat_map(|layer| layer.instances.iter())
-                .filter(|instance| **instance != pxui::draw::Instance::DEFAULT)
-                .copied()
-                .collect::<Vec<_>>()
-        };
-        ui.set_theme(&light).unwrap();
-        draw(&mut ui, pxui::Appearance::Light, 900.0);
-        assert!(ui.rebuilt_named("row") > 0);
-        for _ in 0..2 {
-            draw(&mut ui, pxui::Appearance::Light, 900.0);
-        }
-        let row = find(&ui);
-        let sources = pxui::testing::find(&ui, Role::Label, "Sources").unwrap();
-        let add = pxui::testing::find(&ui, Role::Button, "Add music or server").unwrap();
-        assert!((add.y - sources.y - (GROUP_HEIGHT + 2.0 - 16.0)).abs() < 0.001);
-        let meter = pxui::testing::find(&ui, Role::Progress, "Offline space").unwrap();
-        let lists = pxui::testing::find(&ui, Role::List, "Lists").unwrap();
-        let expected_y = lists.y + 34.0 * (catalog.collections.len() - 1) as f32;
-        assert!((row.rect.y - expected_y).abs() < 0.001);
-        for (theme, appearance) in [
-            (&dark, pxui::Appearance::Dark),
-            (&light, pxui::Appearance::Light),
-        ] {
-            ui.set_theme(theme).unwrap();
-            draw(&mut ui, appearance, 900.0);
-            assert_eq!(ui.rebuilt_named("row"), 0, "{appearance:?}");
-            for view in [
-                "library-group",
-                "sources-heading",
-                "lists-heading",
-                "sidebar-footer",
-            ] {
-                assert_eq!(ui.rebuilt_named(view), 0, "{view} {appearance:?}");
-            }
-            assert_eq!(find(&ui).rect, row.rect);
-            assert_eq!(
-                pxui::testing::find(&ui, Role::Progress, "Offline space"),
-                Some(meter)
-            );
-            assert_eq!(find(&ui).id, row.id);
-            let kept = snapshot(&ui);
-            ui.verify_views(true);
-            draw(&mut ui, appearance, 900.0);
-            assert!(kept == snapshot(&ui), "recolor must match a fresh build");
-            ui.verify_views(false);
-        }
-        for height in [888.0, 876.0, 900.0] {
-            draw(&mut ui, pxui::Appearance::Light, height);
-            assert_eq!(ui.rebuilt_named("row"), 0, "{height}");
-            // The virtual viewport changes height while rows that still fit keep their positions.
-            let resized = pxui::testing::find(&ui, Role::List, "Lists").unwrap();
-            assert!((resized.h - (lists.h + height - 900.0)).abs() < 0.001);
-            assert_eq!(find(&ui).rect, row.rect);
-        }
-        let fitted_height = 600.0;
-        assert!(row_fit(fitted_height - 104.0, row_count(&catalog)) < 1.0);
-        draw(&mut ui, pxui::Appearance::Light, fitted_height);
-        assert!(ui.rebuilt_named("row") > 0);
-        draw(&mut ui, pxui::Appearance::Light, 900.0);
-        assert_eq!(find(&ui).rect, row.rect);
-        ui.inject_a11y(&[pxui::A11yAction {
-            id: row.id,
-            action_code: 1,
-            ..Default::default()
-        }]);
-        assert_eq!(
-            draw(&mut ui, pxui::Appearance::Light, 900.0),
-            Some(Intent::Navigate(Route::Collection(
-                catalog.collections.len() - 1
-            )))
-        );
-    }
-
-    #[test]
-    fn shelf_groups_arrive_in_order_and_keep_their_resting_spacing() {
-        let state = ShellState::default();
-        let catalog = Catalog::default();
-        let mut ui = crate::test_ui(pxui::Platform::Apple, Some(15), &[crate::FONT, crate::MONO]);
-        ui.set_a11y(true);
-        let draw = |ui: &mut Ui, time, open| {
-            crate::testing::frame(
-                ui,
-                &pxui::FrameIn::new(1440.0, 900.0).time(time),
-                &mut |ui| {
-                    progress(ui, &state, false, open);
-                    ui.column(Node::column().w_px(500.0).h_px(796.0).pad_x(100.0), |ui| {
-                        shelf(
-                            ui,
-                            &catalog,
-                            &state,
-                            796.0,
-                            &PlayerView::default(),
-                            &mut None,
-                        );
-                    });
-                },
-            )
-            .unwrap();
-        };
-        let read = |ui: &Ui| {
-            [
-                pxui::testing::find(ui, Role::Button, "Search").unwrap(),
-                pxui::testing::find(ui, Role::ListItem, "Albums").unwrap(),
-            ]
-        };
-        draw(&mut ui, 1.0, false);
-        draw(&mut ui, 1.01, false);
-        let [search, albums] = read(&ui);
-        assert!((albums.y - search.y - (34.0 + SEARCH_GAP + GROUP_HEIGHT + 2.0)).abs() < 0.1);
-        draw(&mut ui, 2.0, true);
-        draw(&mut ui, 2.12, true);
-        let [new_search, new_albums] = read(&ui);
-        assert!(
-            new_albums.x - albums.x < new_search.x - search.x,
-            "Search {search:?} → {new_search:?}; Albums {albums:?} → {new_albums:?}"
-        );
-        draw(&mut ui, 2.7, true);
-        assert_eq!(read(&ui), [search, albums]);
-    }
-}
-
 /// The sidebar at Swift's fit `factor` (`row_fit`) of its 32-point rows and 34-point Search.
 fn sidebar(
     ui: &mut Ui,
@@ -1183,3 +920,266 @@ const SHORTCUTS: pxui::Button = pxui::Button::DEFAULT
     .align(Justify::Start)
     .gap(5.0)
     .look(&BARE);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn folders_overview_marks_its_only_source_current() {
+        let mut catalog = crate::tests::prepared(Vec::new());
+        std::sync::Arc::get_mut(&mut catalog.library)
+            .unwrap()
+            .source_rows
+            .push(crate::catalog::SourceRow {
+                root: 1,
+                location: crate::files::Location {
+                    source: 1,
+                    ..Default::default()
+                },
+                name: "Music server".into(),
+                count: "0".into(),
+                reconnect: false,
+            });
+        let mut state = ShellState::default();
+        state.apply(Intent::Navigate(Route::Files));
+        let mut ui = crate::test_ui(pxui::Platform::Apple, Some(15), &[crate::FONT, crate::MONO]);
+        ui.set_a11y(true);
+        let draw = |ui: &mut Ui, catalog: &Catalog| {
+            crate::testing::frame(ui, &pxui::FrameIn::new(1440.0, 900.0), &mut |ui| {
+                shelf(
+                    ui,
+                    catalog,
+                    &state,
+                    796.0,
+                    &PlayerView::default(),
+                    &mut None,
+                );
+            })
+            .unwrap();
+            let source = ui
+                .a11y_nodes()
+                .iter()
+                .find(|node| node.is_role(Role::Button) && ui.a11y_name_of(node) == "Music server")
+                .unwrap();
+            source.states & pxui::A11yStates::SELECTED.bits() != 0
+        };
+        assert!(draw(&mut ui, &catalog));
+        let mut other = catalog.source_rows[0].clone();
+        other.root = 2;
+        other.location.source = 2;
+        other.name = "Other source".into();
+        std::sync::Arc::get_mut(&mut catalog.library)
+            .unwrap()
+            .source_rows
+            .push(other);
+        assert!(!draw(&mut ui, &catalog));
+    }
+
+    #[test]
+    fn accepted_toggle_moves_at_release_and_survives_an_older_acknowledgment() {
+        let state = ShellState::default();
+        let mut ui = crate::test_ui(pxui::Platform::Apple, Some(15), &[crate::FONT, crate::MONO]);
+        let draw = |ui: &mut Ui, time, saved_open| {
+            let mut shown = None;
+            crate::testing::frame(
+                ui,
+                &pxui::FrameIn::new(1440.0, 900.0).time(time),
+                &mut |ui| {
+                    let open = state
+                        .sidebar_pending
+                        .get()
+                        .map_or(saved_open, |(_, hidden)| !hidden);
+                    shown = Some(progress(ui, &state, false, open));
+                },
+            )
+            .unwrap();
+            shown.unwrap()
+        };
+        assert_eq!(draw(&mut ui, 0.9, true), 1.0);
+        state.preview_sidebar(11, 1.0, false);
+        let at_sixty = draw(&mut ui, 1.06, true);
+        let want = 1.0 - crate::motion::TOW.quicker(0.8).progress(0.06, 0.0);
+        assert!((at_sixty - want).abs() < 0.001);
+        state.preview_sidebar(12, 1.06, false);
+        state.confirm_sidebar(11);
+        assert_eq!(state.sidebar_pending.get(), Some((12, false)));
+        assert!((draw(&mut ui, 1.06, false) - at_sixty).abs() < 0.001);
+        state.confirm_sidebar(12);
+        assert_eq!(draw(&mut ui, 2.0, true), 1.0);
+    }
+
+    #[test]
+    fn resting_sidebar_list_rows_recolor_and_keep_their_selection_targets() {
+        let title = "A long playlist name with plenty of text";
+        let mut catalog = crate::tests::prepared(vec![lw_core::Song {
+            id: Some(1),
+            title: "A track".into(),
+            ..Default::default()
+        }]);
+        catalog.add_collection(
+            title,
+            vec![0],
+            PlaybackContext::Playlist {
+                id: 1,
+                name: title.into(),
+            },
+        );
+        let library = std::sync::Arc::make_mut(&mut catalog.library);
+        library.offline_usage = "2.5 / 8 GB".into();
+        library.offline_fraction = 0.3125;
+        let state = ShellState::default();
+        let player = PlayerView::default();
+        let mut ui = crate::test_ui(pxui::Platform::Apple, Some(15), &[crate::FONT, crate::MONO]);
+        ui.set_a11y(true);
+        ui.verify_views(false);
+        let theme = |dark| {
+            let mut theme =
+                pxui::ThemeHandle::parse(if dark { crate::DARK } else { crate::LIGHT }).unwrap();
+            crate::apply_palette(&mut theme, dark);
+            theme.animate_swap(false);
+            theme
+        };
+        let (light, dark) = (theme(false), theme(true));
+        let draw = |ui: &mut Ui, appearance, height| {
+            let mut intent = None;
+            crate::testing::frame(
+                ui,
+                &pxui::FrameIn::new(1440.0, height)
+                    .appearance(appearance)
+                    .scale(2.0),
+                &mut |ui| {
+                    shelf(ui, &catalog, &state, height - 104.0, &player, &mut intent);
+                },
+            )
+            .unwrap();
+            intent
+        };
+        let find = |ui: &Ui| {
+            *ui.a11y_nodes()
+                .iter()
+                .find(|node| node.is_role(Role::ListItem) && ui.a11y_name_of(node) == title)
+                .unwrap()
+        };
+        let snapshot = |ui: &Ui| {
+            ui.layers()
+                .flat_map(|layer| layer.instances.iter())
+                .filter(|instance| **instance != pxui::draw::Instance::DEFAULT)
+                .copied()
+                .collect::<Vec<_>>()
+        };
+        ui.set_theme(&light).unwrap();
+        draw(&mut ui, pxui::Appearance::Light, 900.0);
+        assert!(ui.rebuilt_named("row") > 0);
+        for _ in 0..2 {
+            draw(&mut ui, pxui::Appearance::Light, 900.0);
+        }
+        let row = find(&ui);
+        let sources = pxui::testing::find(&ui, Role::Label, "Sources").unwrap();
+        let add = pxui::testing::find(&ui, Role::Button, "Add music or server").unwrap();
+        assert!((add.y - sources.y - (GROUP_HEIGHT + 2.0 - 16.0)).abs() < 0.001);
+        let meter = pxui::testing::find(&ui, Role::Progress, "Offline space").unwrap();
+        let lists = pxui::testing::find(&ui, Role::List, "Lists").unwrap();
+        let expected_y = lists.y + 34.0 * (catalog.collections.len() - 1) as f32;
+        assert!((row.rect.y - expected_y).abs() < 0.001);
+        for (theme, appearance) in [
+            (&dark, pxui::Appearance::Dark),
+            (&light, pxui::Appearance::Light),
+        ] {
+            ui.set_theme(theme).unwrap();
+            draw(&mut ui, appearance, 900.0);
+            assert_eq!(ui.rebuilt_named("row"), 0, "{appearance:?}");
+            for view in [
+                "library-group",
+                "sources-heading",
+                "lists-heading",
+                "sidebar-footer",
+            ] {
+                assert_eq!(ui.rebuilt_named(view), 0, "{view} {appearance:?}");
+            }
+            assert_eq!(find(&ui).rect, row.rect);
+            assert_eq!(
+                pxui::testing::find(&ui, Role::Progress, "Offline space"),
+                Some(meter)
+            );
+            assert_eq!(find(&ui).id, row.id);
+            let kept = snapshot(&ui);
+            ui.verify_views(true);
+            draw(&mut ui, appearance, 900.0);
+            assert!(kept == snapshot(&ui), "recolor must match a fresh build");
+            ui.verify_views(false);
+        }
+        for height in [888.0, 876.0, 900.0] {
+            draw(&mut ui, pxui::Appearance::Light, height);
+            assert_eq!(ui.rebuilt_named("row"), 0, "{height}");
+            // The virtual viewport changes height while rows that still fit keep their positions.
+            let resized = pxui::testing::find(&ui, Role::List, "Lists").unwrap();
+            assert!((resized.h - (lists.h + height - 900.0)).abs() < 0.001);
+            assert_eq!(find(&ui).rect, row.rect);
+        }
+        let fitted_height = 600.0;
+        assert!(row_fit(fitted_height - 104.0, row_count(&catalog)) < 1.0);
+        draw(&mut ui, pxui::Appearance::Light, fitted_height);
+        assert!(ui.rebuilt_named("row") > 0);
+        draw(&mut ui, pxui::Appearance::Light, 900.0);
+        assert_eq!(find(&ui).rect, row.rect);
+        ui.inject_a11y(&[pxui::A11yAction {
+            id: row.id,
+            action_code: 1,
+            ..Default::default()
+        }]);
+        assert_eq!(
+            draw(&mut ui, pxui::Appearance::Light, 900.0),
+            Some(Intent::Navigate(Route::Collection(
+                catalog.collections.len() - 1
+            )))
+        );
+    }
+
+    #[test]
+    fn shelf_groups_arrive_in_order_and_keep_their_resting_spacing() {
+        let state = ShellState::default();
+        let catalog = Catalog::default();
+        let mut ui = crate::test_ui(pxui::Platform::Apple, Some(15), &[crate::FONT, crate::MONO]);
+        ui.set_a11y(true);
+        let draw = |ui: &mut Ui, time, open| {
+            crate::testing::frame(
+                ui,
+                &pxui::FrameIn::new(1440.0, 900.0).time(time),
+                &mut |ui| {
+                    progress(ui, &state, false, open);
+                    ui.column(Node::column().w_px(500.0).h_px(796.0).pad_x(100.0), |ui| {
+                        shelf(
+                            ui,
+                            &catalog,
+                            &state,
+                            796.0,
+                            &PlayerView::default(),
+                            &mut None,
+                        );
+                    });
+                },
+            )
+            .unwrap();
+        };
+        let read = |ui: &Ui| {
+            [
+                pxui::testing::find(ui, Role::Button, "Search").unwrap(),
+                pxui::testing::find(ui, Role::ListItem, "Albums").unwrap(),
+            ]
+        };
+        draw(&mut ui, 1.0, false);
+        draw(&mut ui, 1.01, false);
+        let [search, albums] = read(&ui);
+        assert!((albums.y - search.y - (34.0 + SEARCH_GAP + GROUP_HEIGHT + 2.0)).abs() < 0.1);
+        draw(&mut ui, 2.0, true);
+        draw(&mut ui, 2.12, true);
+        let [new_search, new_albums] = read(&ui);
+        assert!(
+            new_albums.x - albums.x < new_search.x - search.x,
+            "Search {search:?} → {new_search:?}; Albums {albums:?} → {new_albums:?}"
+        );
+        draw(&mut ui, 2.7, true);
+        assert_eq!(read(&ui), [search, albums]);
+    }
+}

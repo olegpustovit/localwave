@@ -70,6 +70,8 @@ pub enum Act {
     KeepOffline,
     AddToList(i64),
 }
+// Boxing a query would allocate on a keystroke.
+#[allow(clippy::large_enum_variant)]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum ArtistAction {
     Show(Part),

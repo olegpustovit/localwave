@@ -120,7 +120,7 @@ fn phone_player_swipe_commits_cancels_and_carries_release_speed() {
     let into = Intent::Lyrics(LyricsAction::Phone(NowTab::Info));
     assert_eq!(
         scene.swipe(2.0, true, 178.0, (0.25, 0.12), TouchPhase::Ended),
-        Some(lyrics.clone())
+        Some(lyrics)
     );
     scene.state.apply(lyrics);
     scene.frame(3.0, None);
@@ -148,7 +148,7 @@ fn phone_player_swipe_commits_cancels_and_carries_release_speed() {
     scene.frame(5.2, None);
     assert_eq!(
         scene.swipe(5.4, true, 68.0, (0.027, 0.01), TouchPhase::Ended),
-        Some(into.clone())
+        Some(into)
     );
     scene.state.apply(into);
     scene.frame(6.1, None);
@@ -288,7 +288,7 @@ fn phone_player_swipe_reduced_motion_and_warm_frames() {
     let lyrics = Intent::Lyrics(LyricsAction::Phone(NowTab::Lyrics));
     assert_eq!(
         reduced.swipe(3.0, true, 66.0, (0.3, 0.15), TouchPhase::Ended),
-        Some(lyrics.clone())
+        Some(lyrics)
     );
     assert!(
         reduced

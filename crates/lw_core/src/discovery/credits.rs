@@ -206,7 +206,7 @@ pub fn complete_credits(songs: &[Song], stored: &mut HashMap<i64, Credits>) {
                 .chain(&credit.remixers)
                 .map(|artist| artist.name.as_str())
         }))
-        .map(|name| normalize(name))
+        .map(normalize)
         .collect();
     for song in songs {
         let Some(id) = song.id else { continue };

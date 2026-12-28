@@ -136,11 +136,11 @@ pub(in crate::shell) fn popup(
         } else {
             let mut n = credits.len();
             items[..n].copy_from_slice(credits);
-            if let Some([_, album]) = routes {
-                if matches!(album, Route::Album(_)) {
-                    items[n] = MenuItem::new("Go to album").id(ALBUM);
-                    n += 1;
-                }
+            if let Some([_, album]) = routes
+                && matches!(album, Route::Album(_))
+            {
+                items[n] = MenuItem::new("Go to album").id(ALBUM);
+                n += 1;
             }
             if !playing_menu || state.playback.phone != NowTab::Info {
                 items[n] = MenuItem::new("Song info").id(SONG_INFO);
@@ -339,20 +339,17 @@ fn sheet(
                         ui.label(row.title, ROW_TITLE.weight(500));
                         ui.row(Node::row().w(Size::Grow).h_px(18.2).gap(10.0), |ui| {
                             ui.label(credit, ROW_NOTE);
-                            if !row.marked() {
-                                match row.availability {
-                                    Some(lw_core::FileAvailability::OnDevice) => {
-                                        ui.label(
-                                            if row.pinned {
-                                                "Kept offline"
-                                            } else {
-                                                "On this device"
-                                            },
-                                            CAPTION,
-                                        );
-                                    }
-                                    _ => {}
-                                }
+                            if !row.marked()
+                                && let Some(lw_core::FileAvailability::OnDevice) = row.availability
+                            {
+                                ui.label(
+                                    if row.pinned {
+                                        "Kept offline"
+                                    } else {
+                                        "On this device"
+                                    },
+                                    CAPTION,
+                                );
                             }
                         });
                     });

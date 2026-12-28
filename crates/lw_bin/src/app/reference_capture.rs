@@ -152,10 +152,9 @@ impl App {
                     if let Some(step) = steps[..next]
                         .iter()
                         .find(|step| step.str("fence") == "waiting-for-song")
+                        && !self.reference_ready(step, 0, 0, None)
                     {
-                        if !self.reference_ready(step, 0, 0, None) {
-                            return Err(format!("Reference playback left loading at {sample} ms"));
-                        }
+                        return Err(format!("Reference playback left loading at {sample} ms"));
                     }
                     #[cfg(debug_assertions)]
                     let (poses, named) = lw_ui::motion::end_reference_poses(&self.ui);

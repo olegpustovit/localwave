@@ -84,7 +84,7 @@ fn unaccented(text: &str, data: &'static [u8], emit: &mut impl FnMut(char)) {
             let syllable = c as u32 - 0xac00;
             emit(char::from_u32(0x1100 + syllable / 588).unwrap());
             emit(char::from_u32(0x1161 + syllable % 588 / 28).unwrap());
-            if syllable % 28 != 0 {
+            if !syllable.is_multiple_of(28) {
                 emit(char::from_u32(0x11a7 + syllable % 28).unwrap());
             }
         } else if !c.is_ascii()

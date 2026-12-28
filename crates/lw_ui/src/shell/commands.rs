@@ -772,12 +772,11 @@ fn palette_entries<'a>(
                 add(PaletteEntry::Hit(hit, Some(kind)), heading);
                 if let SearchHit::Song(row) = hit
                     && state.search_versions == Some(catalog.row(row).id)
+                    && let Some(versions) = catalog.discovery.versions.get(row)
                 {
-                    if let Some(versions) = catalog.discovery.versions.get(row) {
-                        // shortcut: the palette shows the first eight versions, use the Versions menu for longer works.
-                        for &version in versions.iter().filter(|&&other| other != row).take(8) {
-                            add(PaletteEntry::Version(version, catalog.row(version).id), "");
-                        }
+                    // shortcut: the palette shows the first eight versions, use the Versions menu for longer works.
+                    for &version in versions.iter().filter(|&&other| other != row).take(8) {
+                        add(PaletteEntry::Version(version, catalog.row(version).id), "");
                     }
                 }
                 first = false;

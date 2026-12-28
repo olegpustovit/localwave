@@ -20,11 +20,13 @@ fn phone_library_and_find_slide_without_warm_allocations() {
     let textures = [0_u8; 20];
     let mut images = crate::artwork::Images::default();
     for (row, texture) in textures.iter().enumerate() {
-        let mut image = pxui::Image::default();
-        image.mtl_texture = std::ptr::from_ref(texture).cast_mut().cast();
-        image.width = 512;
-        image.height = 512;
-        image.format = pxui::Image::FORMAT_RGBA8;
+        let image = pxui::Image {
+            mtl_texture: std::ptr::from_ref(texture).cast_mut().cast(),
+            width: 512,
+            height: 512,
+            format: pxui::Image::FORMAT_RGBA8,
+            ..Default::default()
+        };
         images.store(
             crate::artwork::Want::new(catalog.row(row).cover_art_id, 512).unwrap(),
             Some(image),

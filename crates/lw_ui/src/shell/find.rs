@@ -140,6 +140,412 @@ pub(super) fn toolbar(
     });
 }
 
+impl ShellState {
+    pub(super) fn update_find_back_label(&mut self) {
+        let text = self.find_draft.text.as_str().trim();
+        let mut label = Query::new(if text.is_empty() { "Find" } else { "Search:" }).unwrap();
+        if !text.is_empty() && !label.append(text) {
+            label = self.find_draft.text;
+        }
+        self.find_back_label = label;
+    }
+
+    pub(super) fn find_back_label(&self) -> &str {
+        let label = self.find_back_label.as_str();
+        if label.is_empty() { "Find" } else { label }
+    }
+
+    pub fn restore_recent_searches(&mut self, recent: crate::browse::RecentSearches) {
+        self.recent_searches = recent;
+    }
+
+    pub fn take_recent_searches_change(&mut self) -> Option<crate::browse::RecentSearches> {
+        std::mem::take(&mut self.recent_searches_changed).then_some(self.recent_searches)
+    }
+
+    pub fn remember_search(&mut self, query: Query) {
+        let text = query.as_str().trim();
+        if text.chars().take(2).count() < 2 {
+            return;
+        }
+        let query = Query::new(text).unwrap();
+        let last = self.recent_searches.len() - 1;
+        let existing = self
+            .recent_searches
+            .iter()
+            .position(|old| *old == query)
+            .unwrap_or(last);
+        if existing == 0 {
+            return;
+        }
+        self.recent_searches_changed = true;
+        self.recent_searches[..=existing].rotate_right(1);
+        self.recent_searches[0] = query;
+    }
+}
+
+const PRESET_FILTERS: [(&str, &str); 5] = [
+    ("offline", "On this device"),
+    ("unplayed", "Not played"),
+    ("is:remix", "Remixes"),
+    ("is:lyrics", "With lyrics"),
+    ("flac", "FLAC"),
+];
+
+fn custom_chips(
+    ui: &mut Ui,
+    query: Query,
+    style: &pxui::Checkbox,
+    changed: &mut impl FnMut(Option<Query>),
+) -> bool {
+    let mut own_year = false;
+    for (i, (token, kind, value)) in draft::custom_filters(&query).enumerate() {
+        let prefix = if kind.eq_ignore_ascii_case("by") {
+            "By "
+        } else if kind.eq_ignore_ascii_case("remix") {
+            "Remix by "
+        } else {
+            ""
+        };
+        own_year |= kind.eq_ignore_ascii_case("year");
+        let mut label = [0; crate::browse::MAX_QUERY_BYTES + 12];
+        let label = if kind.eq_ignore_ascii_case("mp3") {
+            "MP3"
+        } else if kind.eq_ignore_ascii_case("m4a") {
+            "M4A"
+        } else {
+            let end = prefix.len() + value.len();
+            label[..prefix.len()].copy_from_slice(prefix.as_bytes());
+            label[prefix.len()..end].copy_from_slice(value.as_bytes());
+            std::str::from_utf8(&label[..end]).unwrap_or(value)
+        };
+        if ui.checkbox(Key::Id(i as i64), label, true, style).changed {
+            changed(draft::remove(&query, token));
+        }
+    }
+    own_year
+}
+
+fn filter_key(ui: &mut Ui, key: &'static str, label: &'static str) -> pxui::Response {
+    let phone = compact(ui);
+    let style = pxui::Button::DEFAULT
+        .variant(variant::KEY)
+        .size(
+            if label == "Filter" {
+                Size::Px(68.0)
+            } else {
+                Size::Fit
+            },
+            Size::Px(if phone { 44.0 } else { 28.0 }),
+        )
+        .look(&BARE)
+        .name(label);
+    ui.button_content(key, &style, |ui, state| {
+        ui.row(
+            Node::row()
+                .w(Size::Fit)
+                .h_px(if phone { 32.0 } else { 28.0 })
+                .pad_x(if phone { 12.0 } else { 10.0 })
+                .align(Align::Center)
+                .gap(6.0)
+                .look(if state.hovered {
+                    SELECTED_FILL
+                } else {
+                    PANEL_FILL
+                }),
+            |ui| {
+                ui.label(label, TEXT_13.color(SECONDARY).role(Role::Unknown));
+                let arrow = ui.node("down", Node::row().w_px(12.0).h_px(12.0));
+                ui.canvas(&arrow, |paint, rect| {
+                    let stroke = Stroke::new(Rgba::token(SECONDARY));
+                    let mid = (rect.x + 6.0, rect.y + 8.0);
+                    paint.line((rect.x + 2.5, rect.y + 4.5), mid, stroke);
+                    paint.line(mid, (rect.x + 9.5, rect.y + 4.5), stroke);
+                });
+            },
+        );
+    })
+}
+
+/// The preset filters stay in the same order while toggling them.
+pub(super) fn search_chips(
+    ui: &mut Ui,
+    catalog: &Catalog,
+    query: Query,
+    mut changed: impl FnMut(Option<Query>),
+) {
+    let style = &if compact(ui) {
+        CHIP.variant(variant::FIND_FILTER)
+    } else {
+        CHIP
+    };
+    let own_year = custom_chips(ui, query, style, &mut changed);
+    let years = &catalog.discovery.find_home.decades;
+    if let Some(year) = years.iter().find(|year| query.has_token(&year.name)) {
+        if ui.checkbox("year-active", &year.name, true, style).changed {
+            changed(query.toggle_token(&year.name));
+        }
+    } else if !own_year && !years.is_empty() {
+        let year = filter_key(ui, "year", "Year");
+        if year.clicked {
+            ui.set_state(&year.handle, i64::from(ui.state(&year.handle, 0) == 0));
+        }
+        if ui.state(&year.handle, 0) != 0 {
+            // shortcut: the menu holds 24 decades, grow the menu if the catalog spans more.
+            let mut options = [pxui::MenuItem::new(""); 24];
+            let len = years.len().min(options.len());
+            for (index, (option, year)) in options.iter_mut().zip(years).enumerate() {
+                *option = pxui::MenuItem::new(&year.name).id(index as i64);
+            }
+            let rect = ui.rect(&year.handle);
+            let result = action_menu::show(
+                ui,
+                "years",
+                action_menu::key_anchor(ui, rect, songs::MENU),
+                &options[..len],
+                &songs::MENU.name("Year").max_h(300.0),
+            );
+            if let Some(year) = result.chosen_id.and_then(|id| years.get(id as usize)) {
+                changed(query.toggle_token(&year.name));
+            }
+            if result.dismissed || result.chosen_id.is_some() {
+                ui.set_state(&year.handle, 0);
+            }
+        }
+    }
+    for (token, label) in PRESET_FILTERS {
+        if ui
+            .checkbox(token, label, query.has_token(token), style)
+            .changed
+        {
+            changed(query.toggle_token(token));
+        }
+    }
+}
+
+pub(super) fn page_filters(
+    ui: &mut Ui,
+    catalog: &Catalog,
+    query: Query,
+    max_width: f32,
+    intent: &mut Option<Intent>,
+) {
+    let mut changed = |query: Option<Query>| {
+        *intent = Some(query.map_or(Intent::SearchTooLong, Intent::Search));
+    };
+    let years = &catalog.discovery.find_home.decades;
+    let active_year = years.iter().find(|year| query.has_token(&year.name));
+    let has_chips = active_year.is_some()
+        || draft::custom_filters(&query).next().is_some()
+        || PRESET_FILTERS
+            .iter()
+            .any(|(token, _)| query.has_token(token));
+    ui.row(
+        Node::row()
+            .w(Size::Fit)
+            .max_w(max_width.max(68.0))
+            .h_px(44.0)
+            .align(Align::Center)
+            .gap(8.0),
+        |ui| {
+            if has_chips {
+                let active = ui.scroll_view(
+                    "active-filters",
+                    Node::row()
+                        .w(Size::Fit)
+                        .shrink(1.0)
+                        .h_px(44.0)
+                        .gap(8.0)
+                        .align(Align::Center),
+                    |ui| {
+                        custom_chips(ui, query, &CHIP, &mut changed);
+                        if let Some(year) = active_year
+                            && ui.checkbox("year-active", &year.name, true, &CHIP).changed
+                        {
+                            changed(query.toggle_token(&year.name));
+                        }
+                        for (token, label) in PRESET_FILTERS {
+                            if query.has_token(token)
+                                && ui.checkbox(token, label, true, &CHIP).changed
+                            {
+                                changed(query.toggle_token(token));
+                            }
+                        }
+                    },
+                );
+                ui.set_node_layout(&active, &ui.node_layout(&active).padding(Edges::ZERO));
+                ui.style(&active, &BARE, State::default());
+            }
+            let key = filter_key(ui, "filter", "Filter");
+            if key.clicked {
+                ui.set_state(&key.handle, i64::from(ui.state(&key.handle, 0) == 0));
+            }
+            if ui.state(&key.handle, 0) == 0 {
+                return;
+            }
+            // shortcut: the menu holds 24 decades, grow the menu if the catalog spans more.
+            let mut decades = [MenuItem::new(""); 24];
+            let len = years.len().min(decades.len());
+            for (index, (item, year)) in decades.iter_mut().zip(years).enumerate() {
+                *item = MenuItem::new(&year.name).id((index + PRESET_FILTERS.len()) as i64);
+            }
+            let mut items = [MenuItem::new(""); PRESET_FILTERS.len() + 1];
+            items[0] = MenuItem::new("Year")
+                .submenu(&decades[..len])
+                .disabled(len == 0);
+            for (i, (token, label)) in PRESET_FILTERS.into_iter().enumerate() {
+                items[i + 1] = MenuItem::new(label)
+                    .id(i as i64)
+                    .checked(query.has_token(token));
+            }
+            let result = action_menu::show(
+                ui,
+                "filters",
+                action_menu::key_anchor(ui, ui.rect(&key.handle), songs::MENU),
+                &items,
+                &songs::MENU.name("Filter"),
+            );
+            if let Some(index) = result.chosen_id.map(|id| id as usize) {
+                if let Some(&(token, _)) = PRESET_FILTERS.get(index) {
+                    changed(query.toggle_token(token));
+                } else if let Some(year) = years.get(index - PRESET_FILTERS.len())
+                    && !query.has_token(&year.name)
+                {
+                    let mut next = Some(query);
+                    for (token, kind, _) in draft::custom_filters(&query) {
+                        if kind.eq_ignore_ascii_case("year") {
+                            next = next.and_then(|query| draft::remove(&query, token));
+                        }
+                    }
+                    for year in years.iter().filter(|year| query.has_token(&year.name)) {
+                        next = next.and_then(|query| query.toggle_token(&year.name));
+                    }
+                    changed(next.and_then(|query| query.toggle_token(&year.name)));
+                }
+            }
+            if result.dismissed || result.chosen_id.is_some() {
+                ui.set_state(&key.handle, 0);
+            }
+        },
+    );
+}
+
+pub(super) fn filter_strip(
+    ui: &mut Ui,
+    catalog: &Catalog,
+    query: Query,
+    mut changed: impl FnMut(Option<Query>),
+) {
+    let strip = ui.scroll_view(
+        "search-filters",
+        Node::row()
+            .w(Size::Grow)
+            .h_px(56.0)
+            .gap(if ui.view_size().width <= 375.0 {
+                16.0
+            } else {
+                18.0
+            })
+            .align(Align::Center),
+        |ui| {
+            search_chips(ui, catalog, query, &mut changed);
+        },
+    );
+    let layout = ui.node_layout(&strip).padding(Edges::ZERO);
+    ui.set_node_layout(&strip, &layout);
+    ui.style(&strip, &BARE, State::default());
+}
+
+pub(super) fn recent_searches(
+    ui: &mut Ui,
+    state: &ShellState,
+    palette: bool,
+    intent: &mut Option<Intent>,
+) {
+    let mut recent = state
+        .recent_searches
+        .iter()
+        .copied()
+        .take_while(|query| !query.as_str().is_empty())
+        .peekable();
+    if recent.peek().is_none() {
+        ui.label("No searches yet", BODY_DIM);
+        return;
+    }
+    let word = pxui::Button::DEFAULT
+        .variant(variant::KEY)
+        .size(Size::Fit, Size::Px(if palette { 28.0 } else { 44.0 }))
+        .label(if palette {
+            TEXT_14.color(INK)
+        } else {
+            TEXT_15.color(INK)
+        })
+        .look(&DIM_LOOKS);
+    for (index, query) in recent.enumerate() {
+        if ui
+            .button(Key::Id(index as i64), query.as_str(), &word)
+            .clicked
+        {
+            *intent = Some(if palette {
+                Intent::CommandQuery(query)
+            } else {
+                Intent::Search(query)
+            });
+        }
+    }
+    if ui
+        .button(
+            "forget",
+            "Clear",
+            &word.label(if palette { TEXT_14 } else { TEXT_15 }),
+        )
+        .clicked
+    {
+        *intent = Some(Intent::ForgetSearches);
+    }
+}
+
+/// Shows the releases for a work in the canonical order prepared by the catalog worker.
+pub(super) fn versions(
+    ui: &mut Ui,
+    catalog: &Catalog,
+    song: i64,
+    at: (f32, f32),
+    intent: &mut Option<Intent>,
+) {
+    let Some(versions) = catalog
+        .row_index(song)
+        .and_then(|row| catalog.discovery.versions.get(row))
+    else {
+        *intent = Some(Intent::CloseVersions);
+        return;
+    };
+    // shortcut: the menu holds 256 versions, use a virtual results page if a work grows beyond it.
+    let mut items = [pxui::MenuItem::new(""); 256];
+    let count = versions.len().min(items.len());
+    for (item, &row) in items.iter_mut().zip(versions.iter()) {
+        let song = catalog.row(row);
+        *item = pxui::MenuItem::new(if song.album.is_empty() {
+            song.title
+        } else {
+            song.album
+        })
+        .id(song.id);
+    }
+    let menu = action_menu::show(
+        ui,
+        "find-versions",
+        at,
+        &items[..count],
+        &songs::MENU.name("Versions").max_h(300.0),
+    );
+    if let Some(song) = menu.chosen_id {
+        *intent = Some(Intent::ContinueListening { song, seconds: 0.0 });
+    } else if menu.dismissed {
+        *intent = Some(Intent::CloseVersions);
+    }
+}
+
 #[cfg(test)]
 pub(in crate::shell) mod tests {
     use super::*;
@@ -148,8 +554,10 @@ pub(in crate::shell) mod tests {
     #[test]
     fn phone_find_field_and_body_use_their_own_glide() {
         let mut ui = crate::test_ui(Platform::Apple, Some(15), &[crate::FONT]);
-        let mut state = ShellState::default();
-        state.entry_side = 1.0;
+        let state = ShellState {
+            entry_side: 1.0,
+            ..Default::default()
+        };
         let mut frame = FrameIn::new(390.0, 844.0);
         let mut parts = [None; 3];
         for (time, offsets) in [
@@ -533,411 +941,5 @@ pub(in crate::shell) mod tests {
                 );
             }
         }
-    }
-}
-
-impl ShellState {
-    pub(super) fn update_find_back_label(&mut self) {
-        let text = self.find_draft.text.as_str().trim();
-        let mut label = Query::new(if text.is_empty() { "Find" } else { "Search:" }).unwrap();
-        if !text.is_empty() && !label.append(text) {
-            label = self.find_draft.text;
-        }
-        self.find_back_label = label;
-    }
-
-    pub(super) fn find_back_label(&self) -> &str {
-        let label = self.find_back_label.as_str();
-        if label.is_empty() { "Find" } else { label }
-    }
-
-    pub fn restore_recent_searches(&mut self, recent: crate::browse::RecentSearches) {
-        self.recent_searches = recent;
-    }
-
-    pub fn take_recent_searches_change(&mut self) -> Option<crate::browse::RecentSearches> {
-        std::mem::take(&mut self.recent_searches_changed).then(|| self.recent_searches)
-    }
-
-    pub fn remember_search(&mut self, query: Query) {
-        let text = query.as_str().trim();
-        if text.chars().take(2).count() < 2 {
-            return;
-        }
-        let query = Query::new(text).unwrap();
-        let last = self.recent_searches.len() - 1;
-        let existing = self
-            .recent_searches
-            .iter()
-            .position(|old| *old == query)
-            .unwrap_or(last);
-        if existing == 0 {
-            return;
-        }
-        self.recent_searches_changed = true;
-        self.recent_searches[..=existing].rotate_right(1);
-        self.recent_searches[0] = query;
-    }
-}
-
-const PRESET_FILTERS: [(&str, &str); 5] = [
-    ("offline", "On this device"),
-    ("unplayed", "Not played"),
-    ("is:remix", "Remixes"),
-    ("is:lyrics", "With lyrics"),
-    ("flac", "FLAC"),
-];
-
-fn custom_chips(
-    ui: &mut Ui,
-    query: Query,
-    style: &pxui::Checkbox,
-    changed: &mut impl FnMut(Option<Query>),
-) -> bool {
-    let mut own_year = false;
-    for (i, (token, kind, value)) in draft::custom_filters(&query).enumerate() {
-        let prefix = if kind.eq_ignore_ascii_case("by") {
-            "By "
-        } else if kind.eq_ignore_ascii_case("remix") {
-            "Remix by "
-        } else {
-            ""
-        };
-        own_year |= kind.eq_ignore_ascii_case("year");
-        let mut label = [0; crate::browse::MAX_QUERY_BYTES + 12];
-        let label = if kind.eq_ignore_ascii_case("mp3") {
-            "MP3"
-        } else if kind.eq_ignore_ascii_case("m4a") {
-            "M4A"
-        } else {
-            let end = prefix.len() + value.len();
-            label[..prefix.len()].copy_from_slice(prefix.as_bytes());
-            label[prefix.len()..end].copy_from_slice(value.as_bytes());
-            std::str::from_utf8(&label[..end]).unwrap_or(value)
-        };
-        if ui.checkbox(Key::Id(i as i64), label, true, style).changed {
-            changed(draft::remove(&query, token));
-        }
-    }
-    own_year
-}
-
-fn filter_key(ui: &mut Ui, key: &'static str, label: &'static str) -> pxui::Response {
-    let phone = compact(ui);
-    let style = pxui::Button::DEFAULT
-        .variant(variant::KEY)
-        .size(
-            if label == "Filter" {
-                Size::Px(68.0)
-            } else {
-                Size::Fit
-            },
-            Size::Px(if phone { 44.0 } else { 28.0 }),
-        )
-        .look(&BARE)
-        .name(label);
-    ui.button_content(key, &style, |ui, state| {
-        ui.row(
-            Node::row()
-                .w(Size::Fit)
-                .h_px(if phone { 32.0 } else { 28.0 })
-                .pad_x(if phone { 12.0 } else { 10.0 })
-                .align(Align::Center)
-                .gap(6.0)
-                .look(if state.hovered {
-                    SELECTED_FILL
-                } else {
-                    PANEL_FILL
-                }),
-            |ui| {
-                ui.label(label, TEXT_13.color(SECONDARY).role(Role::Unknown));
-                let arrow = ui.node("down", Node::row().w_px(12.0).h_px(12.0));
-                ui.canvas(&arrow, |paint, rect| {
-                    let stroke = Stroke::new(Rgba::token(SECONDARY));
-                    let mid = (rect.x + 6.0, rect.y + 8.0);
-                    paint.line((rect.x + 2.5, rect.y + 4.5), mid, stroke);
-                    paint.line(mid, (rect.x + 9.5, rect.y + 4.5), stroke);
-                });
-            },
-        );
-    })
-}
-
-/// The preset filters stay in the same order while toggling them.
-pub(super) fn search_chips(
-    ui: &mut Ui,
-    catalog: &Catalog,
-    query: Query,
-    mut changed: impl FnMut(Option<Query>),
-) {
-    let style = &if compact(ui) {
-        CHIP.variant(variant::FIND_FILTER)
-    } else {
-        CHIP
-    };
-    let own_year = custom_chips(ui, query, style, &mut changed);
-    let years = &catalog.discovery.find_home.decades;
-    if let Some(year) = years.iter().find(|year| query.has_token(&year.name)) {
-        if ui.checkbox("year-active", &year.name, true, style).changed {
-            changed(query.toggle_token(&year.name));
-        }
-    } else if !own_year && !years.is_empty() {
-        let year = filter_key(ui, "year", "Year");
-        if year.clicked {
-            ui.set_state(&year.handle, i64::from(ui.state(&year.handle, 0) == 0));
-        }
-        if ui.state(&year.handle, 0) != 0 {
-            // shortcut: the menu holds 24 decades, grow the menu if the catalog spans more.
-            let mut options = [pxui::MenuItem::new(""); 24];
-            let len = years.len().min(options.len());
-            for (index, (option, year)) in options.iter_mut().zip(years).enumerate() {
-                *option = pxui::MenuItem::new(&year.name).id(index as i64);
-            }
-            let rect = ui.rect(&year.handle);
-            let result = action_menu::show(
-                ui,
-                "years",
-                action_menu::key_anchor(ui, rect, songs::MENU),
-                &options[..len],
-                &songs::MENU.name("Year").max_h(300.0),
-            );
-            if let Some(year) = result.chosen_id.and_then(|id| years.get(id as usize)) {
-                changed(query.toggle_token(&year.name));
-            }
-            if result.dismissed || result.chosen_id.is_some() {
-                ui.set_state(&year.handle, 0);
-            }
-        }
-    }
-    for (token, label) in PRESET_FILTERS {
-        if ui
-            .checkbox(token, label, query.has_token(token), style)
-            .changed
-        {
-            changed(query.toggle_token(token));
-        }
-    }
-}
-
-pub(super) fn page_filters(
-    ui: &mut Ui,
-    catalog: &Catalog,
-    query: Query,
-    max_width: f32,
-    intent: &mut Option<Intent>,
-) {
-    let mut changed = |query: Option<Query>| {
-        *intent = Some(query.map_or(Intent::SearchTooLong, Intent::Search));
-    };
-    let years = &catalog.discovery.find_home.decades;
-    let active_year = years.iter().find(|year| query.has_token(&year.name));
-    let has_chips = active_year.is_some()
-        || draft::custom_filters(&query).next().is_some()
-        || PRESET_FILTERS
-            .iter()
-            .any(|(token, _)| query.has_token(token));
-    ui.row(
-        Node::row()
-            .w(Size::Fit)
-            .max_w(max_width.max(68.0))
-            .h_px(44.0)
-            .align(Align::Center)
-            .gap(8.0),
-        |ui| {
-            if has_chips {
-                let active = ui.scroll_view(
-                    "active-filters",
-                    Node::row()
-                        .w(Size::Fit)
-                        .shrink(1.0)
-                        .h_px(44.0)
-                        .gap(8.0)
-                        .align(Align::Center),
-                    |ui| {
-                        custom_chips(ui, query, &CHIP, &mut changed);
-                        if let Some(year) = active_year
-                            && ui.checkbox("year-active", &year.name, true, &CHIP).changed
-                        {
-                            changed(query.toggle_token(&year.name));
-                        }
-                        for (token, label) in PRESET_FILTERS {
-                            if query.has_token(token)
-                                && ui.checkbox(token, label, true, &CHIP).changed
-                            {
-                                changed(query.toggle_token(token));
-                            }
-                        }
-                    },
-                );
-                ui.set_node_layout(&active, &ui.node_layout(&active).padding(Edges::ZERO));
-                ui.style(&active, &BARE, State::default());
-            }
-            let key = filter_key(ui, "filter", "Filter");
-            if key.clicked {
-                ui.set_state(&key.handle, i64::from(ui.state(&key.handle, 0) == 0));
-            }
-            if ui.state(&key.handle, 0) == 0 {
-                return;
-            }
-            // shortcut: the menu holds 24 decades, grow the menu if the catalog spans more.
-            let mut decades = [MenuItem::new(""); 24];
-            let len = years.len().min(decades.len());
-            for (index, (item, year)) in decades.iter_mut().zip(years).enumerate() {
-                *item = MenuItem::new(&year.name).id((index + PRESET_FILTERS.len()) as i64);
-            }
-            let mut items = [MenuItem::new(""); PRESET_FILTERS.len() + 1];
-            items[0] = MenuItem::new("Year")
-                .submenu(&decades[..len])
-                .disabled(len == 0);
-            for (i, (token, label)) in PRESET_FILTERS.into_iter().enumerate() {
-                items[i + 1] = MenuItem::new(label)
-                    .id(i as i64)
-                    .checked(query.has_token(token));
-            }
-            let result = action_menu::show(
-                ui,
-                "filters",
-                action_menu::key_anchor(ui, ui.rect(&key.handle), songs::MENU),
-                &items,
-                &songs::MENU.name("Filter"),
-            );
-            if let Some(index) = result.chosen_id.map(|id| id as usize) {
-                if let Some(&(token, _)) = PRESET_FILTERS.get(index) {
-                    changed(query.toggle_token(token));
-                } else if let Some(year) = years.get(index - PRESET_FILTERS.len())
-                    && !query.has_token(&year.name)
-                {
-                    let mut next = Some(query);
-                    for (token, kind, _) in draft::custom_filters(&query) {
-                        if kind.eq_ignore_ascii_case("year") {
-                            next = next.and_then(|query| draft::remove(&query, token));
-                        }
-                    }
-                    for year in years.iter().filter(|year| query.has_token(&year.name)) {
-                        next = next.and_then(|query| query.toggle_token(&year.name));
-                    }
-                    changed(next.and_then(|query| query.toggle_token(&year.name)));
-                }
-            }
-            if result.dismissed || result.chosen_id.is_some() {
-                ui.set_state(&key.handle, 0);
-            }
-        },
-    );
-}
-
-pub(super) fn filter_strip(
-    ui: &mut Ui,
-    catalog: &Catalog,
-    query: Query,
-    mut changed: impl FnMut(Option<Query>),
-) {
-    let strip = ui.scroll_view(
-        "search-filters",
-        Node::row()
-            .w(Size::Grow)
-            .h_px(56.0)
-            .gap(if ui.view_size().width <= 375.0 {
-                16.0
-            } else {
-                18.0
-            })
-            .align(Align::Center),
-        |ui| {
-            search_chips(ui, catalog, query, &mut changed);
-        },
-    );
-    let layout = ui.node_layout(&strip).padding(Edges::ZERO);
-    ui.set_node_layout(&strip, &layout);
-    ui.style(&strip, &BARE, State::default());
-}
-
-pub(super) fn recent_searches(
-    ui: &mut Ui,
-    state: &ShellState,
-    palette: bool,
-    intent: &mut Option<Intent>,
-) {
-    let mut recent = state
-        .recent_searches
-        .iter()
-        .copied()
-        .take_while(|query| !query.as_str().is_empty())
-        .peekable();
-    if recent.peek().is_none() {
-        ui.label("No searches yet", BODY_DIM);
-        return;
-    }
-    let word = pxui::Button::DEFAULT
-        .variant(variant::KEY)
-        .size(Size::Fit, Size::Px(if palette { 28.0 } else { 44.0 }))
-        .label(if palette {
-            TEXT_14.color(INK)
-        } else {
-            TEXT_15.color(INK)
-        })
-        .look(&DIM_LOOKS);
-    for (index, query) in recent.enumerate() {
-        if ui
-            .button(Key::Id(index as i64), query.as_str(), &word)
-            .clicked
-        {
-            *intent = Some(if palette {
-                Intent::CommandQuery(query)
-            } else {
-                Intent::Search(query)
-            });
-        }
-    }
-    if ui
-        .button(
-            "forget",
-            "Clear",
-            &word.label(if palette { TEXT_14 } else { TEXT_15 }),
-        )
-        .clicked
-    {
-        *intent = Some(Intent::ForgetSearches);
-    }
-}
-
-/// Shows the releases for a work in the canonical order prepared by the catalog worker.
-pub(super) fn versions(
-    ui: &mut Ui,
-    catalog: &Catalog,
-    song: i64,
-    at: (f32, f32),
-    intent: &mut Option<Intent>,
-) {
-    let Some(versions) = catalog
-        .row_index(song)
-        .and_then(|row| catalog.discovery.versions.get(row))
-    else {
-        *intent = Some(Intent::CloseVersions);
-        return;
-    };
-    // shortcut: the menu holds 256 versions, use a virtual results page if a work grows beyond it.
-    let mut items = [pxui::MenuItem::new(""); 256];
-    let count = versions.len().min(items.len());
-    for (item, &row) in items.iter_mut().zip(versions.iter()) {
-        let song = catalog.row(row);
-        *item = pxui::MenuItem::new(if song.album.is_empty() {
-            song.title
-        } else {
-            song.album
-        })
-        .id(song.id);
-    }
-    let menu = action_menu::show(
-        ui,
-        "find-versions",
-        at,
-        &items[..count],
-        &songs::MENU.name("Versions").max_h(300.0),
-    );
-    if let Some(song) = menu.chosen_id {
-        *intent = Some(Intent::ContinueListening { song, seconds: 0.0 });
-    } else if menu.dismissed {
-        *intent = Some(Intent::CloseVersions);
     }
 }

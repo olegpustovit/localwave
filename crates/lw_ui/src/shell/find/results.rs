@@ -228,9 +228,7 @@ impl View<'_> {
         measure: Option<(&super::ReplyMotion, usize)>,
         intent: &mut Option<Intent>,
     ) -> Option<Handle> {
-        let Some(entry) = Hit::from(self.catalog, hit) else {
-            return None;
-        };
+        let entry = Hit::from(self.catalog, hit)?;
         let song = entry.song.map(|row| self.catalog.row(row));
         let availability = song.and_then(|song| song.availability).or_else(|| {
             let SearchHit::Release(index) = hit else {

@@ -328,67 +328,6 @@ pub(super) fn favorite_button_at(ui: &mut Ui, current: Option<(i64, bool)>, top:
     clicked
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use pxui::{FrameIn, Platform};
-
-    #[test]
-    fn waiting_stroke_advances_only_while_pause_is_waiting_with_motion_enabled() {
-        for (waiting, reduced) in [(true, false), (true, true), (false, false)] {
-            let mut ui =
-                crate::test_ui(pxui::Platform::Apple, Some(15), &[crate::FONT, crate::MONO]);
-            let frame = pxui::FrameIn::new(120.0, 80.0)
-                .time(1.0)
-                .reduced_motion(reduced);
-            crate::testing::frame(&mut ui, &frame, &mut |ui| {
-                let key = ui.node("pause", Node::stack().w_px(68.0).h_px(71.0));
-                waiting_stroke(ui, &key, waiting, (68.0, 71.0));
-            })
-            .unwrap();
-            let before = ui.draw_revision();
-            ui.step(1.26);
-            assert_eq!(ui.draw_revision() != before, waiting && !reduced);
-            ui.step(2.61);
-            assert!(ui.repaint_at().is_none());
-        }
-    }
-
-    #[test]
-    fn favorite_burst_runs_only_on_the_off_to_on_transition_and_respects_reduced_motion() {
-        for (reduced, expect_burst) in [(0, true), (1, false)] {
-            let mut ui = crate::test_ui(Platform::Apple, Some(15), &[crate::FONT, crate::MONO]);
-            let mut time = 0.0;
-            let mut run = |song: i64, on: bool, seconds: f64| {
-                time += seconds;
-                let mut frame = FrameIn::new(100.0, 100.0).time(time);
-                frame.wire.reduced_motion = reduced;
-                crate::testing::frame(&mut ui, &frame, &mut |ui| {
-                    favorite_button(ui, Some((song, on)));
-                })
-                .unwrap();
-                ui.output().repaint_at.is_finite()
-            };
-            for _ in 0..4 {
-                run(1, false, 0.5);
-            }
-            assert!(!run(1, false, 0.5), "idle heart never animates");
-            assert_eq!(
-                run(1, true, 0.01),
-                expect_burst,
-                "off to on starts the burst"
-            );
-            for _ in 0..4 {
-                run(1, true, 0.2);
-            }
-            assert!(!run(1, true, 0.2), "the burst settles");
-            // Switching to a song that is already a favourite is not a toggle.
-            run(2, false, 0.5);
-            assert!(!run(1, true, 0.01), "track change never bursts");
-        }
-    }
-}
-
 /// The Queue, Lyrics and Info tabs occupy the same header on the desktop.
 pub(super) fn panel_tabs(ui: &mut Ui, tab: NowTab, intent: &mut Option<Intent>) -> Handle {
     const TAB_LOOK: States = States::of(Look::NONE).focus(ICON_LOOKS.focus);
@@ -453,4 +392,65 @@ pub(super) fn panel_tabs(ui: &mut Ui, tab: NowTab, intent: &mut Option<Intent>) 
             }
         },
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pxui::{FrameIn, Platform};
+
+    #[test]
+    fn waiting_stroke_advances_only_while_pause_is_waiting_with_motion_enabled() {
+        for (waiting, reduced) in [(true, false), (true, true), (false, false)] {
+            let mut ui =
+                crate::test_ui(pxui::Platform::Apple, Some(15), &[crate::FONT, crate::MONO]);
+            let frame = pxui::FrameIn::new(120.0, 80.0)
+                .time(1.0)
+                .reduced_motion(reduced);
+            crate::testing::frame(&mut ui, &frame, &mut |ui| {
+                let key = ui.node("pause", Node::stack().w_px(68.0).h_px(71.0));
+                waiting_stroke(ui, &key, waiting, (68.0, 71.0));
+            })
+            .unwrap();
+            let before = ui.draw_revision();
+            ui.step(1.26);
+            assert_eq!(ui.draw_revision() != before, waiting && !reduced);
+            ui.step(2.61);
+            assert!(ui.repaint_at().is_none());
+        }
+    }
+
+    #[test]
+    fn favorite_burst_runs_only_on_the_off_to_on_transition_and_respects_reduced_motion() {
+        for (reduced, expect_burst) in [(0, true), (1, false)] {
+            let mut ui = crate::test_ui(Platform::Apple, Some(15), &[crate::FONT, crate::MONO]);
+            let mut time = 0.0;
+            let mut run = |song: i64, on: bool, seconds: f64| {
+                time += seconds;
+                let mut frame = FrameIn::new(100.0, 100.0).time(time);
+                frame.wire.reduced_motion = reduced;
+                crate::testing::frame(&mut ui, &frame, &mut |ui| {
+                    favorite_button(ui, Some((song, on)));
+                })
+                .unwrap();
+                ui.output().repaint_at.is_finite()
+            };
+            for _ in 0..4 {
+                run(1, false, 0.5);
+            }
+            assert!(!run(1, false, 0.5), "idle heart never animates");
+            assert_eq!(
+                run(1, true, 0.01),
+                expect_burst,
+                "off to on starts the burst"
+            );
+            for _ in 0..4 {
+                run(1, true, 0.2);
+            }
+            assert!(!run(1, true, 0.2), "the burst settles");
+            // Switching to a song that is already a favourite is not a toggle.
+            run(2, false, 0.5);
+            assert!(!run(1, true, 0.01), "track change never bursts");
+        }
+    }
 }
