@@ -698,3 +698,94 @@ fn review_filtered_artist_rejects_an_action_from_a_removed_row() {
             .is_none()
     );
 }
+
+#[test]
+fn every_section_of_a_long_artist_page_keeps_its_name_in_the_margin() {
+    use lw_core::discovery::{ArtistCredit, Credits};
+    let name = |name: &str| ArtistCredit {
+        id: None,
+        name: name.into(),
+    };
+    let mut credits = std::collections::HashMap::new();
+    let mut songs = Vec::new();
+    let mut add = |artist: String, album_artist: &str, album: String, credit: Option<Credits>| {
+        let id = songs.len() as i64 + 1;
+        credits.extend(credit.map(|credit| (id, credit)));
+        songs.push(lw_core::Song {
+            id: Some(id),
+            title: format!("Song {id}"),
+            artist,
+            album_artist: album_artist.into(),
+            album,
+            ..Default::default()
+        });
+    };
+    for n in 0..8 {
+        for _ in 0..8 {
+            add("Alice".into(), "Alice", format!("Album {n}"), None);
+        }
+        add("Alice".into(), "Alice", format!("Single {n}"), None);
+        let host = format!("Host {n}");
+        for (artists, remixers) in [
+            (vec![name(&host)], vec![name("Alice")]),
+            (vec![name("Alice")], vec![name(&host)]),
+            (vec![name(&host), name("Alice")], vec![]),
+        ] {
+            let album = format!("Compilation {n} {} {}", artists.len(), artists[0].name);
+            let credit = Credits {
+                artists,
+                remixers,
+                ..Default::default()
+            };
+            add(host.clone(), "Various Artists", album, Some(credit));
+        }
+    }
+    let mut catalog = Catalog::with_library(crate::catalog::Library::with_discovery(
+        songs,
+        &[],
+        credits,
+        Default::default(),
+        None,
+        |_| (0, None),
+    ));
+    catalog.prepare_tables(&crate::test_table_styles()).unwrap();
+    let alice = catalog.artists.iter().position(|a| a.title == "Alice");
+    let mut state = ShellState::default();
+    state.apply(Intent::Navigate(Route::Artist(alice.unwrap())));
+    // beside the rows, above them, and on the phone
+    for (width, height, place) in [
+        (1440.0, 900.0, (32.0, 28.0)),
+        (900.0, 900.0, (32.0, 13.0)),
+        (402.0, 874.0, (16.0, 21.0)),
+    ] {
+        let mut ui = crate::test_ui(pxui::Platform::Apple, Some(18), &[crate::FONT, crate::MONO]);
+        ui.set_a11y(true);
+        for time in [0.0, 1.0, 5.0] {
+            let input = pxui::FrameIn::new(width, height).time(time);
+            crate::testing::frame(&mut ui, &input, &mut |ui| {
+                let player = PlayerView::default();
+                super::super::shell(ui, &player, 0.0, &catalog, &state, &mut None)
+            })
+            .unwrap();
+        }
+        let nodes = ui.a11y_nodes();
+        let mut named = 0;
+        for heading in nodes.iter().filter(|n| n.is_role(Role::Heading)) {
+            let said = ui.a11y_name_of(heading);
+            let same = |n: &&pxui::A11yNode| n.is_role(Role::Group) && ui.a11y_name_of(n) == said;
+            let Some(section) = nodes.iter().find(same) else {
+                continue;
+            };
+            named += 1;
+            let (x, y) = (
+                heading.rect.x - section.rect.x,
+                heading.rect.y - section.rect.y,
+            );
+            assert!(
+                (x - place.0).abs() < 0.1 && (y - place.1).abs() < 0.1,
+                "{said} at {width}: {x}, {y} instead of {place:?}"
+            );
+        }
+        assert!(named >= 6, "only {named} sections at {width}");
+    }
+}

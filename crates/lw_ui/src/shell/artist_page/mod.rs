@@ -946,12 +946,8 @@ fn section_piece(
     cx: &Cx<'_>,
     index: usize,
     layout: Option<&Node>,
-    mut build: impl FnMut(&mut Ui),
+    build: impl FnMut(&mut Ui),
 ) {
-    if index >= 32 {
-        build(ui);
-        return;
-    }
     let view = ui.view_of(Key::Id(index as i64), &crate::motion::always(), build);
     let snug = Node::column().w(Size::Grow).h(Size::Fit);
     ui.set_node_layout(&view, layout.unwrap_or(&snug));
