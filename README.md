@@ -151,7 +151,7 @@ unqualified because no iPhone/iPad is connected. An unsigned device build alone 
 
 ## Development
 
-The Rust crates are in [crates](crates) with the pxui framework in the [pxui](pxui) submodule; [AGENTS.md](AGENTS.md) maps them and sets the test budget. Run `make check` before committing; pull-request CI runs the Rust checks.
+The Rust crates are in [crates](crates) with the pxui framework in the [pxui](pxui) submodule; [AGENTS.md](AGENTS.md) maps them and sets the test budget. Run `make check` before committing and follow the macOS and Linux host checks in [AGENTS.md](AGENTS.md) before merging.
 
 On macOS, `make soak-smoke` runs three seconds each of playback, scrolling, and resize/theme/menu churn after each phase warms up. `make soak` uses the same checks with longer configurable phases. Both use a separately signed sandbox, a temporary 10,000-song catalog, and a silent repeat-one track. During playback and churn the playing row must present via the pxui compositor. The Metal oracle compares the damage-limited base canvas with a full redraw of the same base.
 

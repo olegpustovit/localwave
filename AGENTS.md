@@ -19,7 +19,50 @@ The project is Rust only; the former Swift app is archived on the `swift` branch
 
 Unit tests use injected clocks or short-deadline polling, no sleeps/network, and shared fixtures.
 A case exceeding one second needs a reason comment or belongs in UI verification. Fix or move
-slow cases before merging. PR CI runs the Rust checks.
+slow cases before merging. Run verification directly on the owner's hosts, not on Actions
+runners. Use the same reviewed revision on both, with `git submodule update --init pxui`.
+
+### macOS (Xcode, pinned Rust, CMake, pkg-config, Python 3.11+ as python3)
+
+Run in Bash from the root. `make check` includes the offline iOS tests and the pxui remote check.
+`make bundle` here is ad-hoc only. Reserve Developer ID signing, notarization with a keychain
+`NOTARY_PROFILE`, and any uploads for an explicitly authorized release; verification publishes nothing.
+
+```bash
+set -e
+cargo fmt -p lw_sqlite -p lw_core -p lw_apple_sys -p lw_ui -p lw_bin --check
+CODESIGN_IDENTITY=- make bundle
+make check
+cargo clippy --locked -p lw_sqlite -p lw_core -p lw_apple_sys -p lw_ui -p lw_bin --all-targets --features lw_apple_sys/interop-test -- -D warnings
+
+# Check the pinned framework with the same static SDL, without opening Metal windows.
+export CARGO_TARGET_DIR="$PWD/target" PKG_CONFIG="$PWD/tools/pkg-config-static.sh"
+export PKG_CONFIG_PATH="$PWD/target/sdl/lib/pkgconfig" PXUI_CONSUMER_DEFAULT_STACK=1
+cd pxui
+cargo t -p pxui_render partial_equals_full_mock
+cases=$(cargo t -p pxui_host --list | sed -n '/^pxui_host::window_/d; s/^pxui_host::\(.*\): test$/\1/p')
+test -n "$cases"
+for name in $cases; do cargo t -p pxui_host "$name"; done
+cargo t -p pxui
+for gate in shape deps tiers records abi-header abi-snapshot abi-exports abi-frozen abi-compat; do
+    cargo run -q -p gate -- "$gate"
+done
+```
+
+### Linux (ordinary user, README dependencies plus Mesa lavapipe, Vulkan validation, glslang and SPIR-V tools)
+
+```sh
+set -e
+make install PREFIX="$PWD/target/prefix"
+LW_AUDIO_FAKESINK=1 make check
+cd pxui
+VK_DRIVER_FILES=$(find /usr/share/vulkan/icd.d -name 'lvp_icd*.json' -print -quit)
+test -f "$VK_DRIVER_FILES"
+export VK_DRIVER_FILES
+cargo t -p pxui_core --test pxui_all --test string_pool
+cargo t -p pxui_render gpu_partial_equals_full
+RAYS_SLOW=1 cargo t --profile default -p pxui_render gpu_partial_equals_full
+```
 
 ## Source map
 
